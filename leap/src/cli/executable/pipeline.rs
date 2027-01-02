@@ -122,9 +122,8 @@ pub(crate) struct DirectLlvmPipeline {
 
 impl DirectLlvmPipeline {
     /// Start a background direct-LLVM pipeline for the first eligible pure-Lean executable target
-    /// in `plan.targets` when elaboration will actually run multiple modules in `lanes::run` and
-    /// at least one uncached module belongs to that executable's closure. Single-module edits run
-    /// in `supervise_worker` without spare-core reporting and go directly to the final link path.
+    /// in `plan.targets` when at least two modules in the build are uncached so object compilation
+    /// can overlap with elaboration on spare cores.
     pub(super) fn start(
         programs: &super::Programs,
         ws: &Workspace,
@@ -135,6 +134,10 @@ impl DirectLlvmPipeline {
         if uncached_names.len() < 2 {
             return None;
         }
+        let jobs = cfg
+            .jobs
+            .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, usize::from))
+            .max(1);
         let kit = programs.kit.as_ref()?.clone();
         let mut chosen: Option<(&Exe, Vec<String>, Vec<ExeCompileFlags>)> = None;
         for target in &plan.targets {
@@ -198,10 +201,6 @@ impl DirectLlvmPipeline {
         let _ = std::fs::create_dir_all(&ir_dir);
         let _ = std::fs::create_dir_all(&obj_dir);
 
-        let jobs = cfg
-            .jobs
-            .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, usize::from))
-            .max(1);
         let compiler_id = lean_native::exe_build::exe_compiler_id();
 
         let mut tasks = Vec::with_capacity(needed.len());
@@ -478,6 +477,9 @@ fn run_coordinator(
                               arrived_paths: &[Option<(Hash, PathBuf)>],
                               import_closures: &[ModSet]|
      -> bool {
+        if shared.cancel.is_cancelled() || shared.coord_stop.load(Ordering::Acquire) {
+            return false;
+        }
         if !*world_loaded {
             let Ok(mut w) = llvm::load_base_world(&ws_base, &base_key, shared.jobs) else {
                 return false;
@@ -492,30 +494,84 @@ fn run_coordinator(
             });
             *world_loaded = true;
         }
+        if shared.cancel.is_cancelled() || shared.coord_stop.load(Ordering::Acquire) {
+            return false;
+        }
+        let to_load: Vec<usize> = finalized_order
+            .iter()
+            .copied()
+            .filter(|&prev_idx| !applied_to_world[prev_idx] && cached_world_info[prev_idx].is_some())
+            .collect();
+        let mut loaded_deltas: FxHashMap<usize, ModuleWorldDelta> = FxHashMap::default();
+        let max_workers = shared.spare_cores.load(Ordering::Acquire).clamp(1, 4);
+        if to_load.len() > 1 && max_workers > 1 {
+            let next = AtomicUsize::new(0);
+            let worker_count = max_workers.min(to_load.len());
+            let results = Mutex::new(Vec::with_capacity(to_load.len()));
+            leap_sys::process::scope(|s| {
+                for _ in 0..worker_count {
+                    s.spawn(|| {
+                        let mut local = Vec::new();
+                        loop {
+                            let p = next.fetch_add(1, Ordering::Relaxed);
+                            if p >= to_load.len()
+                                || shared.cancel.is_cancelled()
+                                || shared.coord_stop.load(Ordering::Acquire)
+                            {
+                                break;
+                            }
+                            let idx = to_load[p];
+                            let (off, dh) = cached_world_info[idx].expect("cached");
+                            let t = &shared.tasks[idx];
+                            if let Some(d) = llvm::load_cached_module_delta(&t.world_path, off, &dh) {
+                                local.push((idx, d));
+                            }
+                        }
+                        results.lock().unwrap().extend(local);
+                    });
+                }
+            });
+            for (idx, d) in results.into_inner().unwrap() {
+                loaded_deltas.insert(idx, d);
+            }
+        }
+        if !loaded_deltas.is_empty() {
+            let additional: usize = loaded_deltas.values().map(|d| d.ir_decls.len()).sum();
+            let mut guard = shared.world.write().unwrap();
+            if let Some(pw) = guard.as_mut() {
+                pw.world.reserve_decls(additional);
+            }
+        }
         for &prev_idx in finalized_order {
+            if shared.cancel.is_cancelled() || shared.coord_stop.load(Ordering::Acquire) {
+                return false;
+            }
             if !applied_to_world[prev_idx]
                 && let Some((off, dh)) = cached_world_info[prev_idx]
             {
                 let t = &shared.tasks[prev_idx];
-                let delta = llvm::load_cached_module_delta(&t.world_path, off, &dh).or_else(|| {
-                    let (h, p) = arrived_paths[prev_idx].as_ref()?;
-                    let guard = shared.world.read().unwrap();
-                    let pw = guard.as_ref()?;
-                    llvm::extract_delta_for_world(
-                        p,
-                        h,
-                        &t.name,
-                        &pw.world,
-                        &import_closures[prev_idx],
-                    )
-                    .ok()
-                });
+                let delta = loaded_deltas
+                    .remove(&prev_idx)
+                    .or_else(|| llvm::load_cached_module_delta(&t.world_path, off, &dh))
+                    .or_else(|| {
+                        let (h, p) = arrived_paths[prev_idx].as_ref()?;
+                        let guard = shared.world.read().unwrap();
+                        let pw = guard.as_ref()?;
+                        llvm::extract_delta_for_world(
+                            p,
+                            h,
+                            &t.name,
+                            &pw.world,
+                            &import_closures[prev_idx],
+                        )
+                        .ok()
+                    });
                 let Some(d) = delta else {
                     return false;
                 };
                 let mut guard = shared.world.write().unwrap();
                 if let Some(pw) = guard.as_mut() {
-                    pw.world.apply_delta(&d, false);
+                    pw.world.apply_delta_owned(d, false);
                     pw.applied_art_hashes[prev_idx] =
                         arrived_paths[prev_idx].as_ref().map(|(h, _)| *h);
                     applied_to_world[prev_idx] = true;
@@ -674,7 +730,7 @@ fn run_coordinator(
                 if let Some(delta) = fresh_delta {
                     let mut guard = shared.world.write().unwrap();
                     if let Some(pw) = guard.as_mut() {
-                        pw.world.apply_delta(&delta, false);
+                        pw.world.apply_delta_owned(delta, false);
                         pw.applied_art_hashes[cand] = Some(arr.hash);
                         applied_to_world[cand] = true;
                     }

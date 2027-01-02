@@ -755,6 +755,18 @@ impl LspBase {
             lean_meta::precompiled::set_precompiled(precompiled);
         }
 
+        // Build or locate `LeapServer` (cached 1-module adapter over the toolchain base) BEFORE acquiring
+        // `deps_lease` or starting `kernel_worker`: building `LeapServer` spawns a nested `leap-elab build`
+        // over `toolchain_base`, which would self-deadlock on `<run-cache>/snapshots/<key>.lease` in isolated
+        // runs if this process already held a shared lease on the same toolchain snapshot.
+        let toolchain_base = std::env::var_os("LEAP_TOOLCHAIN")
+            .map(PathBuf::from)
+            .unwrap_or_else(crate::cli::toolchain_set);
+        let server_set_dir = crate::cli::lsp_server_set_with_progress(&toolchain_base, on_progress)
+            .map_err(|e| (0, e))?;
+        let server_set = DependencySet::load(&server_set_dir);
+        lsp_phase("open: server program set");
+
         let kernel_worker = crate::kernel::worker::BuildKernel::start_with_trusted_store(&set_dir.join("artifacts"));
 
         // Use the user's shared content-addressed snapshot cache (`~/.cache/leap/snapshots`, unless
@@ -806,16 +818,9 @@ impl LspBase {
             })
             .collect();
 
-        // Load `LeapServer` (cached 1-module adapter over the toolchain base) into `lean-rt`'s
-        // function table so stock's hover/definition/goal/RPC handlers are initialized and callable
-        // without altering the user file's Lean environment imports.
-        let toolchain_base = std::env::var_os("LEAP_TOOLCHAIN")
-            .map(PathBuf::from)
-            .unwrap_or_else(crate::cli::toolchain_set);
-        let server_set_dir = crate::cli::lsp_server_set_with_progress(&toolchain_base, on_progress)
-            .map_err(|e| (0, e))?;
-        let server_set = DependencySet::load(&server_set_dir);
-        lsp_phase("open: server program set");
+        // Register `LeapServer` (prepared above before acquiring `deps_lease`) into `lean-rt`'s function
+        // table so stock's hover/definition/goal/RPC handlers are initialized and callable without
+        // altering the user file's Lean environment imports.
         if let Some(srv_mod) = server_set.modules.iter().find(|m| m.header.module == "LeapServer") {
             let a = srv_mod.open();
             let srv_data: super::deps::SetModuleData = crate::json::from_slice_deep(

@@ -369,6 +369,98 @@ impl Handles {
             "fvarNames": self.fvar_name.len(), "mvarNames": self.mvar_name.len(), "levelNames": self.lmvar_name.len(),
             "literalValues": self.lits.len(), "levelLists": self.lists.len()})
     }
+    pub(crate) fn has_no_local_handles(&self) -> bool {
+        self.local_entries.iter().all(Option::is_none)
+    }
+
+    /// Whether no live local handle references any native fvar, mvar, or lmvar.
+    pub(crate) fn has_no_open_local_handles(&self, st: &crate::env::Store) -> bool {
+        self.local_entries.iter().enumerate().all(|(i, e)| {
+            let Some(entry) = e.as_ref() else { return true };
+            if entry.is_unused() { return true; }
+            let id = self.local_slots[i].id;
+            match kind_of(entry.object()) {
+                Some((K_EXPR, _)) => !st.ex.has_fvar(Expr(id)) && !st.ex.has_any_mvar(Expr(id)),
+                Some((K_LEVEL, _)) => !st.lv.has_mvar(Level(id)),
+                _ => true,
+            }
+        })
+    }
+
+    /// Sweep all unreferenced local handle slots (including duplicate slots not currently indexed in
+    /// `local`/`local_lv`) and retired handles, cascading through projected fields to fixpoint.
+    pub(crate) fn sweep_unused_local_entries(&mut self) {
+        self.release_retired();
+        self.applications.clear();
+        self.term_front.clear();
+        self.alpha_shared.clear();
+        self.equal_apps = None;
+        let _meter = super::meters::enter(super::meters::Kind::Terms);
+        let mut todo: Vec<usize> = (0..self.local_entries.len())
+            .filter(|&i| self.local_handle(i).is_some_and(|(_, entry)| entry.is_unused()))
+            .collect();
+        while let Some(i) = todo.pop() {
+            let Some((k, entry)) = self.local_handle(i) else { continue; };
+            if !entry.is_unused() { continue; }
+            let id = self.local_slots[i].id;
+            let map = if k == K_EXPR { &mut self.local } else { &mut self.local_lv };
+            if map.get(&id) == Some(&(i | LOCAL)) {
+                map.remove(&id);
+            }
+            let mut entry = self.local_entries[i].take().expect("a live handle's slot");
+            self.free_slots.push(i);
+            for field in entry.take_fields().into_iter().flatten() {
+                let mut children_to_release = vec![field.borrow()];
+                while let Some(child) = children_to_release.pop() {
+                    if child.is_scalar() { continue; }
+                    match kind_of(child) {
+                        Some((K_EXPR | K_LEVEL, HandleSlot::Local(j))) => todo.push(j),
+                        _ if child.is_sole_reference() => children_to_release.extend(child.children()),
+                        _ => {}
+                    }
+                }
+            }
+        }
+        self.release_retired();
+        self.local_durable.clear();
+    }
+
+    /// Release variable-dependent conversion memos before checking whether any open local handle survived.
+    pub(crate) fn forget_variable_memos(&mut self) {
+        self.forget_bindings(CONV_MVAR | CONV_FVAR | CONV_FVAR_ALT);
+    }
+
+    /// Drop conversion memos and variable-name tables after resetting native variables between top-level
+    /// commands while keeping closed local/lasting term handles intact.
+    pub(crate) fn forget_variable_conversions(&mut self) {
+        self.forget_bindings(CONV_MVAR | CONV_FVAR | CONV_FVAR_ALT);
+        self.sweep_unused_local_entries();
+        self.expr_data_cache.clear();
+        crate::shared::clear_map(&mut self.level_data_cache);
+        crate::shared::clear_map(&mut self.name_hash_cache);
+        crate::shared::clear_map(&mut self.fvar_name);
+        crate::shared::clear_name_map(&mut self.fvar_of);
+        crate::shared::clear_name_map(&mut self.fvar_alts);
+        crate::shared::clear_vec(&mut self.fvar_alts_log);
+        let g = next_alts_generation();
+        self.alts_generation = g;
+        self.alts_reset_gen = g;
+        self.fvar_map_gen = next_alts_generation();
+        self.context_swap_gen = next_alts_generation();
+        crate::shared::clear_map(&mut self.mvar_name);
+        self.generated_mvar_gen = self.generated_mvar_gen.wrapping_add(1);
+        crate::shared::clear_name_map(&mut self.metavariable_names.exprs);
+        self.rebound_names = false;
+        self.invalidate_aliases();
+        crate::shared::clear_map(&mut self.term_mvars);
+        self.lean_assigned_values = false;
+        crate::shared::clear_map(&mut self.lmvar_name);
+        crate::shared::clear_name_map(&mut self.metavariable_names.levels);
+        self.metavariable_names.history = Renames::default();
+        crate::shared::clear_name_map(&mut self.metavariable_names.retired_exprs);
+        crate::shared::clear_name_map(&mut self.metavariable_names.retired_levels);
+    }
+
     pub(crate) fn swap_context(&mut self, other: &mut Self) {
         self.swap_metavariable_context(other);
         macro_rules! fields { ($($f:ident),* $(,)?) => { $(std::mem::swap(&mut self.$f, &mut other.$f);)* } }

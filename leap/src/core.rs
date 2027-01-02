@@ -102,6 +102,11 @@ pub trait Core: 'static {
     /// Declaration-time native environment and a fresh, discarded realization context.
     fn realization_environment(&mut self, imported: bool) -> crate::meta::realize::Environment;
     fn fork_realization(&mut self, env: &crate::meta::realize::Environment) -> Self;
+    fn independent_command_locals(&mut self, outer: &mut Self);
+    fn keep_command_locals(&mut self);
+    fn has_no_live_variables(&self) -> bool;
+    fn rewind_scratch_terms(&mut self);
+    fn reset_command_variables(&mut self);
     fn restore_realization(&mut self, inner: Self);
     /// A module `root` of no constants whose imports are `imports` (each a module, public, all and meta), for a running
     /// program's `importModules`: the native environment of its view, the view (as `Meta::module_view` gives it) and
@@ -992,6 +997,11 @@ impl Core for Meta {
 
     fn realization_environment(&mut self, imported: bool) -> crate::meta::realize::Environment { Meta::realization_environment(self, imported) }
     fn fork_realization(&mut self, env: &crate::meta::realize::Environment) -> Self { Meta::fork_realization(self, env) }
+    fn independent_command_locals(&mut self, outer: &mut Self) { Meta::independent_command_locals(self, outer) }
+    fn keep_command_locals(&mut self) { Meta::keep_command_locals(self) }
+    fn has_no_live_variables(&self) -> bool { Meta::has_no_live_variables(self) }
+    fn rewind_scratch_terms(&mut self) { Meta::rewind_scratch_terms(self) }
+    fn reset_command_variables(&mut self) { Meta::reset_command_variables(self) }
     fn restore_realization(&mut self, inner: Self) { Meta::restore_realization(self, inner) }
     fn import_root(&mut self, root: Name, imports: &[(Name, bool, bool, bool)], is_module: bool, server: bool) -> Result<ImportRoot, ImportRootError> {
         let modules = self.modules.as_mut().expect("an import root without the build's modules");
