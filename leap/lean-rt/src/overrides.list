@@ -60,6 +60,8 @@ Lean.Meta.Match.getEquationsForImpl as MatchGetEquationsForImpl
 Lean.Meta.Match.isMatchEqnTheorem as MatchIsMatchEqnTheorem
 Lean.getReducibilityStatusCore as GetReducibilityStatusCore
 Leap.initHeartbeats as LeapInitHeartbeats
+Leap.cancelToken as LeapCancelToken
+Leap.infoEnabled as LeapInfoEnabled
 Leap.suppressElabErrors as LeapSuppressElabErrors
 Leap.keptFrameOptions as LeapKeptFrameOptions
 Leap.keptKeyedConfig as LeapKeptKeyedConfig

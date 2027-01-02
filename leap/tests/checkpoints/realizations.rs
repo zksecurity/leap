@@ -3078,3 +3078,18 @@ fn induction_principle_records_by_asking_declaration() {
     // The seven asynchronous theorems of the producer, and those of the consumer.
     assert_eq!(stderr.matches("proof reader: completed=7 resumed=0 ").count(), 2, "{stderr}");
 }
+
+/// Native elaboration for Lean code runs under that code's cancel token and its switch for info trees, and so does the Lean code it calls:
+/// where stock notices that the token is set, so does leap.
+#[test]
+fn lean_codes_cancel_token_and_info_switch_hold_in_native_elaboration() {
+    let project = fixture(&[
+        ("Aeneas", include_str!("../fixtures/caller_context_defs.lean")),
+        ("AeneasMeta", include_str!("../fixtures/caller_context.lean")),
+    ]);
+    let out = project.0.join("out");
+    let stderr = run_build(&project, &out, "AeneasMeta", &[]);
+    assert_eq!(statuses(&out, &stderr), ["Aeneas", "AeneasMeta"], "{stderr}");
+    let messages = std::fs::read_to_string(out.join("AeneasMeta.messages")).unwrap();
+    assert_eq!(messages, include_str!("../fixtures/caller_context.messages"));
+}

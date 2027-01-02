@@ -663,13 +663,17 @@ pub trait Core: 'static {
     /// Identity of the innermost native metavariable depth scope, if any.
     fn native_mctx_scope(&self) -> Option<u64>;
     fn has_native_mctx_scope(&self, scope: u64) -> bool;
-    /// Enter `withIncRecDepth`: one level deeper, or the `maxRecDepth` error at the limit.
+    /// Enter `withIncRecDepth`: one level deeper, or the `maxRecDepth` error at the limit, or the interrupt of a set cancel token.
     fn inc_rec_depth(&mut self) -> crate::meta::R<()>;
     /// Leave a level `inc_rec_depth` entered.
     fn dec_rec_depth(&mut self);
     fn recursion_depth(&self) -> RecursionDepth;
     /// Install the caller's recursion context and return the enclosing context.
     fn replace_recursion_depth(&mut self, depth: RecursionDepth) -> RecursionDepth;
+    /// The cancel token the engine runs under (`Core.Context.cancelTk?`).
+    fn cancellation(&self) -> Option<&std::rc::Rc<crate::elab::lean_meta::Cancellation>>;
+    /// Run under the caller's cancel token and return the enclosing one.
+    fn replace_cancellation(&mut self, cancellation: Option<std::rc::Rc<crate::elab::lean_meta::Cancellation>>) -> Option<std::rc::Rc<crate::elab::lean_meta::Cancellation>>;
     /// The core heartbeat budget (`Core.Context.initHeartbeats` and `maxHeartbeats`, in heartbeats) replaced, the
     /// earlier one returned: a Lean caller's, which `withCurrHeartbeats` may have restarted.
     fn replace_core_budget(&mut self, budget: (u64, u64)) -> (u64, u64);
@@ -2252,6 +2256,7 @@ impl Core for Meta {
         self.native_mctx_scopes.contains(&scope)
     }
     fn inc_rec_depth(&mut self) -> crate::meta::R<()> {
+        self.check_interrupted()?;
         self.recursion_depth.enter(self.opts.max_rec_depth)
     }
     fn dec_rec_depth(&mut self) {
@@ -2262,6 +2267,12 @@ impl Core for Meta {
     }
     fn replace_recursion_depth(&mut self, depth: RecursionDepth) -> RecursionDepth {
         std::mem::replace(&mut self.recursion_depth, depth)
+    }
+    fn cancellation(&self) -> Option<&std::rc::Rc<crate::elab::lean_meta::Cancellation>> {
+        self.cancellation.as_ref()
+    }
+    fn replace_cancellation(&mut self, cancellation: Option<std::rc::Rc<crate::elab::lean_meta::Cancellation>>) -> Option<std::rc::Rc<crate::elab::lean_meta::Cancellation>> {
+        std::mem::replace(&mut self.cancellation, cancellation)
     }
     fn replace_core_budget(&mut self, budget: (u64, u64)) -> (u64, u64) {
         let outer = (self.hb.core_init, self.opts.max_heartbeats.saturating_mul(1000));

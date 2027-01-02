@@ -2535,6 +2535,18 @@ impl std::fmt::Debug for InternalException {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str(&self.name) }
 }
 
+/// The cancel token of the Lean code the native elaborator runs for (`Core.Context.cancelTk?`), and the exception of `throwInterruptException`.
+pub struct Cancellation {
+    token: Obj<lean_rt::views::IOCancelToken>,
+    interrupt: InternalException,
+}
+
+impl Cancellation {
+    /// `IO.CancelToken.isSet`.
+    pub fn is_set(&self) -> bool { self.token.borrow().set_ref().get_owned().borrow().obj_tag() != 0 }
+    pub fn interrupt(&self) -> crate::meta::Ex { crate::meta::Runtime::interrupt(self.interrupt.clone()).raise() }
+}
+
 /// The entries of a `KeyedDeclsAttribute` (a `ScopedEnvExtension` of `OLeanEntry { key, declName }`:
 /// `Entry.global e` or `Entry.scoped ns e`), over all modules in import order: the declaration, and the
 /// namespace a scoped one needs active.

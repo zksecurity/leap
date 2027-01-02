@@ -1,0 +1,1 @@
+- Elaboration that Lean code starts stops when that code's cancel token is set, and records no info trees when it turned them off. Lean tactics and elaborators called from it see both.

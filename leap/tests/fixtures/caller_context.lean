@@ -1,0 +1,22 @@
+import Aeneas
+open Lean Elab Command
+
+run_cmd outcome false (← `(True.intro))
+run_cmd outcome true (← `(True.intro))
+run_cmd outcome true (← `(by exact True.intro))
+run_cmd outcome false (← `(by cancel; exact True.intro))
+run_cmd outcome false (← `(And.left (And.intro cancel True.intro)))
+run_cmd outcome false (← `(And.left (And.intro (by cancel) True.intro)))
+run_cmd outcome false (← `(by first | (cancel; exact True.intro) | exact True.intro))
+run_cmd outcome false (← `(by has_token; exact True.intro))
+nested example : True := by exact True.intro
+nested example : True := by cancel; exact True.intro
+nested example : True := by has_token; exact True.intro
+run_cmd outcome false (← `(True.intro))
+
+record_on True.intro
+record_on (by recording; exact True.intro)
+record_off (by recording; exact True.intro)
+record_off recording
+record_off (show True from by recording; exact recording)
+record_on recording

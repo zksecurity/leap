@@ -936,6 +936,30 @@ impl Signature for LeapInitHeartbeats {
     fn unpack(args: PrimArgs<'_>) -> Self::Params<'_> { (args.get(0), ) }
 }
 
+/// `Leap.cancelToken : BaseIO (Option IO.CancelToken)`
+pub enum LeapCancelToken {}
+
+impl Signature for LeapCancelToken {
+    const NAME: &'static str = "Leap.cancelToken";
+    const SIG: &'static Sig = &Sig { params: &[<Erased as Param>::PASS], result: <Obj<Opt<IOCancelToken>> as Give>::PASS };
+    type Params<'a> = (Erased, );
+    type Result = Obj<Opt<IOCancelToken>>;
+    #[inline(always)]
+    fn unpack(args: PrimArgs<'_>) -> Self::Params<'_> { (args.get(0), ) }
+}
+
+/// `Leap.infoEnabled : BaseIO Bool`
+pub enum LeapInfoEnabled {}
+
+impl Signature for LeapInfoEnabled {
+    const NAME: &'static str = "Leap.infoEnabled";
+    const SIG: &'static Sig = &Sig { params: &[<Erased as Param>::PASS], result: <u8 as Give>::PASS };
+    type Params<'a> = (Erased, );
+    type Result = u8;
+    #[inline(always)]
+    fn unpack(args: PrimArgs<'_>) -> Self::Params<'_> { (args.get(0), ) }
+}
+
 /// `Leap.suppressElabErrors : BaseIO Bool`
 pub enum LeapSuppressElabErrors {}
 

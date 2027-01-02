@@ -587,6 +587,17 @@ pub(super) fn core_heartbeat_budget(ctx: Ref<'_, lean::CoreContext>) -> (u64, u6
     (nat(cold.init_heartbeats()), nat(cold.max_heartbeats()))
 }
 
+/// The cancel token `token` of a Lean caller's context, as [`crate::core::Core::replace_cancellation`] takes it.
+pub(super) fn cancellation<C: Core>(rt: &mut Rt<H<C>>, token: Ref<'_, Opt<lean::IOCancelToken>>) -> R<Option<std::rc::Rc<super::Cancellation>>> {
+    let Some(token) = token.get() else { return Ok(None) };
+    if let Some(running) = rt.elab().m.cancellation() && running.token.borrow().same(token) {
+        return Ok(Some(running.clone()));
+    }
+    let exception = lean_rt::calls::interrupt_exception(rt, Obj::scalar(0))?;
+    let interrupt = super::InternalException { value: super::env::retain_value(rt, exception.borrow())?, name: "interrupt".into() };
+    Ok(Some(std::rc::Rc::new(super::Cancellation { token: token.to_owned(), interrupt })))
+}
+
 /// Continue in an existing Core reader at the native caller's current recursion depth.
 pub(super) fn core_at_depth(ctx: Ref<'_, lean::CoreContext>, depth: u64) -> Obj<lean::CoreContext> {
     if ctx.curr_rec_depth().small() == Some(depth as usize) {
@@ -3233,6 +3244,8 @@ fn elab_command_of<C: Core>(rt: &mut Rt<H<C>>, syntax: Ref<'_, lean::Syntax>, cc
         m.replace_core_budget((now, outer_budget.1));
         outer_budget
     };
+    let cancellation = cancellation(rt, cctx.cancel_tk())?;
+    let outer_cancellation = rt.elab().m.replace_cancellation(cancellation);
     let outer_indices = state::replace_projection_counters(rt, Default::default());
     let command = std::mem::replace(&mut rt.host.command, false);
     let lean_frames = std::mem::replace(&mut rt.host.lean_frames, 0);
@@ -3247,11 +3260,7 @@ fn elab_command_of<C: Core>(rt: &mut Rt<H<C>>, syntax: Ref<'_, lean::Syntax>, cc
     let outer_meta_settings = rt.elab().m.engine().save_command_settings();
     // A declaration can be elaborated inside a tactic via liftCommandElabM.
     // Its reset must not freeze the caller's unfinished frames or consume its holes.
-    let enabled = if super::env::in_active_import_root(rt) {
-        csref.with_value(rt, |st| st.info_state().enabled())
-    } else {
-        rt.elab().info.enabled
-    };
+    let enabled = csref.with_value(rt, |st| st.info_state().enabled());
     let outer_info = std::mem::take(&mut rt.elab().info);
     rt.elab().info.enabled = enabled;
     let caller_scopes = super::scopes::enter_state(rt, csref);
@@ -3269,6 +3278,7 @@ fn elab_command_of<C: Core>(rt: &mut Rt<H<C>>, syntax: Ref<'_, lean::Syntax>, cc
     rt.elab().suppress_elab_errors = outer_suppress;
     rt.elab().check_deprecated = outer_check_deprecated;
     state::replace_projection_counters(rt, outer_indices);
+    rt.elab().m.replace_cancellation(outer_cancellation);
     rt.elab().m.replace_core_budget(outer_budget);
     state::resume_command(rt, outer);
     // The scopes the elaborator leaves are the caller's.
@@ -4504,6 +4514,20 @@ lean_rt::prim! {
     fn can_unfold_default[C: Core](rt: H<C>) for lean_rt::overrides::MetaCanUnfoldDefault => (cfg, info, cctx, csref, w) -> Obj<IoResult<Any>> {
         if !elaborates_in(rt, csref) { return rt.fallback_fn((cfg, info, cctx, csref, w)); }
         can_unfold_default_of(rt, cfg, info, csref)
+    }
+}
+
+lean_rt::prim! {
+    /// `Leap.cancelToken : BaseIO (Option IO.CancelToken)`.
+    fn cancel_token[C: Core](rt: H<C>) for lean_rt::overrides::LeapCancelToken => (_w) -> Obj<Opt<lean::IOCancelToken>> {
+        Ok(rt.elab().m.cancellation().map_or_else(Obj::none, |c| Obj::some(c.token.clone())))
+    }
+}
+
+lean_rt::prim! {
+    /// `Leap.infoEnabled : BaseIO Bool`.
+    fn info_enabled[C: Core](rt: H<C>) for lean_rt::overrides::LeapInfoEnabled => (_w) -> u8 {
+        Ok(rt.elab().info.enabled as u8)
     }
 }
 
