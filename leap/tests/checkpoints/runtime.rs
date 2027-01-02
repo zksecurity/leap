@@ -3638,6 +3638,59 @@ fn standalone_lean_crash_stack_oom_and_sigint() {
             String::from_utf8_lossy(&out.stderr),
         );
     }
+
+    // 6. Ctrl-C (`SIGINT`) during a pre-build phase (Lake workspace plan resolution) must terminate
+    // immediately (< 2.5 s, well under the supervisor's 5 s grace kill) because the forked child
+    // restores `SIGINT`/`SIGTERM` to `SIG_DFL` right after fork.
+    {
+        let ws = root.join("sigint-plan-ws");
+        fs::create_dir_all(&ws).unwrap();
+        fs::write(ws.join("lean-toolchain"), format!("leanprover/lean4:v{}\n", env!("LEAN_VERSION"))).unwrap();
+        let ready = ws.join("plan-ready");
+        fs::write(
+            ws.join("lakefile.lean"),
+            format!(
+                "import Lake\nopen Lake DSL\npackage «sigint_plan_ws»\n#eval show IO Unit from do\n  IO.FS.writeFile \"{}\" \"ok\"\n  IO.sleep 30000\n",
+                ready.display(),
+            ),
+        )
+        .unwrap();
+        let mut cmd = Command::new(&leap);
+        cmd.args(["build", "--offline"])
+            .current_dir(&ws)
+            .env("HOME", &leap_home)
+            .env("ELAN_HOME", &elan)
+            .env("LEAP_TOOLCHAIN", toolchain_set())
+            .env_remove("LEAN_PATH")
+            .env_remove("LEAP_LEAN_PATH")
+            .env_remove("LEAP_BUILD_CACHE")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .process_group(0);
+        let mut child = cmd.spawn().unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !ready.exists() && child.try_wait().unwrap().is_none() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(ready.exists(), "pre-build plan resolution did not reach ready marker before deadline");
+        let pgid = child.id() as i32;
+        let sent_at = std::time::Instant::now();
+        let kill_status = Command::new("kill").args(["-INT", "--", &format!("-{pgid}")]).status().unwrap();
+        assert!(kill_status.success(), "pre-build kill -INT -- -{pgid} failed");
+        let out = child.wait_with_output().unwrap();
+        assert!(
+            sent_at.elapsed() < std::time::Duration::from_secs(3),
+            "pre-build plan resolution did not die immediately on SIGINT (took {:?}, grace is 5 s)",
+            sent_at.elapsed(),
+        );
+        assert_eq!(
+            out.status.code(),
+            Some(130),
+            "pre-build SIGINT unexpected exit status: {:?}\nstderr:\n{}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr),
+        );
+    }
 }
 
 /// On a warm single-file build over `Init`, deferred `Section::Entries` mapping keeps 0 toolchain

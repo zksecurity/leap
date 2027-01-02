@@ -1,1 +1,1 @@
-- Standalone `leap lean` and `lean` invocations start faster.
+- Fork the CLI cache-eviction supervisor instead of re-executing `leap-elab`, restoring default `SIGINT`/`SIGTERM` dispositions in the child.

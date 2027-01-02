@@ -55,7 +55,7 @@ fn main() {
 /// Flush Rust and C `stdout`/`stderr` plus tracked output-capable C [`leap_sys::stdio::Stream`]
 /// buffers, run registered temporary-directory cleanups, and exit without walking thread-local
 /// Lean runtime state or `dlclose`-ing the native library.
-pub(crate) fn fast_exit(code: i32) -> ! {
+fn fast_exit(code: i32) -> ! {
     use std::io::Write;
     let _ = (std::io::stdout().flush(), std::io::stderr().flush());
     leap_sys::process::run_registered_dir_cleanups();

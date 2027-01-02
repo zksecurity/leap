@@ -723,11 +723,6 @@ pub fn kill_and_reap(pid: i32) {
     let _ = wait(pid);
 }
 
-/// Place the calling process in its own process group (`setpgid(0, 0)`).
-pub fn set_own_pgrp() -> io::Result<()> {
-    rustix::process::setpgid(None, None).map_err(io::Error::from)
-}
-
 /// Whether descriptor `fd` is a terminal.
 pub fn isatty(fd: i32) -> bool {
     // SAFETY: a query on a descriptor, no memory involved.
@@ -1207,7 +1202,7 @@ const MANAGED_CHILDREN: usize = 1 + SOURCE_FETCHES;
 static ACTIVE_CHILDREN: [AtomicI32; MANAGED_CHILDREN] = [const { AtomicI32::new(0) }; MANAGED_CHILDREN];
 static JOINING_CHILDREN: AtomicBool = AtomicBool::new(false);
 static RECEIVED_SIGNAL: AtomicI32 = AtomicI32::new(0);
-static SIGNALS_INSTALLED: Once = Once::new();
+static SIGNALS_INSTALLED: AtomicBool = AtomicBool::new(false);
 /// The origin of the times of signals, set before the handlers are installed.
 static SIGNAL_CLOCK: OnceLock<Instant> = OnceLock::new();
 /// When the first signal came, in ms from [`SIGNAL_CLOCK`]; [`NO_SIGNAL`] before.
@@ -1253,21 +1248,42 @@ extern "C" fn handle_termination_signal(sig: libc::c_int) {
     }
 }
 
+#[cfg(unix)]
+fn set_termination_signal_handler(handler: usize) {
+    // SAFETY: `handler` is either `libc::SIG_DFL` or `handle_termination_signal` (which uses only
+    // atomics, `clock_gettime`, `killpg`, and `_exit`, all async-signal-safe).
+    unsafe {
+        let mut sa: libc::sigaction = std::mem::zeroed();
+        sa.sa_sigaction = handler;
+        libc::sigemptyset(&mut sa.sa_mask);
+        sa.sa_flags = 0;
+        libc::sigaction(libc::SIGINT, &sa, std::ptr::null_mut());
+        libc::sigaction(libc::SIGTERM, &sa, std::ptr::null_mut());
+    }
+}
+
 /// Install `SIGINT`/`SIGTERM` handlers that kill any active managed child process group and record the signal.
 pub fn install_managed_child_signals() {
     #[cfg(unix)]
-    SIGNALS_INSTALLED.call_once(|| {
+    if !SIGNALS_INSTALLED.swap(true, Ordering::AcqRel) {
         SIGNAL_CLOCK.get_or_init(Instant::now);
-        // SAFETY: `handle_termination_signal` uses only atomics, `clock_gettime`, `killpg`, and `_exit` (all async-signal-safe).
-        unsafe {
-            let mut sa: libc::sigaction = std::mem::zeroed();
-            sa.sa_sigaction = handle_termination_signal as *const () as usize;
-            libc::sigemptyset(&mut sa.sa_mask);
-            sa.sa_flags = 0;
-            libc::sigaction(libc::SIGINT, &sa, std::ptr::null_mut());
-            libc::sigaction(libc::SIGTERM, &sa, std::ptr::null_mut());
-        }
-    });
+        set_termination_signal_handler(handle_termination_signal as *const () as usize);
+    }
+}
+
+/// Restore `SIGINT`/`SIGTERM` to `SIG_DFL` and clear inherited managed-child signal tracking in a
+/// forked child so phases that do not poll [`received_signal`] terminate immediately on Ctrl-C,
+/// matching an `exec`'d process.
+pub fn reset_managed_child_signals_after_fork() {
+    #[cfg(unix)]
+    set_termination_signal_handler(libc::SIG_DFL);
+    RECEIVED_SIGNAL.store(0, Ordering::Release);
+    FIRST_SIGNAL.store(NO_SIGNAL, Ordering::Release);
+    JOINING_CHILDREN.store(false, Ordering::Release);
+    for slot in &ACTIVE_CHILDREN {
+        slot.store(0, Ordering::Release);
+    }
+    SIGNALS_INSTALLED.store(false, Ordering::Release);
 }
 
 /// Defer signal exits across concurrent spawns, including the intervals when
