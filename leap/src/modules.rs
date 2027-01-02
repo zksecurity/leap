@@ -434,8 +434,8 @@ mod tests {
         assert!(modules.visible(imp).contains(src));
         assert!(!modules.by_module.contains_key(&stand_in));
         assert!(!modules.adopted.contains_key(&0));
-        assert_eq!(modules.of_const[start], crate::info::ALWAYS);
-        assert_eq!(modules.form[start], Exported::Absent);
+        assert_eq!(modules.of_const.at(start), crate::info::ALWAYS);
+        assert_eq!(modules.form.at(start), Exported::Absent);
     }
 
     #[test]
@@ -454,9 +454,9 @@ mod tests {
         modules.rollback_module_consts(target, start);
         assert!(!modules.by_module.contains_key(&target));
         assert!(!modules.adopted.contains_key(&0));
-        assert_eq!(modules.of_const[start], crate::info::ALWAYS);
-        assert_eq!(modules.form[start], Exported::Absent);
-        assert_eq!(modules.of_const[0], dep);
+        assert_eq!(modules.of_const.at(start), crate::info::ALWAYS);
+        assert_eq!(modules.form.at(start), Exported::Absent);
+        assert_eq!(modules.of_const.at(0), dep);
     }
 
     #[test]
@@ -776,7 +776,7 @@ mod tests {
         assert_eq!(modules.exported_form(a, 0), Some(Exported::Absent));
         assert_eq!(modules.exported_form(b, 0), Some(Exported::Axiom));
         // A weaker first import does not hide a full theorem independently exported by another owner.
-        modules.form[0] = Exported::Axiom;
+        modules.form.set(0, Exported::Axiom);
         modules.adopted.get_mut(&0).unwrap()[0].1 = Exported::AsIs;
         assert!(matches!(modules.as_seen(&modules.visible(d), 0, &c).unwrap().kind, Kind::Thm { .. }));
         assert!(matches!(c.kind, Kind::Thm { .. }));
@@ -1074,7 +1074,7 @@ mod tests {
         // A later public route upgrades a module first visited along a private route.
         assert!(modules.exposed(0, Some(&modules.visible(diamond))));
         assert!(modules.contains_public(0, Some(&modules.visible(diamond))));
-        modules.form[0] = Exported::Absent;
+        modules.form.set(0, Exported::Absent);
         assert!(!modules.contains_public(0, Some(&modules.visible(public))));
         modules.adopt(realizing, 0, &c, Exported::AsIs);
         assert!(modules.exposed(0, Some(&modules.visible(reexport))));
@@ -1269,8 +1269,22 @@ mod tests {
         assert_eq!(names_warm.len(), names_cold.len());
         assert_eq!(warm.names.iter().copied().collect::<Vec<_>>(), cold.names.iter().copied().collect::<Vec<_>>());
         assert_eq!(*warm.is_module, *cold.is_module);
-        assert_eq!(warm.of_const.iter().copied().collect::<Vec<_>>(), cold.of_const.iter().copied().collect::<Vec<_>>());
-        assert_eq!(warm.form.iter().copied().collect::<Vec<_>>(), cold.form.iter().copied().collect::<Vec<_>>());
+        assert_eq!(warm.of_const.iter().collect::<Vec<_>>(), cold.of_const.iter().collect::<Vec<_>>());
+        assert_eq!(warm.form.iter().collect::<Vec<_>>(), cold.form.iter().collect::<Vec<_>>());
+        assert!(warm.of_const.is_mapped(), "warm of_const must stay mmap-backed");
+        assert!(warm.form.is_mapped(), "warm form must stay mmap-backed");
+        // Appending leaves the mapped prefix intact; mutating a base index materializes copy-on-write
+        // without affecting clones sharing the mapped base.
+        let mut mutated = warm.clone();
+        let dummy = Const { name: names_warm.of("extra"), lparams: vec![], ty: prop, kind: Kind::Axiom, unsafe_: false };
+        mutated.push_const(2, 4, &dummy, Exported::Axiom);
+        assert!(mutated.of_const.is_mapped(), "appending must not materialize mapped of_const");
+        assert!(mutated.form.is_mapped(), "appending must not materialize mapped form");
+        assert_eq!(mutated.of_const(4), 2);
+        assert_eq!(mutated.form(4), Exported::Axiom);
+        mutated.set_export(0, 0, Exported::Absent);
+        assert_eq!(mutated.form(0), Exported::Absent);
+        assert_eq!(warm.form(0), cold.form(0), "clone retains original mapped view");
         assert_eq!(*warm.adopted, *cold.adopted);
         assert_eq!(*warm.adopted_bits, *cold.adopted_bits);
         assert_eq!(warm.by_module.constants(0).collect::<Vec<_>>(), vec![0, 1]);
@@ -1287,6 +1301,10 @@ mod tests {
         let mut trailing = raw_bytes.clone();
         trailing.push(0);
         assert!(decode_flat_modules(&trailing).is_none());
+        let parsed = decode_flat_modules(&raw_bytes).unwrap();
+        let mut bad_tag = raw_bytes.clone();
+        bad_tag[parsed.form_offset] = 99;
+        assert!(decode_flat_modules(&bad_tag).is_none());
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1897,10 +1915,10 @@ pub struct Modules {
     /// Whether each module is a `module` file (others export everything).
     is_module: crate::shared::Shared<Vec<bool>>,
     /// The module of each constant, in the environment's order.
-    of_const: crate::shared::AppendVec<u32>,
+    of_const: MappedAppendVec<u32>,
     /// Constants by owning module, in environment order, shared across realization branches.
     by_module: ModuleConstIndex,
-    form: crate::shared::AppendVec<Exported>,
+    form: MappedAppendVec<Exported>,
     /// The axiom form of the constants exported as axioms.
     axioms: Axioms,
     /// Constants other modules took up as their own (`adopt`), by position: each taking module and how it exports
@@ -1923,6 +1941,176 @@ pub struct Modules {
 }
 
 const MODULE_VIS_FLAT_MAGIC: &[u8; 8] = b"LMVB0001";
+
+const MAPPED_CHUNK_SHIFT: usize = 10;
+const MAPPED_CHUNK_LEN: usize = 1 << MAPPED_CHUNK_SHIFT;
+const MAPPED_CHUNK_MASK: usize = MAPPED_CHUNK_LEN - 1;
+
+trait FlatItem: Copy {
+    const WIDTH: usize;
+    fn decode(bytes: &[u8]) -> Self;
+}
+
+impl FlatItem for u32 {
+    const WIDTH: usize = 4;
+    #[inline(always)]
+    fn decode(bytes: &[u8]) -> Self {
+        u32::from_le_bytes(bytes.try_into().unwrap())
+    }
+}
+
+impl FlatItem for Exported {
+    const WIDTH: usize = 1;
+    #[inline(always)]
+    fn decode(bytes: &[u8]) -> Self {
+        decode_exported(bytes[0]).expect("valid module visibility cache")
+    }
+}
+
+#[derive(Clone)]
+enum FlatBase<T: Copy> {
+    Owned(crate::shared::Shared<Vec<T>>),
+    Mapped {
+        map: Arc<memmap2::Mmap>,
+        offset: usize,
+        len: usize,
+    },
+}
+
+impl<T: FlatItem> FlatBase<T> {
+    #[inline(always)]
+    fn len(&self) -> usize {
+        match self {
+            Self::Owned(v) => v.len(),
+            Self::Mapped { len, .. } => *len,
+        }
+    }
+
+    #[inline(always)]
+    fn get(&self, i: usize) -> Option<T> {
+        match self {
+            Self::Owned(v) => v.get(i).copied(),
+            Self::Mapped { map, offset, len } => {
+                if i < *len {
+                    let start = *offset + i * T::WIDTH;
+                    Some(T::decode(&map[start..start + T::WIDTH]))
+                } else {
+                    None
+                }
+            }
+        }
+    }
+
+    fn make_owned_mut(&mut self) -> &mut Vec<T> {
+        if let Self::Mapped { map, offset, len } = self {
+            let mut v = Vec::with_capacity(*len);
+            let slice = &map[*offset..*offset + *len * T::WIDTH];
+            for chunk in slice.chunks_exact(T::WIDTH) {
+                v.push(T::decode(chunk));
+            }
+            *self = Self::Owned(v.into());
+        }
+        match self {
+            Self::Owned(v) => &mut *v,
+            Self::Mapped { .. } => unreachable!(),
+        }
+    }
+}
+
+/// Chunked copy-on-write vector whose immutable dependency prefix can stay directly backed by a
+/// read-only `module-visibility.bin` mapping without copying `of_const` or `form` into heap pages.
+#[derive(Clone)]
+struct MappedAppendVec<T: FlatItem> {
+    base: FlatBase<T>,
+    chunks: crate::shared::Shared<Vec<crate::shared::Shared<Vec<T>>>>,
+    tail: crate::shared::Shared<Vec<T>>,
+}
+
+impl<T: FlatItem> From<Vec<T>> for MappedAppendVec<T> {
+    fn from(v: Vec<T>) -> Self {
+        Self {
+            base: FlatBase::Owned(v.into()),
+            chunks: Vec::new().into(),
+            tail: Vec::new().into(),
+        }
+    }
+}
+
+impl<T: FlatItem> MappedAppendVec<T> {
+    fn from_mmap(map: Arc<memmap2::Mmap>, offset: usize, len: usize) -> Self {
+        debug_assert!(offset + len * T::WIDTH <= map.len());
+        Self {
+            base: FlatBase::Mapped { map, offset, len },
+            chunks: Vec::new().into(),
+            tail: Vec::new().into(),
+        }
+    }
+
+    #[cfg(test)]
+    fn is_mapped(&self) -> bool {
+        matches!(self.base, FlatBase::Mapped { .. })
+    }
+
+    #[inline(always)]
+    fn len(&self) -> usize {
+        self.base.len() + (self.chunks.len() << MAPPED_CHUNK_SHIFT) + self.tail.len()
+    }
+
+    #[inline(always)]
+    fn get(&self, i: usize) -> Option<T> {
+        let b = self.base.len();
+        if i < b {
+            return self.base.get(i);
+        }
+        let j = i - b;
+        let c = j >> MAPPED_CHUNK_SHIFT;
+        let n = self.chunks.len();
+        if c < n {
+            self.chunks[c].get(j & MAPPED_CHUNK_MASK).copied()
+        } else if c == n {
+            self.tail.get(j & MAPPED_CHUNK_MASK).copied()
+        } else {
+            None
+        }
+    }
+
+    #[inline(always)]
+    fn at(&self, i: usize) -> T {
+        self.get(i).expect("index out of bounds")
+    }
+
+    #[inline]
+    fn set(&mut self, i: usize, value: T) {
+        let b = self.base.len();
+        if i < b {
+            self.base.make_owned_mut()[i] = value;
+            return;
+        }
+        let j = i - b;
+        let c = j >> MAPPED_CHUNK_SHIFT;
+        let n = self.chunks.len();
+        if c < n {
+            self.chunks[c][j & MAPPED_CHUNK_MASK] = value;
+        } else if c == n {
+            self.tail[j & MAPPED_CHUNK_MASK] = value;
+        } else {
+            panic!("index out of bounds: {i} >= {}", self.len());
+        }
+    }
+
+    #[inline]
+    fn push(&mut self, value: T) {
+        self.tail.push(value);
+        if self.tail.len() == MAPPED_CHUNK_LEN {
+            let full = std::mem::take(&mut self.tail);
+            self.chunks.push(full);
+        }
+    }
+
+    fn iter(&self) -> impl Iterator<Item = T> + '_ {
+        (0..self.len()).map(|i| self.at(i))
+    }
+}
 
 #[inline]
 fn encode_exported(f: Exported) -> u8 {
@@ -1949,8 +2137,8 @@ fn encode_flat_modules(
     names: &crate::shared::AppendVec<Name>,
     imports: &crate::shared::AppendVec<crate::shared::Shared<Vec<Import>>>,
     is_module: &[bool],
-    of_const: &crate::shared::AppendVec<u32>,
-    form: &crate::shared::AppendVec<Exported>,
+    of_const: &MappedAppendVec<u32>,
+    form: &MappedAppendVec<Exported>,
     axioms: &[u32],
     by_module: &ModuleConstIndex,
     adopted: &FxHashMap<u32, Vec<(u32, Exported)>>,
@@ -1985,10 +2173,10 @@ fn encode_flat_modules(
         }
     }
     out.extend_from_slice(&(of_const.len() as u32).to_le_bytes());
-    for &owner in of_const.iter() {
+    for owner in of_const.iter() {
         out.extend_from_slice(&owner.to_le_bytes());
     }
-    for &f in form.iter() {
+    for f in form.iter() {
         out.push(encode_exported(f));
     }
     out.extend_from_slice(&(axioms.len() as u32).to_le_bytes());
@@ -2025,13 +2213,14 @@ fn encode_flat_modules(
     out
 }
 
-struct FlatModules {
+struct FlatModulesHeader {
     added_names: NameDelta,
     names: Vec<Name>,
     imports: Vec<crate::shared::Shared<Vec<Import>>>,
     is_module: Vec<bool>,
-    of_const: Vec<u32>,
-    form: Vec<Exported>,
+    of_const_offset: usize,
+    form_offset: usize,
+    n_consts: usize,
     axioms: Vec<u32>,
     by_module: ModuleConstIndex,
     adopted: FxHashMap<u32, Vec<(u32, Exported)>>,
@@ -2042,7 +2231,8 @@ struct FlatModules {
 /// which the first process loading the snapshot writes after its seal.
 pub(crate) const VISIBILITY_CACHE: &str = "module-visibility.bin";
 
-fn decode_flat_modules(bytes: &[u8]) -> Option<FlatModules> {
+fn parse_flat_modules(bytes: &[u8], validate_form_tags: bool) -> Option<FlatModulesHeader> {
+    let base_ptr = bytes.as_ptr() as usize;
     let mut cur = bytes.strip_prefix(MODULE_VIS_FLAT_MAGIC)?;
     fn take<'a>(cur: &mut &'a [u8], n: usize) -> Option<&'a [u8]> {
         let (head, tail) = cur.split_at_checked(n)?;
@@ -2081,14 +2271,11 @@ fn decode_flat_modules(bytes: &[u8]) -> Option<FlatModules> {
     }
     let n_consts = read_u32(&mut cur)? as usize;
     let of_const_raw = take(&mut cur, n_consts.checked_mul(4)?)?;
-    let of_const: Vec<u32> = of_const_raw
-        .chunks_exact(4)
-        .map(|c| u32::from_le_bytes(c.try_into().unwrap()))
-        .collect();
+    let of_const_offset = of_const_raw.as_ptr() as usize - base_ptr;
     let form_raw = take(&mut cur, n_consts)?;
-    let mut form = Vec::with_capacity(n_consts);
-    for &b in form_raw {
-        form.push(decode_exported(b)?);
+    let form_offset = form_raw.as_ptr() as usize - base_ptr;
+    if validate_form_tags && form_raw.iter().any(|&b| decode_exported(b).is_none()) {
+        return None;
     }
     let n_axioms = read_u32(&mut cur)? as usize;
     let axioms_raw = take(&mut cur, n_axioms.checked_mul(4)?)?;
@@ -2148,7 +2335,23 @@ fn decode_flat_modules(bytes: &[u8]) -> Option<FlatModules> {
     if !cur.is_empty() {
         return None;
     }
-    Some(FlatModules { added_names, names, imports, is_module, of_const, form, axioms, by_module, adopted, adopted_bits })
+    Some(FlatModulesHeader {
+        added_names,
+        names,
+        imports,
+        is_module,
+        of_const_offset,
+        form_offset,
+        n_consts,
+        axioms,
+        by_module,
+        adopted,
+        adopted_bits,
+    })
+}
+
+fn decode_flat_modules(bytes: &[u8]) -> Option<FlatModulesHeader> {
+    parse_flat_modules(bytes, true)
 }
 
 impl Modules {
@@ -2200,9 +2403,16 @@ impl Modules {
         Self::cached(&cache.join("module-visibility.bin"), dir, names, env)
     }
     fn cached(path: &Path, dir: &Path, names: &mut Names, env: &Env) -> Modules {
-        match std::fs::read(path) {
-            Ok(bytes) => {
-                let flat = decode_flat_modules(&bytes).expect("dependency module visibility");
+        match std::fs::File::open(path) {
+            Ok(file) => {
+                // `module-visibility.bin` is written atomically via `crate::env::replace`. Map it
+                // read-only so `of_const` and `form` stay zero-copy on demand while header framing,
+                // section bounds, and exact EOF are verified immediately.
+                let map = Arc::new(
+                    crate::artifact::map_immutable(&file)
+                        .unwrap_or_else(|e| panic!("{}: {e}", path.display())),
+                );
+                let flat = parse_flat_modules(&map, false).expect("dependency module visibility");
                 flat.added_names.restore(names);
                 let mut by_name = FxHashMap::with_capacity_and_hasher(flat.names.len(), Default::default());
                 for (i, &n) in flat.names.iter().enumerate() {
@@ -2212,11 +2422,13 @@ impl Modules {
                 let axioms = Axioms::from_indices(flat.axioms);
                 let base_lossy_until = if Self::is_lossy_snapshot(dir) { flat.names.len() as u32 } else { 0 };
                 let lossy_stand_ins = Self::read_lossy_modules(dir, &by_name, names).into();
+                let of_const = MappedAppendVec::from_mmap(Arc::clone(&map), flat.of_const_offset, flat.n_consts);
+                let form = MappedAppendVec::from_mmap(map, flat.form_offset, flat.n_consts);
                 Modules {
                     current: None, closures: Default::default(), headers: Default::default(), server: Default::default(),
                     names: flat.names.into(), by_name, imports: flat.imports.into(),
-                    is_module: flat.is_module.into(), of_const: flat.of_const.into(), by_module: flat.by_module,
-                    form: flat.form.into(), axioms, adopted: flat.adopted.into(), adopted_bits: flat.adopted_bits.into(),
+                    is_module: flat.is_module.into(), of_const, by_module: flat.by_module,
+                    form, axioms, adopted: flat.adopted.into(), adopted_bits: flat.adopted_bits.into(),
                     base_lossy_until, lossy_stand_ins, adopted_exact_ty: Default::default(),
                     state_gen: next_module_id(), graph_gen: next_module_id(),
                 }
@@ -2512,9 +2724,9 @@ impl Modules {
             self.adopted_exact_ty.retain(|&(_, adopter), _| adopter != stand_in);
         }
         for i in start..self.of_const.len() {
-            if self.of_const[i] == stand_in {
-                self.of_const[i] = crate::info::ALWAYS;
-                self.form[i] = Exported::Absent;
+            if self.of_const.at(i) == stand_in {
+                self.of_const.set(i, crate::info::ALWAYS);
+                self.form.set(i, Exported::Absent);
             }
         }
         self.names.pop();
@@ -2552,9 +2764,9 @@ impl Modules {
             clear_adopted_bit(&mut self.adopted_bits, idx as usize);
         }
         for i in start..self.of_const.len() {
-            if self.of_const[i] == m {
-                self.of_const[i] = crate::info::ALWAYS;
-                self.form[i] = Exported::Absent;
+            if self.of_const.at(i) == m {
+                self.of_const.set(i, crate::info::ALWAYS);
+                self.form.set(i, Exported::Absent);
             }
         }
         self.state_gen = next_module_id();
@@ -2601,8 +2813,8 @@ impl Modules {
     /// The environment's `i`-th constant, `c`, just added, is the `old`-th constant's module's in its place, exported
     /// as that one is: the `old`-th is none of the module's constants.
     pub fn replace_const(&mut self, old: usize, i: usize, c: &Const) {
-        let m = self.of_const[old];
-        let export = *self.form.get(old).expect("a noted constant");
+        let m = self.of_const.at(old);
+        let export = self.form.get(old).expect("a noted constant");
         self.push_const(m, i, c, export);
         self.by_module.remove_const(m, old);
     }
@@ -2623,8 +2835,8 @@ impl Modules {
     /// Set module `m`'s export view of the environment's `i`-th constant, `c`. Realization replay updates that
     /// owner's view; independently realizing modules retain their own views, which import merges.
     pub fn adopt(&mut self, m: u32, i: usize, c: &Const, export: Exported) {
-        if self.of_const[i] == m {
-            self.form[i] = export;
+        if self.of_const.at(i) == m {
+            self.form.set(i, export);
         } else {
             let owners = self.adopted.entry(i as u32).or_default();
             if let Some((_, form)) = owners.iter_mut().find(|(owner, _)| *owner == m) {
@@ -2633,7 +2845,7 @@ impl Modules {
                 owners.push((m, export));
             }
             set_adopted_bit(&mut self.adopted_bits, i);
-            if self.is_lossy(self.of_const[i]) && !self.is_lossy(m) {
+            if self.is_lossy(self.of_const.at(i)) && !self.is_lossy(m) {
                 self.adopted_exact_ty.entry((i as u32, m)).or_insert(c.ty);
             } else if !self.adopted_exact_ty.is_empty() {
                 self.adopted_exact_ty.remove(&(i as u32, m));
@@ -2643,8 +2855,8 @@ impl Modules {
     }
     /// Update module `m`'s export form for constant `i` without altering any recorded exact adopter signature.
     pub(crate) fn set_export(&mut self, m: u32, i: usize, export: Exported) {
-        if self.of_const[i] == m {
-            self.form[i] = export;
+        if self.of_const.at(i) == m {
+            self.form.set(i, export);
         } else {
             let owners = self.adopted.entry(i as u32).or_default();
             if let Some((_, form)) = owners.iter_mut().find(|(owner, _)| *owner == m) {
@@ -2658,8 +2870,8 @@ impl Modules {
     }
     /// Lazy variant of [`Modules::adopt`] that defers axiom-view creation until first read.
     pub(crate) fn adopt_lazy(&mut self, m: u32, i: usize, export: Exported) {
-        if self.of_const[i] == m {
-            self.form[i] = export;
+        if self.of_const.at(i) == m {
+            self.form.set(i, export);
         } else {
             let owners = self.adopted.entry(i as u32).or_default();
             if let Some((_, form)) = owners.iter_mut().find(|(owner, _)| *owner == m) {
@@ -2804,7 +3016,7 @@ impl Modules {
                 Exported::AsIs
             }
         };
-        let mut form = public(self.of_const[i], self.form[i]);
+        let mut form = public(self.of_const.at(i), self.form.at(i));
         if form != Exported::AsIs && self.has_adopted(i) {
             for &(m, exported) in self.adopted.get(&(i as u32)).into_iter().flatten() {
                 match public(m, exported) {
@@ -2825,23 +3037,23 @@ impl Modules {
     /// The module of the `i`-th constant.
     #[inline]
     pub fn of_const(&self, i: usize) -> u32 {
-        self.of_const[i]
+        self.of_const.at(i)
     }
     /// How the owning module exports the `i`-th constant.
     #[inline]
     pub(crate) fn form(&self, i: usize) -> Exported {
-        self.form[i]
+        self.form.at(i)
     }
     /// The place of the environment's `i`-th constant among those of its module, which lie one after another.
     pub(crate) fn place_in_module(&self, i: usize) -> u32 {
-        let owner = self.of_const[i];
+        let owner = self.of_const.at(i);
         // `i - near` is one of them, `i - far` is not, or before the first constant.
         let (mut near, mut far) = (0, 1);
-        while far <= i && self.of_const[i - far] == owner { (near, far) = (far, 2 * far); }
+        while far <= i && self.of_const.at(i - far) == owner { (near, far) = (far, 2 * far); }
         far = far.min(i + 1);
         while far - near > 1 {
             let middle = near + (far - near) / 2;
-            if self.of_const[i - middle] == owner { near = middle } else { far = middle }
+            if self.of_const.at(i - middle) == owner { near = middle } else { far = middle }
         }
         near as u32
     }
@@ -2849,7 +3061,7 @@ impl Modules {
     /// realization contributes to `const2ModIdx` only when the import loads its private part.
     pub fn holders<'a>(&'a self, v: Option<&'a ModuleSet>, i: usize) -> impl Iterator<Item = u32> + 'a {
         let adopted = self.has_adopted(i).then(|| &self.adopted[&(i as u32)]);
-        std::iter::once((self.of_const[i], self.form[i]))
+        std::iter::once((self.of_const.at(i), self.form.at(i)))
             .chain(adopted.into_iter().flatten().copied())
             .filter_map(move |(m, form)| {
                 let present = v.is_none_or(|v| v.contains(m)
@@ -2861,7 +3073,7 @@ impl Modules {
     /// Lean's `importModulesCore`).
     pub fn public_holders<'a>(&'a self, v: Option<&'a ModuleSet>, i: usize) -> impl Iterator<Item = u32> + 'a {
         let adopted = self.has_adopted(i).then(|| &self.adopted[&(i as u32)]);
-        std::iter::once((self.of_const[i], self.form[i]))
+        std::iter::once((self.of_const.at(i), self.form.at(i)))
             .chain(adopted.into_iter().flatten().copied())
             .filter_map(move |(m, form)| {
                 let present = m != crate::info::ALWAYS
@@ -2872,8 +3084,8 @@ impl Modules {
     }
     /// How module `m` exports constant `i`, including a constant it adopts from another module.
     pub fn exported_form(&self, m: u32, i: usize) -> Option<Exported> {
-        let form = if self.of_const.get(i) == Some(&m) {
-            self.form[i]
+        let form = if self.of_const.get(i) == Some(m) {
+            self.form.at(i)
         } else {
             self.adopted.get(&(i as u32))?.iter().find(|(a, _)| *a == m)?.1
         };
@@ -2894,8 +3106,8 @@ impl Modules {
     /// in `loaded`. Used when validating duplicate theorem realizations behind private imports so an already-public
     /// realization can be adopted without leaking a module-private theorem body.
     pub fn exported_as_is_in(&self, loaded: &ModuleSet, i: usize) -> bool {
-        let owner = self.of_const[i];
-        if loaded.contains(owner) && (self.form[i] == Exported::AsIs || !self.is_module[owner as usize]) {
+        let owner = self.of_const.at(i);
+        if loaded.contains(owner) && (self.form.at(i) == Exported::AsIs || !self.is_module[owner as usize]) {
             return true;
         }
         if !self.has_adopted(i) {
@@ -2936,7 +3148,7 @@ impl Modules {
     /// The modules but `current` that `rank` ranks and through which `v` sees constant `i`: its owner and any adopters.
     pub(crate) fn ranked_visible_holders<'a>(&'a self, v: &'a ModuleSet, rank: &'a [u32], current: u32, i: usize) -> impl Iterator<Item = u32> + 'a {
         let adopters = if self.has_adopted(i) { self.adopted.get(&(i as u32)) } else { None };
-        std::iter::once((self.of_const[i], self.form[i])).chain(adopters.into_iter().flatten().copied()).filter(move |&(h, form)| {
+        std::iter::once((self.of_const.at(i), self.form.at(i))).chain(adopters.into_iter().flatten().copied()).filter(move |&(h, form)| {
             if h == current || rank.get(h as usize).copied().unwrap_or(u32::MAX) == u32::MAX { return false; }
             match v.access(h) {
                 0 => false,
@@ -2956,9 +3168,9 @@ impl Modules {
         c: &'a Const,
     ) -> Vec<(u32, &'a Const, bool, crate::expr::Expr)> {
         let mut out = Vec::new();
-        let owner = self.of_const[i];
+        let owner = self.of_const.at(i);
         let owner_lossy = self.is_lossy(owner);
-        if let Some(seen) = self.seen_through(v, owner, || self.form[i], i, c) {
+        if let Some(seen) = self.seen_through(v, owner, || self.form.at(i), i, c) {
             out.push((owner, seen, owner_lossy, seen.ty));
         }
         if self.has_adopted(i) {
@@ -2984,8 +3196,8 @@ impl Modules {
     /// The `i`-th constant `c` as a declaration seeing `v` sees it: itself, its axiom form, or nothing.
     #[inline]
     pub fn as_seen<'a>(&'a self, v: &ModuleSet, i: usize, c: &'a Const) -> Option<&'a Const> {
-        let m = self.of_const[i];
-        let seen = self.seen_through(v, m, || self.form[i], i, c);
+        let m = self.of_const.at(i);
+        let seen = self.seen_through(v, m, || self.form.at(i), i, c);
         if !self.has_adopted(i) || seen.is_some_and(|k| !matches!(k.kind, Kind::Axiom)) {
             return seen;
         }
@@ -3006,7 +3218,7 @@ impl Modules {
                 Exported::Absent => None,
             },
         };
-        let mut seen = through(self.of_const[i], self.form[i]);
+        let mut seen = through(self.of_const.at(i), self.form.at(i));
         if !self.has_adopted(i) {
             return seen;
         }

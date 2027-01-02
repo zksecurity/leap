@@ -88,6 +88,14 @@ fn main() {
     leapmeta_key(&mut hash);
     toolchain(&mut hash);
     println!("cargo:rustc-env=LEAP_BUILD_ID={}", hash.finalize());
+    // The toolchain native library key includes `LEAP_BUILD_ID` (runtime ABI, host registrations,
+    // compiler/target/profile flags) plus the native compiler crate and pinned Rust toolchain,
+    // so startups do not need to hash the `leap-elab` executable on an empty cache.
+    let mut native = hash.clone();
+    for path in ["lean-native/build.rs", "lean-native/Cargo.toml", "lean-native/Cargo.lock", "lean-native/src", "rust-toolchain.toml"] {
+        input(&mut native, Path::new(path));
+    }
+    println!("cargo:rustc-env=LEAP_NATIVE_ID={}", native.finalize());
     // The images' startup caches (`startup/`: their extension entry index and the runtime's function directory) are
     // made by lean-rt's loader and the image index alone, so other changes to the binary keep them.
     let mut images = blake3::Hasher::new();

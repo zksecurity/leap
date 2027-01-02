@@ -658,6 +658,13 @@ impl<H: Host> Rt<H> {
     /// Image-backed modules are indexed by their IR address range without touching `lean_funs` or `lean_lazy` pages;
     /// each module's call/literal table is initialized lazily on first use.
     pub fn load_native<'a>(&mut self, lib: &std::path::Path, source: &mut dyn FnMut(Ref<'_, crate::views::Name>) -> Option<ModuleSource<'a>>) -> Result<Loaded, String> {
+        self.load_native_encoded(lib, &mut |bytes| source(decode_name(bytes)))
+    }
+
+    /// Like [`Rt::load_native`], passing each library module's raw [`encode_name`] bytes directly so callers can
+    /// match against existing `Name` objects via [`encoded_name_hash`] and [`encoded_is`] without allocating
+    /// persistent `Name` trees for every module in the library.
+    pub fn load_native_encoded<'a>(&mut self, lib: &std::path::Path, source: &mut dyn FnMut(&[u8]) -> Option<ModuleSource<'a>>) -> Result<Loaded, String> {
         if self.native.is_none() {
             let st = State::new::<H>();
             st.ctx.file_name_ptr.set(self.file_name_ptr as u64);
@@ -673,13 +680,13 @@ impl<H: Host> Rt<H> {
         }
         let mut found = Vec::new();
         for (i, &d) in modules.iter().enumerate() {
-            let name = decode_name(d.name());
+            let name = d.name();
             match source(name) {
                 Some(ModuleSource::Image(im)) if Some(&im.hash) == d.image_hash() => found.push((d, Matched::Image(im), i)),
                 Some(ModuleSource::Declarations { content, decls }) if Some(&content) == d.image_hash() => {
                     found.push((d, Matched::Declarations(decls), i));
                 }
-                _ => loaded.stale.push(crate::name::to_string(name)),
+                _ => loaded.stale.push(crate::name::to_string(decode_name_obj(name).borrow())),
             }
         }
         if !found.is_empty() {
