@@ -54,7 +54,7 @@ fn context_maps_release_each_owned_reference_at_declaration_end() {
         Obj::<Array<_>>::array_of(std::iter::once(slot.clone())), Obj::small(1), 5, Obj::small(0));
     let lctx = Obj::<lean::LocalContext>::new(super::super::metam::testing::empty_map(), decls, Obj::<lean::TreeImpl<_, _>>::leaf());
     // The slots of a context that Lean code made of these.
-    let array = |slots: &[Ref<'_, Opt<lean::LocalDecl>>]| super::pa_from_vec(slots.iter().map(|s| s.to_owned()).collect());
+    let array = |slots: &[Ref<'_, Opt<lean::LocalDecl>>]| super::pa_from_vec(slots.iter().map(|&s| s.to_owned()).collect());
     let (s, none) = (slot.borrow(), Obj::<Opt<lean::LocalDecl>>::none());
     sync.cache_context(lctx.borrow(), Ctx(1));
     assert_eq!(sync.converted_prefix(array(&[s]).borrow()), Some((1, Ctx(1))));

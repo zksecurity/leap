@@ -1966,13 +1966,16 @@ fn extend_ctx<C: Core>(rt: &mut Rt<MetaHost<C>>, l: Ref<'_, lean::LocalContext>,
         if let Some(x) = known_decl(rt, l, c, d)? {
             let n = native_name_ref(&mut rt.host, parts.user_name);
             let bi = parts.bi;
-            let (el, sync) = rt.host.elab_and_sync();
-            let m = &mut el.m;
+            let m = &mut rt.elab().m;
             let home = m.fdecl(x).home;
             c = if !m.is_custom_inst_ctx(home) && m.ctx_tail(home) == Some((c, x)) && m.local_name(home, x) == n && m.local_bi(home, x) == bi {
                 home
+            } else if let Some(&next) = rt.host.sync.locals.steps.by_variable.get(&(c, x, n, bi)) {
+                next
             } else {
-                *sync.locals.steps.by_variable.entry((c, x, n, bi)).or_insert_with(|| m.ctx_push_bi(c, x, n, bi))
+                let next = rt.elab().m.ctx_push_bi(c, x, n, bi);
+                rt.host.sync.locals.steps.by_variable.insert((c, x, n, bi), next);
+                next
             };
             rt.host.sync.locals.steps.add(before, d, c);
             continue;
