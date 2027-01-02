@@ -2720,7 +2720,7 @@ pub fn missing_for_lean_root(ws_dir: &Path, toolchain_key: &str, root: &Extracte
     }
     let (pkg_url_map, _) = compute_pkg_url_map(&mut obs)?;
     let root_pkg = cached_pkg_to_parsed(&root.pkg, ws_dir.to_path_buf(), 0, None)?;
-    match resolve_packages(&mut obs, ws_dir, toolchain_key, root_pkg, &pkg_url_map) {
+    match resolve_packages(&mut obs, ws_dir, toolchain_key, root_pkg, &pkg_url_map, false) {
         Packages::Missing(names) => Some(names),
         _ => None,
     }
@@ -2732,6 +2732,7 @@ fn resolve_packages(
     toolchain_key: &str,
     root_pkg: ParsedPkgCfg,
     pkg_url_map: &FxHashMap<LeanName, String>,
+    guesses: bool,
 ) -> Packages {
     // 2. Load `lake-manifest.json` and `.lake/package-overrides.json`.
     let manifest_path = ws_dir.join("lake-manifest.json");
@@ -2805,6 +2806,8 @@ fn resolve_packages(
                 return Packages::Fallback;
             }
             let Some(entry) = pkg_entries.get(&dep.name) else {
+                // Required under a condition, which a guess knows nothing of.
+                if guesses { continue; }
                 return Packages::Fallback;
             };
             let rel_pkg_dir = match &entry.src {
@@ -2849,12 +2852,12 @@ fn resolve_packages(
             let Some(dep_pkg) = load_pkg_config(
                 obs,
                 toolchain_key,
-                canon_pkg_dir,
+                canon_pkg_dir.clone(),
                 &entry.config_file,
                 &dep.opts,
                 ws_idx,
                 Some(dep.name.clone()),
-            ) else {
+            ).or_else(|| guesses.then(|| guess_pkg_config(obs, &canon_pkg_dir, &entry.config_file, ws_idx, Some(dep.name.clone())))?) else {
                 return Packages::Fallback;
             };
             pkgs.push(dep_pkg);
@@ -2976,8 +2979,53 @@ pub fn resolve_workspace(
     let Some(root_pkg) = load_pkg_config(&mut obs, toolchain_key, ws_dir.to_path_buf(), "lakefile", &[], 0, None) else {
         return NativeTomlResult::Fallback;
     };
+    resolve_from_root(obs, ws_dir, prefix, githash, toolchain_key, frontend_options, given, root_pkg, (pkg_url_map, pkg_url_map_json), false)
+}
 
-    let (pkgs, git_checkouts) = match resolve_packages(&mut obs, ws_dir, toolchain_key, root_pkg, &pkg_url_map) {
+/// What the text of a package's `lakefile.lean` says of its configuration.
+fn guess_pkg_config(obs: &mut super::plan_cache::ObservedRecorder, pkg_dir: &Path, rel_config: &str, ws_idx: u64, assigned_name: Option<LeanName>) -> Option<ParsedPkgCfg> {
+    let ConfigFile::Lean(lakefile) = resolve_config_file(obs, pkg_dir, rel_config)? else { return None };
+    // What it requires itself: a package without a manifest requires nothing.
+    let manifest: serde_json::Value = std::fs::read(pkg_dir.join("lake-manifest.json")).ok().and_then(|text| serde_json::from_slice(&text).ok()).unwrap_or_default();
+    let requires: Vec<String> = manifest.get("packages").and_then(serde_json::Value::as_array).into_iter().flatten()
+        .filter(|package| package.get("inherited").and_then(serde_json::Value::as_bool) == Some(false))
+        .filter_map(|package| package.get("name")?.as_str().map(str::to_owned)).collect();
+    let name = assigned_name.as_ref().map(LeanName::to_string_escaped);
+    let guess = super::lakefile_text::guess(&std::fs::read_to_string(lakefile).ok()?, &requires, name.as_deref())?;
+    let mut parsed = parse_pkg_toml(&guess.toml, pkg_dir.to_path_buf(), ws_idx, assigned_name)?;
+    parsed.has_extern_libs = guess.has_extern_libs;
+    Some(parsed)
+}
+
+/// The catalog of the workspace whose root's `lakefile.lean` is not evaluated yet, by what its text says ([`super::lakefile_text::guess`]), and that
+/// of each dependency of which no evaluated configuration is known, all of whose checkouts are there: none when it does not say enough. It is a
+/// guess, and no plan that is built may come of it.
+pub fn guess_workspace(ws_dir: &Path, prefix: &Path, githash: &str, toolchain_key: &str, frontend_options: Option<&FxHashSet<String>>, given: &[(&str, String)]) -> Option<WorkspaceCatalog> {
+    let mut obs = super::plan_cache::ObservedRecorder::new();
+    if get_env(&mut obs, "LAKE_OVERRIDE_LEAN").as_deref().and_then(env_to_bool).unwrap_or(false) { return None; }
+    let root = guess_pkg_config(&mut obs, ws_dir, "lakefile", 0, None)?;
+    let urls = compute_pkg_url_map(&mut obs)?;
+    match resolve_from_root(obs, ws_dir, prefix, githash, toolchain_key, frontend_options, given, root, urls, true) {
+        NativeTomlResult::Resolved { catalog, .. } => Some(catalog),
+        _ => None,
+    }
+}
+
+/// [`resolve_workspace`] from the root package's configuration `root_pkg` on, with the packages' URLs that the environment gives.
+#[allow(clippy::too_many_arguments)]
+fn resolve_from_root(
+    mut obs: super::plan_cache::ObservedRecorder,
+    ws_dir: &Path,
+    prefix: &Path,
+    githash: &str,
+    toolchain_key: &str,
+    frontend_options: Option<&FxHashSet<String>>,
+    given: &[(&str, String)],
+    root_pkg: ParsedPkgCfg,
+    (pkg_url_map, pkg_url_map_json): (FxHashMap<LeanName, String>, String),
+    guesses: bool,
+) -> NativeTomlResult {
+    let (pkgs, git_checkouts) = match resolve_packages(&mut obs, ws_dir, toolchain_key, root_pkg, &pkg_url_map, guesses) {
         Packages::Ready { pkgs, git_checkouts } => (pkgs, git_checkouts),
         Packages::Missing(names) => return NativeTomlResult::MissingSources(names),
         Packages::Fallback => return NativeTomlResult::Fallback,
@@ -3091,7 +3139,7 @@ pub fn resolve_workspace(
             weak_lean_args.extend(lib.lean.weak_lean_args.iter().cloned());
 
             // Lake says what they are.
-            if pkg.lean.has_loaded_libs || lib.lean.has_loaded_libs { return NativeTomlResult::Fallback; }
+            if !guesses && (pkg.lean.has_loaded_libs || lib.lean.has_loaded_libs) { return NativeTomlResult::Fallback; }
             let has_natives = lib.has_extra_deps
                 || pkg.has_extra_dep_targets
                 || pkg.has_extern_libs
@@ -3157,7 +3205,7 @@ pub fn resolve_workspace(
             weak_lean_args.extend(exe.lean.weak_lean_args.iter().cloned());
 
             // Lake says what they are.
-            if pkg.lean.has_loaded_libs || exe.lean.has_loaded_libs { return NativeTomlResult::Fallback; }
+            if !guesses && (pkg.lean.has_loaded_libs || exe.lean.has_loaded_libs) { return NativeTomlResult::Fallback; }
             let has_module_inputs = exe.has_extra_deps || pkg.has_extra_dep_targets;
             let has_natives = has_module_inputs
                 || pkg.has_extern_libs
