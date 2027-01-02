@@ -321,7 +321,7 @@ fn fork_child_lazy_table_init_and_parent_slot_absorption() {
             let mut h = blake3::Hasher::new();
             for m in im.modules() { h.update(&m.ir_fingerprint()); }
             im.registration_cache = Some(lean_rt::images::RegistrationCache {
-                read_paths: vec![def_cache.clone()],
+                dir_name: "startup_def".to_string(),
                 write_path: Some(def_cache.clone()),
                 identity: h.finalize(),
             });

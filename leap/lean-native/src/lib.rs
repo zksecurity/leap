@@ -756,7 +756,7 @@ mod tests {
                 h.update(&m.ir_fingerprint());
             }
             im.registration_cache = Some(lean_rt::images::RegistrationCache {
-                read_paths: vec![ir_cache.clone()],
+                dir_name: "startup".to_string(),
                 write_path: Some(ir_cache.clone()),
                 identity: h.finalize(),
             });
