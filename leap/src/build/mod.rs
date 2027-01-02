@@ -6,6 +6,7 @@ pub(crate) mod deps;
 pub(crate) mod early_errors;
 pub(crate) mod dependency_cache;
 pub(crate) mod cache;
+mod beside;
 mod census;
 pub(crate) mod check;
 mod checkpoint;

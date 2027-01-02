@@ -1446,7 +1446,7 @@ impl<C: Core> Elab<C> {
                 assert_eq!(index, pending.index);
                 self.effects.consts.push(self.m.env().at_eager(index).clone());
                 self.m.set_hidden(&[]);
-                self.scheduled_proof = Some(if group.members.iter().any(|(_, attrs)| !attrs.is_empty()) {
+                self.scheduled_proof = Some(if !self.defer_proof && group.members.iter().any(|(_, attrs)| !attrs.is_empty()) {
                     pending.before_attributes(self).map_err(Ex::error)?
                 } else { pending });
                 return self.finish_file_groups(std::slice::from_ref(cmd), &[name], std::slice::from_ref(source), reference,

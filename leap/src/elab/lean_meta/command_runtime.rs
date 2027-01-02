@@ -175,7 +175,7 @@ pub(super) struct File {
 }
 
 impl File {
-    fn capture(e: &Elab<NativeMeta>) -> Self {
+    pub(super) fn capture(e: &Elab<NativeMeta>) -> Self {
         Self {
             context: crate::elab::ElabContext::of(e),
             text: e.file_text.clone(), lines: e.file_lines.clone(),

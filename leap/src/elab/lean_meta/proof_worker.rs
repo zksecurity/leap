@@ -39,7 +39,8 @@ struct Frame {
 }
 
 pub(in crate::elab) struct Input {
-    version: command_runtime::Prepared,
+    /// What a reader needs of the command's state; none for a proof that no reader gets.
+    version: Option<command_runtime::Prepared>,
     roots: Vec<env::State>,
     frame: Frame,
     options: options::PublishedOptions,
@@ -631,6 +632,7 @@ impl Effects {
 
 impl Input {
     pub(in crate::elab) fn capture<C: Core>(e: &mut Elab<C>) -> Result<Self> {
+        let defer = e.defer_proof;
         let command = e.command.publish().ok_or("pending realization diagnostics")?;
         let module = e.module;
         let mut roots = env::reader::Roots::default();
@@ -652,13 +654,14 @@ impl Input {
             frozen: roots.add(frozen.borrow()),
             info_epoch: info::reserve_epoch(rt),
         };
-        let version = command_runtime::Version::capture(rt, frozen.borrow(), &mut roots)?.prepare(rt)?;
+        let version = if defer { None } else { Some(command_runtime::Version::capture(rt, frozen.borrow(), &mut roots)?.prepare(rt)?) };
         Ok(Self { version, roots: roots.into_values(), frame, options, tasks_before })
     }
 
     pub(in crate::elab) fn submit<C: Core>(
         self, e: &mut Elab<C>, body: ProofBody, index: usize, name: Name,
     ) -> Result<(Proof, Pending)> {
+        let Some(version) = self.version else { return self.defer(e, body, index, name) };
         let lane = e.proof_readers.clone().expect("proof pool");
         let (proof, writer) = Proof::channel();
         let limit = crate::kernel::worker::Limits::from_options(e.m.opts()).check_limit();
@@ -669,7 +672,7 @@ impl Input {
         let job = Arc::new(Job { frame: self.frame, body });
         let options = options::SavedOptions::capture();
         let reader = Arc::clone(&job);
-        let result = lane.submit_then(self.version, move |e, values| {
+        let result = lane.submit_then(version, move |e, values| {
             reader.read(e, values, self.options.install())
         }, move |response| match response {
             Ok((output, _)) => writer.finish(output.take_proof()),
@@ -680,6 +683,36 @@ impl Input {
             name, index, limit, job, file: Arc::clone(&lane.file), roots: self.roots, proof: proof.clone(), verify: lane.verify,
             header: e.m.engine().kernel_pending.clone(), options, completed: RefCell::default(),
             reply: RefCell::new(Some(result)),
+        });
+        let mut layer = Meta::<C>::enter(e).ok_or("no proof runtime")?;
+        layer.rt.host.proofs.add(&owner);
+        drop(layer);
+        e.info.proof_epoch = Some(epoch);
+        Ok((proof, Pending {
+            index, name, kernel_position, header_records, header_revision, owner, goals_accomplished: None,
+            tasks_before: self.tasks_before, installed: None,
+        }))
+    }
+}
+
+impl Input {
+    /// A proof that nobody elaborates unless something here asks for it ([`Owners::demand`]).
+    fn defer<C: Core>(self, e: &mut Elab<C>, body: ProofBody, index: usize, name: Name) -> Result<(Proof, Pending)> {
+        let (proof, writer) = Proof::channel();
+        writer.request_owner();
+        let file = {
+            let e = (e as &mut dyn std::any::Any).downcast_mut::<Elab<Native>>().expect("native proof owner");
+            Arc::new(command_runtime::File::capture(e))
+        };
+        let kernel_position = e.m.engine().kernel_pending.len();
+        let header_records = e.effects.entries.iter().count();
+        let header_revision = super::record_revision();
+        let epoch = self.frame.info_epoch;
+        let owner = Rc::new(Owner {
+            name, index, limit: crate::kernel::worker::Limits::from_options(e.m.opts()).check_limit(),
+            job: Arc::new(Job { frame: self.frame, body }), file, roots: self.roots, proof: proof.clone(), verify: false,
+            header: e.m.engine().kernel_pending.clone(), options: options::SavedOptions::capture(), completed: RefCell::default(),
+            reply: RefCell::new(None),
         });
         let mut layer = Meta::<C>::enter(e).ok_or("no proof runtime")?;
         layer.rt.host.proofs.add(&owner);
@@ -850,12 +883,13 @@ impl Owner {
     fn run(&self, rt: &mut Runtime) -> Result<(Output, Vec<Obj>)> {
         // An initialized cell cannot change until the speculative
         // readers, including jobs awaiting this proof, have released it.
-        let (gate, _) = rt.shared_ref_state().ok_or("proof outside its reader pool")?;
-        let gate = Arc::clone(gate);
-        let active = rt.tasks.is_active();
-        rt.tasks.set_active(false);
-        gate.retire_and_wait();
-        rt.tasks.set_active(active);
+        if let Some((gate, _)) = rt.shared_ref_state() {
+            let gate = Arc::clone(gate);
+            let active = rt.tasks.is_active();
+            rt.tasks.set_active(false);
+            gate.retire_and_wait();
+            rt.tasks.set_active(active);
+        }
         let values = self.roots.iter().map(|s| s.ref_handle().to_owned()).collect::<Vec<_>>();
         with_owner_context(rt, &self.file, values[self.job.frame.frozen].borrow(), &self.header, |rt| {
             // This proof can perform synchronous kernel work before
