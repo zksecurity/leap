@@ -52,6 +52,14 @@ pub(super) const STRING_LITERAL_SUPPORT_NAMES: [&str; 10] = [
     "Nat", "Nat.zero", "Nat.succ",
 ];
 
+/// Select the direct references in a string expansion from `STRING_LITERAL_SUPPORT_NAMES`.
+/// Only nonempty strings apply List.cons and Char.ofNat (kernel's `recursor_dependency_names`).
+pub(super) fn string_literal_refs<T: Copy>(support: &[Option<T>; 10], s: &str) -> impl Iterator<Item = T> {
+    let [_, of_list, char_, of_nat, _, nil, cons, ..] = *support;
+    let names = [of_list, nil, char_, cons, of_nat];
+    names.into_iter().take(if s.is_empty() { 3 } else { 5 }).flatten()
+}
+
 const CORE_ROOTS: &[&str] = &["Init", "Std", "Lean", "Lake"];
 
 const HELP: &str = "\
@@ -1837,10 +1845,19 @@ fn cmp_st_name(names: &crate::name::Names, a: Name, b: Name) -> std::cmp::Orderi
 /// Collect all axioms referenced by any other constant in an exported environment, sorted by Lean `Name.cmp`,
 /// each paired with the least referring constant by Lean `Name.cmp` (`Lake/Check/Axioms.lean:62-75`).
 fn export_used_axioms(st: &Store, consts: &FxHashMap<Name, Const>) -> Vec<(Name, Name)> {
+    let support = STRING_LITERAL_SUPPORT_NAMES.map(|s| find_dotted_st_name(&st.names, s));
     let mut best_ref: FxHashMap<Name, Name> = FxHashMap::default();
     let mut stack: Vec<Expr> = Vec::new();
     let mut seen: FxHashSet<Expr> = FxHashSet::default();
     for (&cname, c) in consts {
+        let mut record = |n| {
+            if n != cname && matches!(consts.get(&n).map(|x| &x.kind), Some(Kind::Axiom)) {
+                let best = best_ref.entry(n).or_insert(cname);
+                if cmp_st_name(&st.names, cname, *best).is_lt() {
+                    *best = cname;
+                }
+            }
+        };
         stack.clear();
         seen.clear();
         stack.push(c.ty);
@@ -1861,18 +1878,8 @@ fn export_used_axioms(st: &Store, consts: &FxHashMap<Name, Const>) -> Vec<(Name,
                 continue;
             }
             match st.get(e) {
-                E::Const(ref_n, _) => {
-                    if ref_n != cname && matches!(consts.get(&ref_n).map(|x| &x.kind), Some(Kind::Axiom)) {
-                        best_ref
-                            .entry(ref_n)
-                            .and_modify(|cur| {
-                                if cmp_st_name(&st.names, cname, *cur) == std::cmp::Ordering::Less {
-                                    *cur = cname;
-                                }
-                            })
-                            .or_insert(cname);
-                    }
-                }
+                E::Const(n, _) => record(n),
+                E::Str(i) => string_literal_refs(&support, &st.ex.strs[i as usize]).for_each(&mut record),
                 E::App(f, a) | E::Lam(_, _, f, a) | E::Pi(_, _, f, a) => {
                     stack.push(f);
                     stack.push(a);
@@ -2046,6 +2053,35 @@ mod tests {
         let bad = "{\"meta\":{}}\n{\"bogus\":1}\n";
         let mut st3 = Store::empty();
         assert!(parse_export_reader(&mut st3, bad.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn string_literal_axioms_match_explicit_references() {
+        // Audit before replay. Only the selected proof term contributes references.
+        let export = r#"{"meta":{"format":{"version":"3.1.1"}}}
+{"in":1,"str":{"pre":0,"str":"List"}}
+{"in":2,"str":{"pre":1,"str":"nil"}}
+{"in":3,"str":{"pre":1,"str":"cons"}}
+{"in":4,"str":{"pre":0,"str":"witness"}}
+{"ie":0,"sort":0}
+{"ie":1,"strVal":""}
+{"ie":2,"strVal":"λ"}
+{"ie":3,"const":{"name":2,"us":[]}}
+{"ie":4,"const":{"name":3,"us":[]}}
+{"ie":5,"app":{"fn":4,"arg":3}}
+{"axiom":{"name":2,"levelParams":[],"type":0,"isUnsafe":false}}
+{"axiom":{"name":3,"levelParams":[],"type":0,"isUnsafe":false}}
+{"thm":{"name":4,"levelParams":[],"type":0,"value":$proof,"all":[4]}}
+"#;
+        let audit = |proof: u32| {
+            let data = export.replace("$proof", &proof.to_string());
+            check_export_reader_for_lake_check(data.as_bytes(), &[]).unwrap().illegal_axioms
+        };
+        for (literal, explicit, count) in [(1, 3, 1), (2, 5, 2)] {
+            let illegal = audit(literal);
+            assert_eq!(illegal.len(), count);
+            assert_eq!(illegal, audit(explicit));
+        }
     }
 
     #[test]

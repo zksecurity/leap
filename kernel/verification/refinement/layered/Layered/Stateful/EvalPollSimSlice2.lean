@@ -34,8 +34,12 @@ split_l014_step Engine.conv_delta 48 including_lifts
 split_l014_step Engine.conv_delta 48 including_lifts
 derive_l014_step Engine.conv_delta
 derive_l014_step Engine.conv_spines
+derive_l014_step Engine.scoped_spines
+derive_l014_step Engine.retry_argument
 derive_l014_step Engine.conv_spines_loop
 derive_l014_step Engine.probe_spines
+split_l014_step Engine.probe_spines_loop 16 including_lifts
+split_l014_step Engine.probe_spines_loop 16 including_lifts
 derive_l014_step Engine.probe_spines_loop
 derive_l014_step Engine.congruent
 split_l014_step Engine.congruent_step 8

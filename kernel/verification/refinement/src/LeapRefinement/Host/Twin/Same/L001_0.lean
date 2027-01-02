@@ -6,8 +6,8 @@ public import LeapRefinement.Host.Generated.Bodies
 public import LeapRefinement.Host.SameHistoriesCongr
 public import LeapRefinement.Host.Twin.Same.L000_0
 public import LeapRefinement.Host.Twin.Same.L000_1
+public import LeapRefinement.Host.Twin.Same.L000_10
 public import LeapRefinement.Host.Twin.Same.L000_6
-public import LeapRefinement.Host.Twin.Same.L000_9
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.SameCores
 

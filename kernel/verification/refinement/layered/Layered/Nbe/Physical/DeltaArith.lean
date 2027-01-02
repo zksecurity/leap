@@ -188,7 +188,7 @@ private theorem pendingChain_below {W G en add one vOne origRoot aOrig curRoot a
   | cons _ _ _ _ _ _ _ hsc _ _ ih =>
     exact (CVal.Below.neutral_inv (hsc k ih)).2 _ (by simp)
 
-/-- `native_count` changes the engine only by recording its refusal. -/
+/-- `native_count` preserves the engine invariant across a range refusal. -/
 private theorem native_count_post {W G Δ} {en en' : nbe.Engine} {n : num_bigint.biguint.BigUint} {op : Str}
     {r : core.result.Result U32 nbe.Fail} (hinv : Inv W G Δ en)
     (h : nbe.Engine.native_count en n op = ok (r, en')) : EnginePost W G Δ en en' G := by
@@ -199,10 +199,12 @@ private theorem native_count_post {W G Δ} {en en' : nbe.Engine} {n : num_bigint
     obtain ⟨-, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
     exact EnginePost.refl hinv
   | none =>
+    obtain ⟨_, range, h⟩ := bind_eq_ok h
+    have mark := native_range_post hinv range
     iterate 6 obtain ⟨_, -, h⟩ := bind_eq_ok h
     obtain ⟨⟨u1, en1⟩, hf, h⟩ := bind_eq_ok h
     obtain ⟨-, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-    exact EnginePost.of_fail hinv hf
+    exact mark.trans (EnginePost.of_fail mark.inv hf)
 
 /-! ### 1. `definition` -/
 
@@ -1161,7 +1163,7 @@ private theorem inc_number {W : World} {fs : Proof.Core.Functions} (hc : CoreCon
             cases Result.ok_injective hs5
             cases Result.ok_injective hs4
             cases Result.ok_injective hs
-            obtain ⟨hpov, hfov⟩ := oversized_nat_post hp3.inv hov
+            obtain ⟨hpov, hfov⟩ := oversized_result_post hp3.inv hov
             exact Or.inr ⟨f, self4, G3, rfl, hp3.trans hpov, hfov⟩
           · cases Result.ok_injective hs5
             cases Result.ok_injective hs4
@@ -1674,7 +1676,7 @@ private theorem native_finish_res {W G0 G2 Δ} {en en2 en' : nbe.Engine}
     split at hcall
     · obtain ⟨⟨f, self3⟩, hov, hcall⟩ := bind_eq_ok hcall
       obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hcall)
-      obtain ⟨hpov, hfov⟩ := oversized_nat_post hp02.inv hov
+      obtain ⟨hpov, hfov⟩ := oversized_result_post hp02.inv hov
       exact ⟨G2, hp02.trans hpov, hfov⟩
     · exact native_finish_nat hp02 hCls hOp hAuth hEv0 hEv1 hNatRes hcall
   · exact native_finish_nat hp02 hCls hOp hAuth hEv0 hEv1 hNatRes hcall
@@ -1768,11 +1770,13 @@ private theorem native_compute2 {W : World} {G G2 : Ghost} {Δ : Ctx} {en self2 
           simp only [lift, bind_ok] at hs3
           obtain ⟨i3, _, hs3⟩ := bind_eq_ok hs3
           split at hs3
-          · obtain ⟨_, _, hs3⟩ := bind_eq_ok hs3
+          · obtain ⟨_, range, hs3⟩ := bind_eq_ok hs3
+            have mark := native_range_post hp02.inv range
+            obtain ⟨_, _, hs3⟩ := bind_eq_ok hs3
             obtain ⟨⟨_, en4⟩, hf4, hs3⟩ := bind_eq_ok hs3
             cases Result.ok_injective hs3
             obtain ⟨rfl, rfl⟩ := Prod.mk.inj (hinr _ (Result.ok_injective hcall).symm)
-            exact ⟨G2, hp02.trans (EnginePost.of_fail hp02.inv hf4), FailureIn.of_plain (fail_from_diag_plain hf4)⟩
+            exact ⟨G2, (hp02.trans mark).trans (EnginePost.of_fail mark.inv hf4), FailureIn.of_plain (fail_from_diag_plain hf4)⟩
           · exact hPowFinish (Result.ok_injective hs3).symm
         · exact hPowFinish (Result.ok_injective hs3).symm
   | Div =>
@@ -1900,7 +1904,7 @@ private theorem native_compute2 {W : World} {G G2 : Ghost} {Δ : Ctx} {en self2 
         · obtain ⟨⟨f, en4⟩, hov, hs3⟩ := bind_eq_ok hs3
           cases Result.ok_injective hs3
           obtain ⟨rfl, rfl⟩ := Prod.mk.inj (hinr _ (Result.ok_injective hcall).symm)
-          obtain ⟨hpov, hfov⟩ := oversized_nat_post hp02.inv hov
+          obtain ⟨hpov, hfov⟩ := oversized_result_post hp02.inv hov
           exact ⟨G2, hp02.trans hpov, hfov⟩
         · obtain ⟨res, hres, hs3⟩ := bind_eq_ok hs3
           simp only [num_bigint.biguint.BigUint.Insts.CoreOpsBitShlU32BigUint.shl_spec,
@@ -2055,15 +2059,15 @@ theorem native_arithmetic_step {W : World} {fs : Proof.Core.Functions}
                   exact .inl ⟨en1, rfl, EnginePost.refl hp1.inv, rfl⟩
                 | true =>
                   simp only [↓reduceIte] at hchoice
-                  obtain ⟨⟨aborted, reset⟩, _, hchoice⟩ := bind_eq_ok hchoice
+                  simp only [core.option.Option.take, Aeneas.Std.uncurry_apply_pair] at hchoice
                   have hpAborted := hp1.inv.of_control
-                    (en' := { en1 with spine_search := en0.spine_search, probe := none, aborted := reset })
+                    (en' := { en1 with spine_search := en0.spine_search, probe := none, aborted := none })
                     rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl hp1.inv.trialEvals
-                  cases aborted with
-                  | false =>
+                  cases hab : core.option.Option.is_some en1.aborted <;> rw [hab] at hchoice
+                  case false =>
                     cases Result.ok_injective hchoice
                     exact .inl ⟨_, rfl, hpAborted, rfl⟩
-                  | true =>
+                  case true =>
                     cases Result.ok_injective hchoice
                     exact .inr ⟨_, rfl, hpAborted.trans (EnginePost.of_failure hpAborted.inv)⟩
               rcases hchoicePost with ⟨self2, rfl, hp2, hfail⟩ | ⟨_, rfl, hp2⟩
@@ -2565,7 +2569,7 @@ private theorem inc_numberP {W : World} {cl : PureClosures} {own : Option InputI
             cases Result.ok_injective hs5
             cases Result.ok_injective hs4
             cases Result.ok_injective hs
-            obtain ⟨hpov, hfov⟩ := oversized_nat_post hp3.inv hov
+            obtain ⟨hpov, hfov⟩ := oversized_result_post hp3.inv hov
             exact Or.inr ⟨f, self4, G3, rfl, hp3.trans hpov, hfov⟩
           · cases Result.ok_injective hs5
             cases Result.ok_injective hs4
@@ -3395,15 +3399,15 @@ theorem native_arithmetic_stepP {W : World} {cl : PureClosures} {own : Option In
                   exact .inl ⟨en1, rfl, EnginePost.refl hp1.inv, rfl⟩
                 | true =>
                   simp only [↓reduceIte] at hchoice
-                  obtain ⟨⟨aborted, reset⟩, _, hchoice⟩ := bind_eq_ok hchoice
+                  simp only [core.option.Option.take, Aeneas.Std.uncurry_apply_pair] at hchoice
                   have hpAborted := hp1.inv.of_control
-                    (en' := { en1 with spine_search := en0.spine_search, probe := none, aborted := reset })
+                    (en' := { en1 with spine_search := en0.spine_search, probe := none, aborted := none })
                     rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl hp1.inv.trialEvals
-                  cases aborted with
-                  | false =>
+                  cases hab : core.option.Option.is_some en1.aborted <;> rw [hab] at hchoice
+                  case false =>
                     cases Result.ok_injective hchoice
                     exact .inl ⟨_, rfl, hpAborted, rfl⟩
-                  | true =>
+                  case true =>
                     cases Result.ok_injective hchoice
                     exact .inr ⟨_, rfl, hpAborted.trans (EnginePost.of_failure hpAborted.inv)⟩
               rcases hchoicePost with ⟨self2, rfl, hp2, hfail⟩ | ⟨_, rfl, hp2⟩

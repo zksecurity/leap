@@ -29,6 +29,10 @@ static int full(const char *path) {
         errno = ENOSPC;
         return 1;
     }
+    if (strcmp(target, "abort-build") == 0) {
+        if (strstr(path, "/deps/roots.txt")) abort();
+        return 0;
+    }
     if (strcmp(target, "lose-worker") == 0) {
         if (strstr(path, ".tmp/kernel.image")) {
             int fd = open(getenv("IMAGE_ATTEMPTS"), O_CREAT | O_EXCL | O_WRONLY, 0600);

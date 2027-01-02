@@ -869,7 +869,7 @@ theorem nbe.Engine.same_opaque_atom_loop.tok_ok (tok₀ : limits.CancelToken)
     (hm : std.collections.hash.map.HashMap U64 Unit rustc_hash.FxBuildHasher alloc.alloc.Global)
     (hm1 : std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global)
     (hm2 : std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global) (spineSearch : nbe.SpineSearch) (retry : Option (nbe.V × nbe.V × U32))
-    (o3 : Option U32) (b4 : Bool) (o4 : Option nbe.Failure) :
+    (o3 : Option U32) (b4 : Option nbe.ProbeAbort) (o4 : Option nbe.Failure) :
     ∀ (x y : nbe.V) (r : Bool × nbe.Engine),
       nbe.Engine.same_opaque_atom_loop self t e c s v v1 v2 t1 t2 v3 i b k c1 o b1 n wideInference wideRemaining o1 i1 i2 i3
         b2 a b3 i4 v4 i5 o2 hm hm1 hm2 spineSearch retry o3 b4 o4 x y = Result.ok r →
@@ -956,8 +956,10 @@ derive_tok_ok Kernel.nbe.Engine.infer_compound_loop1_loop1_loop1
 derive_tok_ok Kernel.nbe.Engine.infer_compound_loop1_loop2_loop0
 derive_tok_ok Kernel.nbe.Engine.infer_compound_loop1_loop2_loop1
 derive_tok_ok Kernel.nbe.Engine.nat_predecessor
+derive_tok_ok Kernel.nbe.Engine.native_range
 derive_tok_ok Kernel.nbe.Engine.native_count
 derive_tok_ok Kernel.nbe.Engine.oversized_nat
+derive_tok_ok Kernel.nbe.Engine.oversized_result
 derive_tok_ok Kernel.nbe.Engine.neutral_proj
 derive_tok_ok Kernel.nbe.Engine.projection_error
 derive_tok_ok Kernel.nbe.Engine.collect_values_pushed

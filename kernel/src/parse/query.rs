@@ -84,7 +84,9 @@ impl Input {
         }
         let known = self.live_known();
         let mut store = Store::with_verdicts(known, self.pooled_verdicts(known));
-        let config = crate::limits::Limits::declaring().config;
+        let limits = crate::limits::Limits::declaring();
+        let mut config = limits.config.scoped();
+        let base = self.t.checkpoint();
         let live = self.live_context();
         loop {
             let mut ck = Checker::new(config, std::mem::take(&mut self.t), &self.env, &live, store, params.clone());
@@ -96,7 +98,17 @@ impl Input {
                 Some(op) => {
                     crate::native::authorized(&mut self.t, &self.env, &crate::synthetic::Context::LIVE, store.verdicts(), op);
                 }
-                None => return r,
+                None => {
+                    if let Err(error) = &r && config.replay(error, store.diverged) {
+                        drop(r);
+                        drop(store);
+                        self.t.rewind(base);
+                        crate::limits::Budget::from(limits).check_cancel()?;
+                        store = Store::with_verdicts(known, self.pooled_verdicts(known));
+                        continue;
+                    }
+                    return r;
+                }
             }
         }
     }
