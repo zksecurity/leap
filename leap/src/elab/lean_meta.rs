@@ -292,6 +292,8 @@ pub struct MetaHost<C: Core> {
     alpha_share_scratch: Option<terms::sharing::ShareScratch>,
     smart_unfolding_cache: Option<(Obj<lean_rt::views::Options>, bool)>,
     option_diff_cache: Option<(Obj<lean_rt::views::Options>, Obj<lean_rt::views::Options>, std::rc::Rc<[(String, String)]>)>,
+    /// The reference of the Lean code that started or continued a native simp run last, and its conversion.
+    simp_reference: Option<(Obj<lean_rt::views::Syntax>, crate::syntax::Syntax)>,
     simp_reducible_cfg_cache: Option<(Obj<lean_rt::views::MetaConfigWithKey>, u8, Obj<lean_rt::views::MetaConfigWithKey>)>,
     simp_method_const_cache: FxHashMap<u32, lean_rt::interp::SimpMethodConst>,
     simp_bases_cache: Option<(Obj, Obj, env::BuiltStateStamp, Vec<(usize, Option<usize>)>, std::rc::Rc<Vec<(Obj<lean_rt::views::Name>, Obj<lean_rt::views::MetaSimpTheorems>)>>)>,
@@ -843,6 +845,7 @@ impl<C: Core> TaskContext<C> {
             alpha_share_scratch: _,
             smart_unfolding_cache: _,
             option_diff_cache: _,
+            simp_reference: _,
             simp_reducible_cfg_cache: _,
             simp_method_const_cache: _,
             simp_bases_cache: _,
@@ -1154,6 +1157,7 @@ impl<C: Core> SavedScopeHost<C> {
             unfold_reducible_caches: _, // keyed by env/config pointer; swapped per task in TaskCalls
             smart_unfolding_cache: _,
             option_diff_cache: _,
+            simp_reference: _,
             simp_reducible_cfg_cache: _,
             simp_bases_cache: _,
             simp_closest_cache: _,
@@ -3791,6 +3795,7 @@ fn load_rt<C: Core>(images: Images, shared: Option<lean_rt::interp::SharedImport
         alpha_share_scratch: None,
         smart_unfolding_cache: None,
         option_diff_cache: None,
+        simp_reference: None,
         simp_reducible_cfg_cache: None,
         simp_method_const_cache: FxHashMap::default(),
         simp_bases_cache: None,
@@ -9225,6 +9230,7 @@ impl<C: Core> MetaHost<C> {
         self.info_history = Default::default();
         self.smart_unfolding_cache = None;
         self.option_diff_cache = None;
+        self.simp_reference = None;
         self.simp_reducible_cfg_cache = None;
         self.simp_bases_cache = None;
         crate::shared::clear_map(&mut self.simp_closest_cache);
@@ -13800,7 +13806,7 @@ mod region_header_cache_tests {
                 Obj::small(1),
                 Obj::list_of(std::iter::empty()),
             ),
-            Obj::scalar(0),
+            Obj::<lean_rt::views::TraceState>::new(0, empty_pa()),
             Obj::<lean_rt::views::CoreCache>::new(empty_phm(), empty_phm()),
             Obj::scalar(0),
             Obj::<lean_rt::views::MessageLog>::new(empty_pa(), empty_pa(), Obj::<lean_rt::views::TreeImpl<_, _>>::leaf()),

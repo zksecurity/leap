@@ -47,8 +47,6 @@ pub(super) struct CallbackStart {
     /// The metavariable context, which continues the last callback's (`state::callback_context`).
     pub mctx: Obj<MetavarContext>,
     pub env: super::env::State,
-    /// The number of the local context's declarations (`LocalContext.numIndices`).
-    pub locals: usize,
     /// The first index of the `_uniq` names the call makes.
     pub first_name: usize,
     pub curr_macro_scope: u64,
@@ -60,14 +58,14 @@ pub(super) fn callback_start<C: Core>(rt: &mut Rt<H<C>>, lctx: Ctx, roots: &[Exp
     state::local_roots(&rt.elab().m, lctx, |term| roots.to_mut().push(term));
     super::postponed::extend_roots(&mut rt.elab().m, &mut roots);
     let mctx = state::callback_context(rt, &roots)?;
-    let locals = state::lean_lctx(rt, lctx)?.borrow().decls().size().small().expect("the size of a local context");
-    let (curr_macro_scope, next_macro_scope) = QuotationScope::Fresh.current_and_next();
+    // The simproc runs in the tactic's macro scope, as the whole run does.
+    let (curr_macro_scope, next_macro_scope) = QuotationScope::Current(rt.elab().command_scope).current_and_next();
     let first_name = next_run_names(rt);
     let module = rt.elab().module;
     let env = super::env::environment(rt, module)?.into_obj();
     let exporting = rt.elab().exporting();
     let env = super::env::State::from(calls::set_exporting(rt, env, exporting)?);
-    Ok(CallbackStart { mctx, env, locals, first_name, curr_macro_scope, next_macro_scope })
+    Ok(CallbackStart { mctx, env, first_name, curr_macro_scope, next_macro_scope })
 }
 
 fn spec_with<C: Core>(rt: &mut Rt<H<C>>, input: FrameIn, scope: QuotationScope) -> R<Obj<FrameSpec>> {

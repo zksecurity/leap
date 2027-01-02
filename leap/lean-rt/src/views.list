@@ -178,6 +178,7 @@ Lean.ScopedEnvExtension.State as ScopedState
 Lean.Option as LeanOption
 Leap.LakeSetup
 Lean.TraceElem
+Lean.TraceState
 Lean.Elab.Command.Structure.StructFieldDefault as StructFieldDefault
 Leap.TraceField
 Leap.StructureTracePart
