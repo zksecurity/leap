@@ -1,0 +1,1 @@
+- Fixed `leap build` end-of-build summaries, progress counts, and `.lake/leap/build.log` summaries to come directly from `.lake/leap/build/status.jsonl` across success, failures, blocked modules, cached runs, and multiple packages, instead of counting failed and blocked modules as built ([#1806](https://github.com/zksecurity/leap/issues/1806)).

@@ -12263,6 +12263,101 @@ fn process_commands_in_import_root_matches_stock() {
     check_project(&[("AeneasMeta", include_str!("../fixtures/process_commands_import_root.lean"))]);
 }
 
+/// After a failed build, `leap build`'s terminal summary and `.lake/leap/build.log` must match
+/// `.lake/leap/build/status.jsonl` instead of counting failed and blocked modules as built (#1806).
+#[test]
+fn build_summary_matches_status_jsonl_on_failures_and_cache() {
+    use std::fs;
+    let fixture = Project::temporary("build_summary_1806");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let ws = root.join("demo");
+    fs::create_dir_all(ws.join("Demo")).unwrap();
+    fs::write(ws.join("lean-toolchain"), concat!(env!("LEAN_TOOLCHAIN"), "\n")).unwrap();
+    fs::write(ws.join("lakefile.toml"), "name = \"count\"\n[[lean_lib]]\nname = \"Demo\"\n").unwrap();
+    fs::write(ws.join("Demo/Base.lean"), "def baseValue : Nat := 0\n").unwrap();
+    fs::write(ws.join("Demo/Bad.lean"), "import Demo.Base\nexample : False := True.intro\n").unwrap();
+    fs::write(ws.join("Demo/Mid.lean"), "import Demo.Bad\n").unwrap();
+    fs::write(ws.join("Demo.lean"), "import Demo.Mid\n").unwrap();
+
+    let run = |args: &[&str], extra_env: &[(&str, &str)]| {
+        let mut cmd = Command::new(&leap);
+        cmd.current_dir(&ws)
+            .args(["build", "--offline", "--no-cache"])
+            .args(args)
+            .env("HOME", &leap_home)
+            .env("ELAN_HOME", &elan)
+            .env("LEAP_BUILD_CACHE", run_cache())
+            .env_remove("LEAN_PATH")
+            .env_remove("LEAP_LEAN_PATH");
+        for &(k, v) in extra_env {
+            cmd.env(k, v);
+        }
+        let out = run_fixture_command(&mut cmd);
+        let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        (out.status.success(), text)
+    };
+    let status_counts = || -> (usize, usize, usize, usize) {
+        let raw = fs::read_to_string(ws.join(".lake/leap/build/status.jsonl")).expect("status.jsonl");
+        let (mut cached, mut built, mut failed, mut blocked) = (0, 0, 0, 0);
+        for line in raw.lines().filter(|l| !l.trim().is_empty()) {
+            let row: serde_json::Value = serde_json::from_str(line).expect("status row");
+            match row["status"].as_str() {
+                Some("built") if row["cached"] == true => cached += 1,
+                Some("built") => built += 1,
+                Some("failed") => failed += 1,
+                Some("blocked") => blocked += 1,
+                other => panic!("unexpected status {other:?} in {line}"),
+            }
+        }
+        (cached, built, failed, blocked)
+    };
+    let build_log = || fs::read_to_string(ws.join(".lake/leap/build.log")).expect("build.log");
+
+    // 1. Cold build: 1 built, 1 failed, 2 blocked.
+    let (ok, text) = run(&["+Demo"], &[]);
+    assert!(!ok, "{text}");
+    assert_eq!(status_counts(), (0, 1, 1, 2));
+    assert!(text.contains("1 module built, 1 failed, 2 blocked"), "{text}");
+    assert!(build_log().contains("build summary: 1 module built, 1 failed, 2 blocked"), "{}", build_log());
+
+    // 2. Second build (#1806): Demo.Base cached, 0 built, 1 failed, 2 blocked.
+    let (ok, text) = run(&["+Demo"], &[]);
+    assert!(!ok, "{text}");
+    assert_eq!(status_counts(), (1, 0, 1, 2));
+    assert!(text.contains("1 module cached, 0 built, 1 failed, 2 blocked"), "{text}");
+    assert!(!text.contains("1 module cached, 3 built"), "must not count failed/blocked as built:\n{text}");
+    assert!(build_log().contains("build summary: 1 module cached, 0 built, 1 failed, 2 blocked"), "{}", build_log());
+
+    // 3. Verbose run reports the same counts.
+    let (ok, text) = run(&["-v", "+Demo"], &[]);
+    assert!(!ok, "{text}");
+    assert_eq!(status_counts(), (1, 0, 1, 2));
+    assert!(text.contains("1 module cached, 0 built, 1 failed, 2 blocked"), "{text}");
+    assert!(build_log().contains("build summary: 1 module cached, 0 built, 1 failed, 2 blocked"), "{}", build_log());
+
+    // 4. Internal LSP dependency builds suppress the terminal summary while still logging it.
+    let (ok, text) = run(&["--no-ansi", "+Demo"], &[("LEAP_NO_BUILD_SUMMARY", "1")]);
+    assert!(!ok, "{text}");
+    assert!(!text.contains("1 module cached, 0 built, 1 failed, 2 blocked"), "{text}");
+    assert!(build_log().contains("build summary: 1 module cached, 0 built, 1 failed, 2 blocked"), "{}", build_log());
+
+    // 5. Fix Demo.Bad: 1 cached, 3 built.
+    fs::write(ws.join("Demo/Bad.lean"), "import Demo.Base\nexample : True := True.intro\n").unwrap();
+    let (ok, text) = run(&["+Demo"], &[]);
+    assert!(ok, "{text}");
+    assert_eq!(status_counts(), (1, 3, 0, 0));
+    assert!(text.contains("1 module cached, 3 built"), "{text}");
+    assert!(build_log().contains("build summary: 1 module cached, 3 built"), "{}", build_log());
+
+    // 6. All-cached warm no-op: 4 cached, 0 built.
+    let (ok, text) = run(&["+Demo"], &[]);
+    assert!(ok, "{text}");
+    assert_eq!(status_counts(), (4, 0, 0, 0));
+    assert!(text.contains("Workspace modules up to date (4 modules cached)."), "{text}");
+    assert!(build_log().contains("build summary: 4 modules cached, 0 built"), "{}", build_log());
+}
+
 /// Long `--run` API sessions isolate variables and rewind local scratch terms safely across sequential calls,
 /// multi-command runs, nested `processCommands`, escaped open `FVar`/`MVar`/`LMVar` handles, suspended fibers with
 /// live native frames, pending tasks, and active outer `MetaM` calls.
