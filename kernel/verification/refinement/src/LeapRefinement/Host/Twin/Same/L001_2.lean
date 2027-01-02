@@ -13,6 +13,7 @@ meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
+derive_same_for LeapRefinement.Host.Twin.Bodies.L001_2 Kernel.inductive.offset
 derive_same_for LeapRefinement.Host.Twin.Bodies.L001_2 Kernel.inductive.replace
 derive_same_for LeapRefinement.Host.Twin.Bodies.L001_2 Kernel.native.spelling
 derive_same_for LeapRefinement.Host.Twin.Bodies.L001_2 Kernel.nbe.Engine.constant
@@ -24,5 +25,4 @@ derive_same_for LeapRefinement.Host.Twin.Bodies.L001_2 Kernel.nbe.string_schema.
 derive_same_for LeapRefinement.Host.Twin.Bodies.L001_2 Kernel.nbe.string_schema.matches_schema.closure_2.closure.closure'.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once
 derive_same_for LeapRefinement.Host.Twin.Bodies.L001_2 Kernel.nbe.string_schema.matches_schema.closure_5.closure.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once
 derive_same_for LeapRefinement.Host.Twin.Bodies.L001_2 Kernel.nbe.string_schema.matches_schema.closure_6.closure.closure'.Insts.CoreOpsFunctionFnOnceTupleShared2SliceU32Bool.call_once
-derive_same_for LeapRefinement.Host.Twin.Bodies.L001_2 Kernel.nbe.string_schema.supported.closure.Insts.CoreOpsFunctionFnMutTupleOptionU32OptionShared0ArcDecl.call_mut
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L001_2

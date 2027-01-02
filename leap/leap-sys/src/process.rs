@@ -1309,11 +1309,13 @@ pub fn received_signal() -> i32 {
 }
 
 static ATEXIT_DIRS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+static ATEXIT_WORK: ExitWork = ExitWork(Mutex::new(Some(Vec::new())));
 static ATEXIT_INSTALLED: Once = Once::new();
 
-/// Run any directory removals registered with [`remove_dir_at_exit`] now, draining the list so a
-/// later `atexit` run or repeated call does not remove them twice.
+/// Run what was registered with [`run_at_exit`] and any directory removals registered with [`remove_dir_at_exit`] now, draining the lists so a
+/// later `atexit` run or repeated call does not do them twice.
 pub fn run_registered_dir_cleanups() {
+    ATEXIT_WORK.run();
     // Held during the removals: [`forget_dir_at_exit`] returns once its directory is removed.
     for dir in ATEXIT_DIRS.lock().unwrap_or_else(|e| e.into_inner()).drain(..) {
         let _ = std::fs::remove_dir_all(dir);
@@ -1335,6 +1337,34 @@ pub fn forget_dir_at_exit(dir: &std::path::Path) -> bool {
 /// Register `dir` to be removed recursively when the process exits normally (`atexit`).
 pub fn remove_dir_at_exit(dir: PathBuf) {
     ATEXIT_DIRS.lock().unwrap_or_else(|e| e.into_inner()).push(dir);
+    install_atexit();
+}
+
+/// Register `work` to run when the process exits normally (`atexit`), before the directories of [`remove_dir_at_exit`] go: now, when it exits already.
+pub fn run_at_exit(work: fn()) {
+    ATEXIT_WORK.register(work);
+    install_atexit();
+}
+
+/// What is to run at the exit, each with the process that registered it: one forked from it has them too, and nothing to end. None once it ran.
+struct ExitWork(Mutex<Option<Vec<(u32, fn())>>>);
+
+impl ExitWork {
+    /// A thread can come here while the process exits by another.
+    fn register(&self, work: fn()) {
+        let mut registered = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(registered) = &mut *registered { return registered.push((std::process::id(), work)); }
+        drop(registered);
+        work();
+    }
+
+    fn run(&self) {
+        let registered = self.0.lock().unwrap_or_else(|e| e.into_inner()).take();
+        for (_, work) in registered.into_iter().flatten().filter(|(pid, _)| *pid == std::process::id()) { work(); }
+    }
+}
+
+fn install_atexit() {
     ATEXIT_INSTALLED.call_once(|| {
         // SAFETY: `remove_registered_dirs` is an `extern "C" fn()` registered once via `atexit`.
         assert_eq!(unsafe { libc::atexit(remove_registered_dirs) }, 0, "register atexit cleanup");
@@ -1806,6 +1836,23 @@ pub fn recv_fd(
 mod tests {
     use super::*;
     use std::os::unix::net::UnixStream;
+
+    #[test]
+    fn work_registered_while_the_process_exits_runs_too() {
+        static RAN: AtomicU64 = AtomicU64::new(0);
+        let count: fn() = || { RAN.fetch_add(1, Ordering::SeqCst); };
+        let work = ExitWork(Mutex::new(Some(Vec::new())));
+        work.register(count);
+        // What another process registered, before it forked this one.
+        work.0.lock().unwrap().as_mut().unwrap().push((u32::MAX, count));
+        assert_eq!(RAN.load(Ordering::SeqCst), 0);
+        work.run();
+        assert_eq!(RAN.load(Ordering::SeqCst), 1);
+        work.register(count);
+        assert_eq!(RAN.load(Ordering::SeqCst), 2);
+        work.run();
+        assert_eq!(RAN.load(Ordering::SeqCst), 2);
+    }
 
     #[test]
     fn signals_close_to_each_other_are_one_request() {

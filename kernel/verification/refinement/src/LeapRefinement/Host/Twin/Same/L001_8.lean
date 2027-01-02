@@ -6,13 +6,14 @@ public import LeapRefinement.Host.Generated.Bodies
 public import LeapRefinement.Host.SameHistoriesCongr
 public import LeapRefinement.Host.Twin.Same.L000_1
 public import LeapRefinement.Host.Twin.Same.L000_10
-public import LeapRefinement.Host.Twin.Same.L000_7
 public import LeapRefinement.Host.Twin.Same.L000_8
+public import LeapRefinement.Host.Twin.Same.L000_9
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
+derive_same_for LeapRefinement.Host.Twin.Bodies.L001_8 Kernel.snapshot.encode.write_hints_fresh_loop0
 derive_same_for LeapRefinement.Host.Twin.Bodies.L001_8 Kernel.snapshot.thaw.Frozen.renew_pages
 derive_same_for LeapRefinement.Host.Twin.Bodies.L001_8 Kernel.snapshot.thaw.Frozen.shared_page_bytes
 derive_same_for LeapRefinement.Host.Twin.Bodies.L001_8 Kernel.synthetic.known.closure.Insts.CoreOpsFunctionFnMutTupleShared1StrOptionU32.call_mut
@@ -24,5 +25,4 @@ derive_same_for LeapRefinement.Host.Twin.Bodies.L001_8 Kernel.verified_leaf_scop
 derive_same_for LeapRefinement.Host.Twin.Bodies.L001_8 Kernel.verified_level_store.make_max
 derive_same_for LeapRefinement.Host.Twin.Bodies.L001_8 Kernel.verified_level_store.rewind
 derive_same_for LeapRefinement.Host.Twin.Bodies.L001_8 Kernel.verified_level_subst.identity
-derive_same_for LeapRefinement.Host.Twin.Bodies.L001_8 Kernel.verified_universe.compare
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L001_8

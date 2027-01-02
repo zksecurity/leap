@@ -3073,8 +3073,7 @@ def ConvSpinesSpec (W : World)
         b = true → Evidence W G'.locals ((G.handles.val x).join (G.handles.val y)) (.spines hx xs ys)
 
 abbrev ProbeSpinesErrRet :=
-  core.result.Result Bool nbe.Fail × nbe.Engine ×
-  core.ops.range.Range Usize × (core.ops.range.Range Usize → core.ops.range.Range Usize)
+  core.result.Result Bool nbe.Fail × nbe.Engine
 
 def ProbeSpinesLoopSpec (W : World)
     (fn : core.ops.range.Range Usize → nbe.Engine → nbe.V → nbe.V → U32 → U32 →
@@ -3112,8 +3111,8 @@ def ProbeSpinesLoopSpec (W : World)
             Derives W Δ' (.spines hx (xs.take iter.start.val) (ys.take iter.start.val)) →
             Derives W Δ' (.spines hx xs ys))) ∧
     (∀ t, out = .inr t →
-      ∃ G', EnginePost W G Δ en t.2.1 G' ∧ (∀ val, t.1 = .Ok val → val = false) ∧
-        ∀ f, t.1 = .Err f → FailureIn W G' Δ t.2.1 f)
+      ∃ G', EnginePost W G Δ en t.2 G' ∧ (∀ val, t.1 = .Ok val → val = false) ∧
+        ∀ f, t.1 = .Err f → FailureIn W G' Δ t.2 f)
 
 def ConvPisLoopSpec (W : World)
     (fn : nbe.V → nbe.V → nbe.Engine → U32 →
@@ -3625,6 +3624,8 @@ structure CoreContract (W : World) (fs : Proof.Core.Functions) : Prop where
   proof_irrelevant : ProofIrrelevantSpec W (Proof.Core.proof_irrelevant fs)
   conv_spines_loop : ConvSpinesLoopSpec W (Proof.Core.conv_spines_loop fs)
   conv_spines : ConvSpinesSpec W (Proof.Core.conv_spines fs)
+  scoped_spines : ConvSpinesSpec W (Proof.Core.scoped_spines fs)
+  retry_argument : ConvTypesSpec W (Proof.Core.retry_argument fs)
   probe_spines_loop : ProbeSpinesLoopSpec W (Proof.Core.probe_spines_loop fs)
   probe_spines : ConvSpinesSpec W (Proof.Core.probe_spines fs)
   conv_pis_loop : ConvPisLoopSpec W (Proof.Core.conv_pis.closure.Insts.CoreOpsFunctionFnMutTupleResultBoolFail.call_mut_loop fs)
@@ -4210,6 +4211,8 @@ contract_adm static_proof Proof.Core.static_proof StaticProofSpec
 contract_adm proof_irrelevant Proof.Core.proof_irrelevant ProofIrrelevantSpec
 contract_adm conv_spines_loop Proof.Core.conv_spines_loop ConvSpinesLoopSpec
 contract_adm conv_spines Proof.Core.conv_spines ConvSpinesSpec
+contract_adm scoped_spines Proof.Core.scoped_spines ConvSpinesSpec
+contract_adm retry_argument Proof.Core.retry_argument ConvTypesSpec
 contract_adm probe_spines_loop Proof.Core.probe_spines_loop ProbeSpinesLoopSpec
 contract_adm probe_spines Proof.Core.probe_spines ConvSpinesSpec
 contract_adm conv_pis_loop Proof.Core.conv_pis.closure.Insts.CoreOpsFunctionFnMutTupleResultBoolFail.call_mut_loop ConvPisLoopSpec
@@ -4369,6 +4372,8 @@ theorem CoreContract_admissible (W : World) :
       proof_irrelevant := proof_irrelevant_chain W hch hmem,
       conv_spines_loop := conv_spines_loop_chain W hch hmem,
       conv_spines := conv_spines_chain W hch hmem,
+      scoped_spines := scoped_spines_chain W hch hmem,
+      retry_argument := retry_argument_chain W hch hmem,
       probe_spines_loop := probe_spines_loop_chain W hch hmem,
       probe_spines := probe_spines_chain W hch hmem,
       conv_pis_loop := conv_pis_loop_chain W hch hmem,

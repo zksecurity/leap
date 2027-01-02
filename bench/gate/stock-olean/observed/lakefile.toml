@@ -1,5 +1,8 @@
 name = "observed"
-defaultTargets = ["Observed"]
+defaultTargets = ["Observed", "Twins"]
 
 [[lean_lib]]
 name = "Observed"
+
+[[lean_lib]]
+name = "Twins"

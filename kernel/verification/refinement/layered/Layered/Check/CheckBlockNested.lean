@@ -162,7 +162,7 @@ theorem generate_nested_nested_core {cfg : limits.Config} {W0 : Nbe.World}
     {ils : alloc.vec.Vec U32} {nst nst1 nst2 : inductive.Nested}
     {auxrecnames : alloc.vec.Vec U32} {recmap : alloc.vec.Vec (U32 × U32)}
     {without : alloc.vec.Vec env.Decl} {i0 : inductive.Ind} {G : Ghost}
-    {checks checks1 finalAux checks4 checks5 checks6 checks7 checks8 checksOut : nbe.Store}
+    {checks checks1 finalAux checks4 checks5 checks6 checks7 checks8 checksOut : nbe.Store} {divOut : Bool}
     (hok : StoreOK input.t.u.levels input.t.scope) (hlw : LevelArenaWF input.t.u.levels) (hinst : InstOK input.t)
     (hE : EnvOK input.t input.env input.context rows)
     (names : NameMapTotal input.env) (route : SpellingRouteTotal input)
@@ -198,8 +198,8 @@ theorem generate_nested_nested_core {cfg : limits.Config} {W0 : Nbe.World}
     (hCachedRestored : CachedContextOK inpC → CachedContextOK input4)
     (hFlat0 : inp0.env.decls.flat = inputR.env.decls.flat)
     (hFlat4 : input4.env.decls.flat = inputR.env.decls.flat)
-    (hzr : inductive.Nested.check_zero_rank nst2 input4 res = Result.ok (.Ok (), input5))
-    (hCheck4 : nbe.Store.reset_keeping_verdicts finalAux = Result.ok checks4)
+    (hzr : inductive.Nested.check_zero_rank nst2 input4 res finalAux.diverged = Result.ok (.Ok (), input5, divOut))
+    (hCheck4 : nbe.Store.reset_keeping_verdicts { finalAux with diverged := divOut } = Result.ok checks4)
     (hdeclInds : inductive.declare_inductives input5 inds recursive res (alloc.vec.Vec.deref ils) = Result.ok (.Ok (), input6))
     (horiginal : inductive.Nested.check_original_ctors nst2 input6 checks4 inds ctors res = Result.ok (.Ok (), input7, checks5))
     (hocc : inductive.Nested.check_occurrences nst2 input7 checks5 = Result.ok (.Ok (), input8, checks6))

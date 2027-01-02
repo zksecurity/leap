@@ -902,7 +902,7 @@ theorem nbe.Engine.same_opaque_atom_loop.teuc_wf
     (hm : std.collections.hash.map.HashMap U64 Unit rustc_hash.FxBuildHasher alloc.alloc.Global)
     (hm1 : std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global)
     (hm2 : std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global) (spineSearch : nbe.SpineSearch) (retry : Option (nbe.V × nbe.V × U32))
-    (o3 : Option U32) (b4 : Bool) (o4 : Option nbe.Failure) :
+    (o3 : Option U32) (b4 : Option nbe.ProbeAbort) (o4 : Option nbe.Failure) :
     ∀ (x y : nbe.V) (r : Bool × nbe.Engine),
       TEUCFrame.holds t₀ env₀ ctx₀ self →
       TEUCFrame.holds t₀ env₀ ctx₀ t →
@@ -968,8 +968,10 @@ derive_teuc_wf Kernel.nbe.Engine.infer_compound_loop1_loop1_loop1
 derive_teuc_wf Kernel.nbe.Engine.infer_compound_loop1_loop2_loop0
 derive_teuc_wf Kernel.nbe.Engine.infer_compound_loop1_loop2_loop1
 derive_teuc_wf Kernel.nbe.Engine.nat_predecessor
+derive_teuc_wf Kernel.nbe.Engine.native_range
 derive_teuc_wf Kernel.nbe.Engine.native_count
 derive_teuc_wf Kernel.nbe.Engine.oversized_nat
+derive_teuc_wf Kernel.nbe.Engine.oversized_result
 derive_teuc_wf Kernel.nbe.Engine.neutral_proj
 derive_teuc_wf Kernel.nbe.Engine.projection_error
 derive_teuc_wf Kernel.nbe.Engine.collect_values_pushed

@@ -31,11 +31,16 @@ split_l014_rec Engine.iota 32
 derive_l014_rec Engine.iota
 derive_l014_rec Engine.constructor_of_family
 derive_l014_rec Engine.constructor_of_family_loop
-split_l014_rec Engine.structure_eta 40
-split_l014_rec Engine.structure_eta 64
-split_l014_rec Engine.structure_eta 48
-split_l014_rec Engine.structure_eta 40
-split_l014_rec Engine.structure_eta 16
+split_l014_rec Engine.structure_eta 20
+split_l014_rec Engine.structure_eta 20
+split_l014_rec Engine.structure_eta 20
+split_l014_rec Engine.structure_eta 20
+split_l014_rec Engine.structure_eta 20
+split_l014_rec Engine.structure_eta 20
+split_l014_rec Engine.structure_eta 20
+split_l014_rec Engine.structure_eta 20
+split_l014_rec Engine.structure_eta 20
+split_l014_rec Engine.structure_eta 20
 derive_l014_rec Engine.structure_eta
 derive_l014_rec Engine.structure_eta_loop
 derive_l014_rec Engine.proof_only_structure
