@@ -1868,7 +1868,7 @@ impl LspSession {
     }
 
     /// In a twin: tell the file's process of the theorem at the last snapshot, whose proof this one took. False when that is gone.
-    fn answer(&mut self, proof: Result<Vec<u8>, String>, command: Option<PendingCommandLint>, messages: Vec<Rc<LogMessage>>, parse_error: bool,
+    fn answer(&mut self, proof: Result<Vec<u8>, String>, command: Option<crate::elab::lean_meta::PendingCommandLint>, messages: Vec<Rc<LogMessage>>, parse_error: bool,
         file_map: &FileMap, began: std::time::Instant) -> bool {
         let i = self.snapshots.len() - 1;
         let t1 = began.elapsed();
@@ -1890,7 +1890,7 @@ impl LspSession {
     }
 
     /// Run the linters of the command at snapshot `i`. Returns all its messages: after `messages`, those of its elaboration.
-    fn linted(&mut self, i: usize, command: PendingCommandLint, mut messages: Vec<Rc<LogMessage>>, parse_error: bool, file_map: &FileMap) -> Vec<LeanDiagnostic> {
+    fn linted(&mut self, i: usize, command: crate::elab::lean_meta::PendingCommandLint, mut messages: Vec<Rc<LogMessage>>, parse_error: bool, file_map: &FileMap) -> Vec<LeanDiagnostic> {
         let top_ref = command.frame.top_ref.clone();
         let mut extra = Vec::new();
         match self.cx.e.run_deferred_lint(command, Vec::new(), true) {
