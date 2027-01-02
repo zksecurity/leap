@@ -12,21 +12,27 @@
 12:0-12:44: info: ended
 13:0-13:52: info: interrupted true
 14:0-14:55: info: ended
-15:0-15:7: info: True.intro✝: elaborated True.intro
-17:0-17:20: info: true, true
-18:14-18:23: info: true
-18:0-18:42: info: true, true
-19:15-19:24: info: false
-19:0-19:43: info: false, false
-20:11-20:20: info: false
-20:0-20:20: info: false, false
-21:30-21:39: info: false
-21:47-21:56: info: false
-21:0-21:57: info: false, false
-22:10-22:19: info: true
-22:0-22:19: info: true, true
-24:0-24:8: info: isDefEq: true
-24:0-24:8: info: inferType: true
-24:0-24:8: info: whnf: true
-24:0-24:8: info: synthInstance: true
-24:0-24:8: info: afterwards: true
+15:0-15:55: info: ended
+16:0-16:41: info: interrupted true
+17:0-17:58: info: interrupted true
+18:0-18:34: info: ended
+19:0-19:63: info: interrupted true
+20:0-20:50: info: interrupted true
+21:0-21:7: info: True.intro✝: elaborated True.intro
+23:0-23:20: info: true, true
+24:14-24:23: info: true
+24:0-24:42: info: true, true
+25:15-25:24: info: false
+25:0-25:43: info: false, false
+26:11-26:20: info: false
+26:0-26:20: info: false, false
+27:30-27:39: info: false
+27:47-27:56: info: false
+27:0-27:57: info: false, false
+28:10-28:19: info: true
+28:0-28:19: info: true, true
+30:0-30:8: info: isDefEq: true
+30:0-30:8: info: inferType: true
+30:0-30:8: info: whnf: true
+30:0-30:8: info: synthInstance: true
+30:0-30:8: info: afterwards: true
