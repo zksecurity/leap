@@ -4947,7 +4947,10 @@ impl<C: Core> Meta<C> {
             }
         }
         let epoch0 = rt.host.exts.newest_epoch();
-        let spec = frame::current_scope_spec(rt, frame::FrameIn { lctx: c, roots: &roots, ref_stx: stx.clone(), command: false }).map_err(tr)?;
+        // `withRef stx`, which keeps the outer reference for syntax without a position (a continuation's node).
+        let reference = rt.elab().get_ref().clone();
+        let reference = syntax::to_lean_owned(&mut rt.host, &reference);
+        let spec = frame::current_scope_spec(rt, frame::FrameIn { lctx: c, roots: &roots, ref_stx: reference, command: false }).map_err(tr)?;
         let expected = match expected {
             None => Obj::none(),
             Some(t) => Obj::some(boundary::lean_expr(&mut rt.host, t)),

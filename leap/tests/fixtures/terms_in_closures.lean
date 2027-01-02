@@ -8,3 +8,5 @@ def d (b : Bool) := lean_do if b then return (1 : Nat) else if !b then { result_
 def e (b : Bool) := lean_do match b with | true => return (1 : Nat) | false => { result_type; return 2 } : StateM Nat _
 def f (b : Bool) := lean_do if b then return (1 : Nat) else result_type : StateM Nat _
 def g (b : Bool) := lean_do try return (1 : Nat) catch _ => { result_type; return 2 } : IO _
+
+example : (captured : Nat) = 2 := rfl

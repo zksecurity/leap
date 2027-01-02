@@ -14,3 +14,13 @@ syntax (name := resultType) "result_type" : doElem
 /-- Elaborates a `do` block by Lean's function rather than as a term. -/
 elab "lean_do " body:doSeq " : " type:term : term => do
   Do.elabDoWith .default body (some (← elabType type))
+
+/-- A continuation that alone knows a universe metavariable and a metavariable. -/
+elab "captured" : term => do
+  let u ← mkFreshLevelMVar
+  let m ← mkFreshExprMVar (mkConst ``Nat)
+  elabToSyntax (fun _ => do
+      let mctx ← getMCtx
+      logInfo m!"universe known: {(mctx.lDecls.find? u.mvarId!).isSome}, metavariable known: {(mctx.findDecl? m.mvarId!).isSome}"
+      return mkNatLit 2)
+    fun stx => elabTerm stx (mkConst ``Nat)

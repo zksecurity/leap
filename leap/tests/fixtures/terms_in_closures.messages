@@ -11,3 +11,4 @@
 but the rest of the `do` block has monadic result type
   Nat
 10:62-10:73: info: Nat, known: true
+12:11-12:19: info: universe known: true, metavariable known: true
