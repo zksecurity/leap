@@ -1907,10 +1907,6 @@ mod lanes {
     use std::{fs, path::Path};
 
     const MAX_LANES: usize = 16;
-    /// Source lane budget when part of the build converts stock modules.
-    const MIXED_SOURCE_LANES: usize = 8;
-    /// Maximum concurrent lanes when converting lightweight stock `.olean` files on 16+ core machines.
-    const MAX_OLEAN_LANES: usize = 10;
     /// Memory reserved for the zygote, kernel worker, and headroom before dividing the remainder among lanes.
     const BASE_MEMORY: u64 = 1 << 30;
     /// The memory a lane needs: the largest of the three projects' full builds at 8 lanes, CompStark's, peaks at 9.5 GiB
@@ -1924,22 +1920,21 @@ mod lanes {
         MAX_LANES.min(cores).min(by_memory).min(modules).max(1)
     }
 
-    /// Returns `(total_lanes, source_lane_cap)`. Mixed builds reserve the extra conversion slots
-    /// for lightweight stock `.olean` files.
+    /// Returns `(total_lanes, source_lane_cap)`. A build that converts stock `.olean` files elaborates as many modules at
+    /// once as one that doesn't. Where memory limits these, conversions, which need less, can have more lanes.
     pub(super) fn plan_counts(cores: usize, available: u64, modules: usize, olean_modules: usize) -> (usize, usize) {
         let source_cap = plan_count(cores, available, modules);
         if olean_modules == 0 {
             return (source_cap, source_cap);
         }
-        let source_cap = source_cap.min(MIXED_SOURCE_LANES);
         let by_olean_memory = (available.saturating_sub(BASE_MEMORY) / OLEAN_LANE_MEMORY) as usize;
-        let olean_cap = MAX_OLEAN_LANES.min(cores).min(by_olean_memory).min(modules).max(1);
+        let olean_cap = MAX_LANES.min(cores).min(by_olean_memory).min(modules).max(1);
         (source_cap.max(olean_cap), source_cap)
     }
 
     /// Lane counts and module count. Use `LEAP_BUILD_LANES` when set, otherwise as many lanes as the cores, the
     /// cgroup-aware initial memory budget ([`leap_sys::memory::plan_available_memory`]) and the modules to build
-    /// allow, up to [`MAX_LANES`] for source builds and [`MAX_OLEAN_LANES`] when converting stock `.olean` files.
+    /// allow, up to [`MAX_LANES`].
     /// Also returns the source-lane count allowed by live [`leap_sys::memory::available_memory`] alone so live
     /// admission gates only the extra lanes added by macOS's idle-compressible credit with extra headroom.
     pub(super) fn plan(layout: &super::super::layout::Layout, targets: &super::super::Targets<'_>) -> ((usize, usize, usize), usize) {
@@ -2252,12 +2247,13 @@ mod tests {
         assert_eq!(ctrl.on_oom(2), 1);
         assert_eq!(ctrl.on_oom(1), 1);
 
-        // Mixed builds can use extra conversion slots without admitting more source lanes.
-        assert_eq!(lanes::plan_counts(16, 32 * gib, 100, 0), (16, 16));
-        assert_eq!(lanes::plan_counts(16, 32 * gib, 100, 1), (10, 8));
-        assert_eq!(lanes::plan_counts(16, 32 * gib, 100, 100), (10, 8));
-        assert_eq!(lanes::plan_counts(8, 32 * gib, 100, 100), (8, 8));
-        assert_eq!(lanes::plan_counts(16, 4 * gib, 100, 100), (10, 2));
+        // Conversions leave the source lanes as they are, and can use more where memory limits those.
+        for olean_modules in [0, 1, 100] {
+            assert_eq!(lanes::plan_counts(16, 32 * gib, 100, olean_modules), (16, 16));
+            assert_eq!(lanes::plan_counts(8, 32 * gib, 100, olean_modules), (8, 8));
+        }
+        assert_eq!(lanes::plan_counts(16, 4 * gib, 100, 0), (2, 2));
+        assert_eq!(lanes::plan_counts(16, 4 * gib, 100, 100), (12, 2));
         let mut mix = AdmissionController::with_source_cap(16, 8).with_running_source_headroom(0);
         let olean_forks: Vec<_> = (0..12).map(|_| (t0, true)).collect();
         assert_eq!(mix.admit(t0, &olean_forks, 0, 8 * gib), AdmitDecision::Allow);
