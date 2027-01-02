@@ -72,6 +72,17 @@ fn is_runtime_loader_refusal(reason: &str) -> bool {
     reason.ends_with(RUNTIME_LOADER_SUFFIX)
 }
 
+/// Merge a newly discovered refusal `next` into `slot`, ensuring real ABI mismatches (`abi.tsv`)
+/// always take precedence over runtime-loader advisories (`loaders.tsv`).
+fn merge_refusal(slot: &mut Option<String>, next: Option<String>) {
+    let Some(reason) = next else { return };
+    if slot.as_deref().is_none_or(is_runtime_loader_refusal)
+        && (slot.is_none() || !is_runtime_loader_refusal(&reason))
+    {
+        *slot = Some(reason);
+    }
+}
+
 /// Pick the highest-priority refusal from `ir_refs` against `symbols`: real ABI mismatches
 /// (`abi.tsv`) always take precedence over runtime-loader advisories (`loaders.tsv`), so callers
 /// that allow runtime-loader symbols (Lake script builds compiling `.o` files with no launcher
@@ -158,12 +169,16 @@ fn check_symbol_name(raw: &str, bad: &BTreeMap<String, String>) -> Option<String
 }
 #[cfg(any(not(target_os = "macos"), test))]
 fn check_symbols(output: &str, bad: &BTreeMap<String, String>) -> Option<String> {
+    let mut best = None;
     for line in output.lines() {
         if let Some(reason) = check_symbol_name(line, bad) {
-            return Some(reason);
+            if !is_runtime_loader_refusal(&reason) {
+                return Some(reason);
+            }
+            merge_refusal(&mut best, Some(reason));
         }
     }
-    None
+    best
 }
 
 /// Inspect a 64-bit little-endian ELF relocatable object's undefined symbols in process.
@@ -231,6 +246,7 @@ fn check_elf64_rel_undefined(bytes: &[u8], bad: &BTreeMap<String, String>) -> Re
         let strtab = bytes.get(str_off..str_off.checked_add(str_size).ok_or(())?).ok_or(())?;
 
         let mut sym_off = sh_offset;
+        let mut loader_refusal = None;
         while sym_off + 24 <= sym_end {
             let st_name = usize::try_from(read_u32(sym_off)?).map_err(|_| ())?;
             let st_shndx = read_u16(sym_off + 6)?;
@@ -239,10 +255,16 @@ fn check_elf64_rel_undefined(bytes: &[u8], bad: &BTreeMap<String, String>) -> Re
                 let nul = tail.iter().position(|&b| b == 0).ok_or(())?;
                 let name = std::str::from_utf8(&tail[..nul]).map_err(|_| ())?;
                 if let Some(reason) = check_symbol_name(name, bad) {
-                    return Ok(Some(reason));
+                    if !is_runtime_loader_refusal(&reason) {
+                        return Ok(Some(reason));
+                    }
+                    merge_refusal(&mut loader_refusal, Some(reason));
                 }
             }
             sym_off += sh_entsize;
+        }
+        if loader_refusal.is_some() {
+            return Ok(loader_refusal);
         }
     }
     Ok(None)
@@ -405,6 +427,7 @@ fn check_macho64_obj_undefined(bytes: &[u8], bad: &BTreeMap<String, String>) -> 
                 return Err(());
             }
             let strtab = &bytes[stroff..str_end];
+            let mut loader_refusal = None;
             for i in 0..nsyms {
                 let ent = symoff + i * 16;
                 let n_strx = usize::try_from(read_u32(ent)?).map_err(|_| ())?;
@@ -423,9 +446,15 @@ fn check_macho64_obj_undefined(bytes: &[u8], bad: &BTreeMap<String, String>) -> 
                     let raw = std::str::from_utf8(&tail[..nul]).map_err(|_| ())?;
                     let sym = raw.strip_prefix('_').unwrap_or(raw);
                     if let Some(reason) = check_symbol_name(sym, bad) {
-                        return Ok(Some(reason));
+                        if !is_runtime_loader_refusal(&reason) {
+                            return Ok(Some(reason));
+                        }
+                        merge_refusal(&mut loader_refusal, Some(reason));
                     }
                 }
+            }
+            if loader_refusal.is_some() {
+                return Ok(loader_refusal);
             }
         }
         off += cmdsize;
@@ -2670,9 +2699,7 @@ fn compile_direct_objects(
             if st.error.is_none() && cgu_err.is_some() {
                 st.error = cgu_err;
             }
-            if st.refused.is_none() && cgu_refused.is_some() {
-                st.refused = cgu_refused;
-            }
+            merge_refusal(&mut st.refused, cgu_refused);
             if let Some(stamp) = cgu_stamp {
                 st.cgu_stamps[item.cgu_idx] = Some(stamp);
             }
@@ -2717,7 +2744,7 @@ fn compile_direct_objects(
                 {
                     let _ = super::write_atomic(&t.meta_path, &meta_bytes);
                 }
-                st.outcome = Some(match st.refused.clone().filter(|_| t.is_checked) {
+                st.outcome = Some(match st.refused.clone().filter(|r| should_refuse(t.is_checked, r)) {
                     Some(reason) => LlvmOutcome::Refused(reason),
                     None => LlvmOutcome::Ok(0),
                 });
@@ -2734,7 +2761,7 @@ fn compile_direct_objects(
                 {
                     let _ = super::write_atomic(&t.meta_path, &meta_bytes);
                 }
-                st.outcome = Some(match st.refused.clone().filter(|_| t.is_checked) {
+                st.outcome = Some(match st.refused.clone().filter(|r| should_refuse(t.is_checked, r)) {
                     Some(reason) => LlvmOutcome::Refused(reason),
                     None => LlvmOutcome::Ok(0),
                 });
