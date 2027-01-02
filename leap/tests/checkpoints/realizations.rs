@@ -1936,6 +1936,18 @@ fn tasks_go_on_in_the_scope_they_work_for() {
     }
 }
 
+/// Each `run_tac` of a file compares the type of its code, `TacticM PUnit`, with `TacticM Unit` in the environment after import.
+#[test]
+fn every_tactic_of_a_file_is_evaluated_in_the_environment_after_import() {
+    let project = fixture(&[
+        ("Aeneas", include_str!("../fixtures/import_env_realizations_defs.lean")),
+        ("AeneasMeta", include_str!("../fixtures/import_env_realizations.lean")),
+    ]);
+    let out = project.0.join("out");
+    let stderr = run_build(&project, &out, "AeneasMeta", &[]);
+    assert_eq!(statuses(&out, &stderr), ["Aeneas", "AeneasMeta"], "{stderr}");
+}
+
 /// The equations of a `match` are proved where a sparse `casesOn` is applied to an offset such as `n + 1`, a constructor application.
 #[test]
 fn a_match_with_a_literal_and_an_offset_has_its_equations() {

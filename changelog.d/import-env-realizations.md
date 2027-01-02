@@ -1,0 +1,1 @@
+- In a file that imports another module of its project, the second `run_tac` no longer fails with "`realizedImportedConsts` is empty" ([#1922](https://github.com/zksecurity/leap/issues/1922)).
