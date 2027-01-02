@@ -286,52 +286,53 @@ fn ir_name_key(name: &[u8]) -> IrNameKey {
     hash.as_bytes()[..16].try_into().expect("blake3 16-byte prefix")
 }
 
-fn ir_name_key_ref(orig_n: Ref<'_>) -> IrNameKey {
-    let mut n = orig_n;
+fn ir_name_key_ref(n: Ref<'_>) -> IrNameKey { ir_name_key(&code_name_text(n)) }
+
+/// The name `n` (borrowed) of a piece of compiled code as artifacts spell it (`ModuleData.ir_decls`): its components joined by dots, one that
+/// could be read otherwise in `«…»` ([`push_code_name_part`]), so that no two names have the same text.
+pub(crate) fn code_name_text(mut n: Ref<'_>) -> smallvec::SmallVec<[u8; 256]> {
     let mut parts: smallvec::SmallVec<[Ref<'_>; 16]> = smallvec::SmallVec::new();
     while !n.is_scalar() {
         parts.push(n);
         n = n.field(0);
     }
-    if parts.is_empty() {
-        return ir_name_key(b"[anonymous]");
-    }
-    // Hash the whole dotted spelling at once. Feeding the hasher two short slices
-    // per component dominates lookup of the compiler's deeply nested names.
-    let mut text = smallvec::SmallVec::<[u8; 256]>::new();
-    let mut num_buf = [0u8; 24];
-    for (idx, part) in parts.into_iter().rev().enumerate() {
-        if idx > 0 {
-            text.push(b'.');
-        }
-        match part.obj_tag() {
-            1 => {
-                text.extend_from_slice(part.field(1).bytes());
-            }
-            2 => {
-                let k = part.field(1);
-                if let Some(v) = k.downcast::<lean_rt::view::Nat>().ok().and_then(|v| v.to_machine()) {
-                    let mut x: usize = v;
-                    let mut pos = num_buf.len();
-                    if x == 0 {
-                        pos -= 1;
-                        num_buf[pos] = b'0';
-                    } else {
-                        while x > 0 {
-                            pos -= 1;
-                            num_buf[pos] = b'0' + (x % 10) as u8;
-                            x /= 10;
-                        }
-                    }
-                    text.extend_from_slice(&num_buf[pos..]);
-                } else {
-                    return ir_name_key(name_text(orig_n).as_bytes());
-                }
-            }
-            _ => {}
+    let mut text = smallvec::SmallVec::new();
+    for (k, part) in parts.into_iter().rev().enumerate() {
+        if k > 0 { text.push(b'.'); }
+        if part.obj_tag() == 1 { push_code_name_part(&mut text, part.field(1).bytes()); continue; }
+        let number = part.field(1).downcast::<lean_rt::view::Nat>().expect("a name's number");
+        match number.to_machine::<u64>() {
+            Some(number) => text.extend_from_slice(itoa(number, &mut [0; 20])),
+            None => text.extend_from_slice(number.big().to_string().as_bytes()),
         }
     }
-    ir_name_key(&text)
+    text
+}
+
+/// Append a name's component that is a string: as it is unless it is empty, a number, or has a dot or a `«`. In quotes, each `»` of it is doubled.
+fn push_code_name_part(text: &mut smallvec::SmallVec<[u8; 256]>, part: &[u8]) {
+    let [open, close] = ["«", "»"].map(str::as_bytes);
+    if !part.iter().all(u8::is_ascii_digit) && !part.contains(&b'.') && !part.windows(open.len()).any(|w| w == open) {
+        text.extend_from_slice(part);
+        return;
+    }
+    text.extend_from_slice(open);
+    for &byte in part {
+        text.push(byte);
+        if text.ends_with(close) { text.extend_from_slice(close); }
+    }
+    text.extend_from_slice(close);
+}
+
+/// The digits of `number`, in `digits`.
+fn itoa(mut number: u64, digits: &mut [u8; 20]) -> &[u8] {
+    let mut at = digits.len();
+    loop {
+        at -= 1;
+        digits[at] = b'0' + (number % 10) as u8;
+        number /= 10;
+        if number == 0 { return &digits[at..]; }
+    }
 }
 
 enum IrOwnerSlice<'a> {
@@ -398,8 +399,8 @@ impl IrOwners {
         self.own.get(&key).or_else(|| self.zygote.get(&key)).map(|&v| self.decode(v))
     }
 
-    fn insert(&mut self, name: &str, id: ModuleId) {
-        let key = ir_name_key(name.as_bytes());
+    fn insert(&mut self, name: &[u8], id: ModuleId) {
+        let key = ir_name_key(name);
         let existing = self.own.get(&key).or_else(|| self.zygote.get(&key)).copied();
         match existing {
             None => {
@@ -481,7 +482,7 @@ pub struct PendingModuleColdEntries {
 /// `Lean.Meta.completionBlackListExt` is excluded, too: a few names, which a library search and the editor's completion ask for
 /// each candidate (`allowCompletion`), and so of every module that has some.
 pub(crate) fn is_cold_entry_ext(name: &str) -> bool {
-    name != SPEC_CACHE_EXT
+    name == EXTRA_CONST_NAMES_EXT || name != SPEC_CACHE_EXT
         && (name.starts_with("Lean.Compiler.LCNF.")
             || name.contains(".Lean.Compiler.LCNF.")
             || matches!(
@@ -495,6 +496,10 @@ pub(crate) fn is_cold_entry_ext(name: &str) -> bool {
 }
 
 pub(crate) const SPEC_CACHE_EXT: &str = "_private.Lean.Compiler.LCNF.Specialize.0.Lean.Compiler.LCNF.Specialize.specCacheExt";
+
+/// Not an extension: where a module's entries hold the `ModuleData.extraConstNames` of its `.olean` parts, and its IR's entries those of its
+/// `.ir`, in Lean's order. [`module_data_entries`] leaves it out.
+pub(crate) const EXTRA_CONST_NAMES_EXT: &str = "Leap.extraConstNames";
 
 /// Verified Lean core extensions whose `addImportedFn` ignores `importedEntries` (returning an empty local state)
 /// and whose imported entries are only ever read through `getModuleEntries` / `getModuleIREntries` /
@@ -1746,7 +1751,7 @@ pub struct Exts {
     /// The `ModuleData` objects Lean code gets for artifact images ([`artifact_module_data`]): each view's image, level
     /// and fields made so far, and the object of each image and level.
     module_data_views: Vec<ModuleDataView>,
-    module_data_objects: FxHashMap<(usize, bool), Ref<'static>>,
+    module_data_objects: FxHashMap<(usize, Option<OLeanLevel>), Ref<'static>>,
     /// Lazy value roots made and read ([`super::lazy_value`]).
     pub(super) lazy_values: super::lazy_value::LazyValues,
     /// This runtime’s lasting `K_EXPR` handle for each lazy constant-type root it resolved.
@@ -3010,7 +3015,7 @@ fn build_imported<C: Core>(rt: &mut Rt<H<C>>, module: Name) -> R<Imported> {
                             if rt.host.exts.is_artifact_module[i] {
                                 let target_is_module = rt.host.im.modules()[i].is_module
                                     .expect("artifact image records is_module");
-                                (artifact_module_data(rt, i, e.import_all).to_owned(), target_is_module, has_ir_part)
+                                (artifact_module_data(rt, i, Some(OLeanLevel::declaration(e.import_all))).to_owned(), target_is_module, has_ir_part)
                             } else {
                                 let parts = rt.host.im.olean(i).map_err(|err| lean_rt::interp::Trap(format!("{err}")))?;
                                 let root = parts[if e.import_all { 2 } else { 0 }].root();
@@ -3019,7 +3024,8 @@ fn build_imported<C: Core>(rt: &mut Rt<H<C>>, module: Name) -> R<Imported> {
                             }
                         } else {
                             let root = rt.host.im.ir(i).root();
-                            (root.to_owned(), root.scalar_field::<u8>(7, 0) != 0, has_ir_part)
+                            let d = if super::artifact_ir(&rt.host.im.module_name(i).to_string()) { artifact_module_data(rt, i, None).to_owned() } else { root.to_owned() };
+                            (d, root.scalar_field::<u8>(7, 0) != 0, has_ir_part)
                         }
                     }
                     Src::Build(n, id) => {
@@ -3052,7 +3058,7 @@ fn build_imported<C: Core>(rt: &mut Rt<H<C>>, module: Name) -> R<Imported> {
                     let m = &rt.host.im.modules()[i];
                     let is_mod = m.is_module.expect("artifact image records is_module");
                     ir_loaded.push(m.has_ir_part && is_mod);
-                    data.push(artifact_module_data(rt, i, true).to_owned());
+                    data.push(artifact_module_data(rt, i, Some(OLeanLevel::Private)).to_owned());
                 } else {
                     let parts = rt.host.im.olean(i).map_err(|err| lean_rt::interp::Trap(format!("{err}")))?;
                     let root = parts[2].root();
@@ -4031,12 +4037,15 @@ pub(super) fn hidden<C: Core>(rt: &Rt<H<C>>, env: Env<'_>, n: Name) -> bool {
         || (env.scope() == 0 && e.hidden_by_realization(n))
 }
 
-/// Whether the current branch has constant `n` from an earlier declaration's proof, and `env` is from before it got it.
+/// Whether the current branch has constant `n` from an earlier declaration's proof, and `env` is from before it got it, or
+/// beside where it did.
 pub(super) fn before_reuse<C: Core>(rt: &Rt<H<C>>, env: Env<'_>, n: Name) -> bool {
-    if !rt.host.has_elab() { return false; }
-    let e = rt.host.elab_ref();
-    e.reused_at.get(&n).is_some_and(|reuses| !reuses.iter().any(|&at| rt.host.exts.sees_epoch(env.epoch(), at)))
-        && e.branch_realized.contains(&n) && e.command.async_realized.contains(&n)
+    rt.host.has_elab() && rt.host.elab_ref().branch_realized.contains(&n) && lacks_reuse(rt, env, n)
+}
+
+/// Whether requests took constant `n` from an earlier declaration's proof, and `env` has none of what they added.
+pub(super) fn lacks_reuse<C: Core>(rt: &Rt<H<C>>, env: Env<'_>, n: Name) -> bool {
+    rt.host.elab_ref().reused_at.get(&n).is_some_and(|reuses| !reuses.iter().any(|&at| rt.host.exts.sees_epoch(env.epoch(), at)))
 }
 
 /// Whether Lean's `containsOnBranch` does not find the realized constant `n` in `env`, whose branch asks for it.
@@ -4142,8 +4151,8 @@ pub fn replayed_constants<C: Core>(rt: &mut Rt<H<C>>, names: &[Name], state: Cor
     // What an earlier declaration's proof realized is new to this branch, though its binding is there already.
     let reused: Vec<Name> = names.iter().copied().filter(|&n| {
         let e = rt.elab();
-        e.command.async_realized.contains(&n)
-            && (!e.branch_realized.contains(&n) || state.with_value(rt, |st| before_reuse(rt, Env::lean(st.env()), n)))
+        (e.command.async_realized.contains(&n) && !e.branch_realized.contains(&n))
+            || state.with_value(rt, |st| before_reuse(rt, Env::lean(st.env()), n))
     }).collect();
     bind_constants(rt, names.iter().copied().map(|name| (name, false)), state, !reused.is_empty())?;
     let at = state_epoch(rt, state);
@@ -6809,7 +6818,7 @@ lean_rt::prim! {
         }
         let exporting = checked_env.exporting() && checked_env.is_module();
         realize::with_environment(rt, checked_env, |rt| {
-            Ok((lean_module_idx(rt, name)?.is_some() || lean_ir_self_matches(rt, name, exporting)) as u8)
+            Ok(current_module_idx(rt, name, exporting)?.is_some() as u8)
         })
     }
 }
@@ -7030,49 +7039,38 @@ fn lean_ir_self_matches<C: Core>(rt: &mut Rt<H<C>>, decl_name: Ref<'_>, exportin
 /// Lean's `getModuleIdxFor?` in the active import view. IR lookup and the
 /// public query must choose the same imported or local declaration.
 fn current_module_idx<C: Core>(rt: &mut Rt<H<C>>, decl_name: Ref<'_>, exporting: bool) -> R<Option<usize>> {
-    let mut k = match lean_module_idx(rt, decl_name)? {
-        Some(k) => k,
-        None => {
-            if lean_ir_self_matches(rt, decl_name, exporting) {
-                return Ok(Some(rt.host.exts.lean_ir_self.as_ref().expect("lean_ir_self").self_idx));
-            }
-            return Ok(None);
-        }
+    let Some(k) = lean_module_idx(rt, decl_name)? else {
+        return Ok(lean_ir_self_matches(rt, decl_name, exporting).then(|| rt.host.exts.lean_ir_self.as_ref().expect("lean_ir_self").self_idx));
     };
-    if exporting {
-        let c = super::syntax::native_name_ref(&mut rt.host, decl_name);
-        // Lean 4.37: `getModuleIdxFor?` reads `env.base.get env`. When exporting in a `module`
-        // file, `base.public.constants.map₁` holds only publicly imported constants, while
-        // `base.public.importedExtraConsts` holds `irData.extraConstNames` (all IR decls for
-        // modules whose `.ir` is loaded, plus private/auxiliary compiled IR decls from `.olean`).
-        let module = rt.elab().module;
-        let viewing = rt.host.elab_held().m.suspend_branch_view();
-        let in_consts = rt.host.elab_ref().m.module_of(c).is_some();
-        let is_pub = !in_consts || rt.host.elab_ref().m.contains_public(c);
-        if in_consts && is_pub {
-            let m = &rt.host.elab_ref().m;
-            let multi_holder = m.env().copies(c).is_some()
-                || m.env().unseen_index_of(c).is_some_and(|i| m.installed_modules().is_some_and(|ms| ms.has_adopted(i)));
-            if multi_holder
-                && let Some(h) = rt.host.exts.headers.get(&module.0)
-                && let Some(Some(pub_k)) = m.public_module_holder_pos(c, module, &h.by_native_module)
-            {
-                k = pub_k;
-            }
-        }
-        rt.host.elab_held().m.resume_branch_view(viewing);
-        if !is_pub {
-            let ir_loaded = rt.host.exts.headers.get(&module.0)
-                .and_then(|h| h.ir_loaded.get(k).copied())
-                .unwrap_or(false);
-            let in_extra = (ir_loaded || rt.elab().m.st_ref().names.is_private(c))
-                && (extra_owner(rt, module, decl_name).is_some() || build_ir_owner(rt, module, decl_name, c).is_some());
-            if !in_extra {
-                return Ok(None);
-            }
-        }
+    if !exporting { return Ok(Some(k)); }
+    // Lean 4.37: `getModuleIdxFor?` reads `env.base.get env`. When exporting in a `module` file, `base.public.constants.map₁` holds only
+    // publicly imported constants, while `base.public.importedExtraConsts` is the private view's.
+    let c = super::syntax::native_name_ref(&mut rt.host, decl_name);
+    let module = rt.elab().module;
+    let viewing = rt.host.elab_held().m.suspend_branch_view();
+    let m = &rt.host.elab_ref().m;
+    let is_const = m.module_of(c).is_some();
+    let is_public = is_const && m.contains_public(c);
+    let held_by_several = is_public && (m.env().copies(c).is_some()
+        || m.env().unseen_index_of(c).is_some_and(|i| m.installed_modules().is_some_and(|ms| ms.has_adopted(i))));
+    let public = if held_by_several {
+        rt.host.exts.headers.get(&module.0).and_then(|h| m.public_module_holder_pos(c, module, &h.by_native_module)).flatten()
+    } else { None };
+    rt.host.elab_held().m.resume_branch_view(viewing);
+    // `k` is that of a name in compiled code.
+    if !is_const { return Ok(Some(k)); }
+    if !is_public || looks_like_codegen_name(decl_name) {
+        let in_code = ir_owner(rt, module, decl_name, c, true)?;
+        if in_code.is_some() || !is_public { return Ok(in_code); }
     }
-    Ok(Some(k))
+    Ok(Some(public.unwrap_or(k)))
+}
+
+/// `looksLikeCodegenName`: whether Lean looks for `n` (borrowed) among the names of compiled code before it does among the constants.
+fn looks_like_codegen_name(n: Ref<'_>) -> bool {
+    if n.is_scalar() || n.obj_tag() != 1 { return false; }
+    let part = n.field(1).bytes();
+    matches!(part, b"_boxed" | b"_redArg") || ["_closed_", "_lam_", "_elambda", "_cstage"].iter().any(|kind| part.starts_with(kind.as_bytes()))
 }
 
 /// The `ModuleIdx` of the module that declares constant `n` (a Lean name, borrowed) among the current module's
@@ -7335,13 +7333,8 @@ impl ImportedLookup {
 fn imported_extra_mod_idx<C: Core>(rt: &mut Rt<H<C>>, n: Ref<'_>) -> R<Option<usize>> {
     let module = rt.elab().module;
     imported(rt, module)?;
-    if let Some(i) = extra_owner(rt, module, n)
-        && let Some(&pos) = rt.host.exts.headers[&module.0].image_pos.get(&i)
-    {
-        return Ok(Some(pos));
-    }
     let c = super::syntax::native_name_ref(&mut rt.host, n);
-    Ok(build_ir_owner(rt, module, n, c))
+    ir_owner(rt, module, n, c, true)
 }
 
 /// Lookup an entry in a real (non-engine) `ImportedConsts`, using `cache?` (or the host global cache) and
@@ -7468,32 +7461,60 @@ lean_rt::prim! {
     }
 }
 
+/// `getModuleIdxFor?` of `n` (a Lean name, borrowed, `c` natively) in module `module`'s own view: the position of the import that has it as a
+/// constant, or shows it among the names of its code ([`shows_compiled_name`]), which come first for a name that looks like one.
 fn module_idx_of<C: Core>(rt: &mut Rt<H<C>>, module: Name, n: Ref<'_>, c: Name) -> R<Option<usize>> {
     imported(rt, module)?;
-    // A constant: the position of the first of the module's imports, in its import order, that holds it
-    // (`finalizeImport`'s `const2ModIdx.insertIfNew` over the imports' constants), which for a constant several
-    // imports realized independently need not be the module that declared it first in the build.
+    let codegen = looks_like_codegen_name(n);
+    // The elaborator has no constants of a library's plugins: that one's code has a name says that it declares it.
+    let shown = rt.host.exts.plugins.is_none_or(|plugins| plugins.module != module);
+    if codegen && let Some(k) = ir_owner(rt, module, n, c, shown)? { return Ok(Some(k)); }
+    if let Some(k) = constant_position(rt, module, c).flatten() { return Ok(Some(k)); }
+    if codegen { Ok(None) } else { ir_owner(rt, module, n, c, shown) }
+}
+
+/// The position of the first of module `module`'s imports, in its import order, that holds the constant `c`
+/// (`finalizeImport`'s `const2ModIdx.insertIfNew` over the imports' constants), which for a constant several
+/// imports realized independently need not be the module that declared it first in the build; `Some(None)` for one of `module` itself.
+fn constant_position<C: Core>(rt: &mut Rt<H<C>>, module: Name, c: Name) -> Option<Option<usize>> {
     let positions = &rt.host.exts.headers[&module.0].by_native_module;
-    if let Some(res) = rt.host.elab_ref().m.module_holder_pos(c, module, positions) {
-        return Ok(res);
+    rt.host.elab_ref().m.module_holder_pos(c, module, positions)
+}
+
+/// The position among module `module`'s imports of the one whose compiled code defines function `n` (a Lean name, borrowed, `c` natively),
+/// whether or not Lean code is shown the name: what linking asks, unlike [`module_idx_of`].
+fn linked_position<C: Core>(rt: &mut Rt<H<C>>, module: Name, n: Ref<'_>, c: Name) -> R<Option<usize>> {
+    imported(rt, module)?;
+    if looks_like_codegen_name(n) && let Some(k) = ir_owner(rt, module, n, c, false)? { return Ok(Some(k)); }
+    match constant_position(rt, module, c) {
+        Some(k) => Ok(k),
+        None => ir_owner(rt, module, n, c, false),
     }
-    // A name no import whose data the module loads has: the module whose IR declares it (`extraConstNames`), an
-    // auxiliary declaration of the compiler, or a declaration of an import loaded for its IR only, whose IR data names
-    // every declaration it compiled.
-    if let Some(i) = extra_owner(rt, module, n)
-        && let Some(&pos) = rt.host.exts.headers[&module.0].image_pos.get(&i)
-    {
-        return Ok(Some(pos));
+}
+
+/// [`linked_position`] in the current module.
+fn linked_module_idx<C: Core>(rt: &mut Rt<H<C>>, n: Ref<'_>) -> R<Option<usize>> {
+    let module = rt.elab().module;
+    let c = super::syntax::native_name_ref(&mut rt.host, n);
+    linked_position(rt, module, n, c)
+}
+
+/// The position of the first of module `module`'s imports whose code has the name `n` (a Lean name, borrowed, `c` natively): a declaration made
+/// by the compiler, or one of an import loaded for its IR only. If `shown`, only the imports count in which Lean shows the
+/// name ([`shows_compiled_name`]).
+fn ir_owner<C: Core>(rt: &mut Rt<H<C>>, module: Name, n: Ref<'_>, c: Name, shown: bool) -> R<Option<usize>> {
+    let mut first = build_ir_owner(rt, module, n, shown)?;
+    for position in image_ir_owners(rt, module, n) {
+        if first.is_none_or(|k| position < k) && (!shown || shows_compiled_name(rt, module, position, n)?) { first = Some(position); }
     }
-    Ok(build_ir_owner(rt, module, n, c))
+    Ok(first)
 }
 
 /// Where module `module`'s imports define function `f`, which compiled code of the module may call: the import whose
-/// compiled code it is, as `getModuleIdxFor?` answers ([`module_idx_of`]: the holder of a declaration, the module
-/// whose IR declares a function a compiler made); none when no import has `f`.
+/// compiled code it is, whether or not `getModuleIdxFor?` shows it; none when no import has `f`.
 pub(crate) fn ir_definer<C: Core>(rt: &mut Rt<H<C>>, module: Name, f: Name) -> R<Option<Name>> {
     let n = super::syntax::lean_name_owned(&mut rt.host, f);
-    let Some(p) = module_idx_of(rt, module, n.borrow().erase(), f)? else { return Ok(None) };
+    let Some(p) = linked_position(rt, module, n.borrow().erase(), f)? else { return Ok(None) };
     Ok(rt.host.exts.headers[&module.0].by_native_module.iter().find_map(|(&m, &k)| (k == p).then_some(m)))
 }
 
@@ -7533,57 +7554,24 @@ pub fn is_build_constant<C: Core>(rt: &mut Rt<H<C>>, n: Ref<'_, lean::Name>) -> 
     }
 }
 
-/// Whether a native `Name` has a string component that makes dotted-string flattening ambiguous
-/// (empty, containing `.`, or all ASCII digits).
-fn has_ambiguous_dotted_component(names: &crate::name::Names, mut n: Name) -> bool {
-    while !n.is_anon() {
-        if let crate::name::Part::Str(sym) = names.part(n) {
-            let s = names.sym_str(sym);
-            if s.is_empty() || s.contains('.') || s.bytes().all(|b| b.is_ascii_digit()) {
-                return true;
-            }
-        }
-        n = names.prefix(n);
-    }
-    false
-}
-
 /// The position among module `module`'s imports of the first build module whose IR declares `n` (a Lean name,
-/// borrowed).
-fn build_ir_owner<C: Core>(rt: &mut Rt<H<C>>, module: Name, n: Ref<'_>, c: Name) -> Option<usize> {
+/// borrowed), and if `shown`, lets the module see it ([`shows_compiled_name`]).
+fn build_ir_owner<C: Core>(rt: &mut Rt<H<C>>, module: Name, n: Ref<'_>, shown: bool) -> R<Option<usize>> {
     if rt.host.exts.artifacts.ir_owners.is_empty() && !rt.host.exts.has_unresolved_ir_unknown() {
-        return None;
+        return Ok(None);
     }
     let key = ir_name_key_ref(n);
     if rt.host.exts.has_unresolved_ir_unknown() && rt.host.exts.artifacts.ir_owners.get(key).is_none() {
         ensure_ir_for_name(rt, n, key, Some(module));
     }
-    let owners = rt.host.exts.artifacts.ir_owners.get(key)?;
+    let Some(owners) = rt.host.exts.artifacts.ir_owners.get(key) else { return Ok(None) };
     let build_pos = &rt.host.exts.headers[&module.0].build_pos;
-    let mut candidates = smallvec::SmallVec::<[(ModuleId, usize); 1]>::new();
-    for &id in owners.as_slice() {
-        if let Some(&idx) = build_pos.get(&id) {
-            candidates.push((id, idx));
-        }
+    let mut candidates: smallvec::SmallVec<[usize; 1]> = owners.as_slice().iter().filter_map(|id| build_pos.get(id).copied()).collect();
+    candidates.sort_unstable();
+    for position in candidates {
+        if !shown || shows_compiled_name(rt, module, position, n)? { return Ok(Some(position)); }
     }
-    candidates.sort_unstable_by_key(|&(_, idx)| idx);
-    for (id, idx) in candidates {
-        // Mapped IR always gets an exact name check. Only an unmapped owner
-        // needs to know whether the dotted spelling alone is ambiguous.
-        if rt.host.exts.artifacts.module_ir_entries.get(&id).is_none() {
-            if !has_ambiguous_dotted_component(&rt.elab().m.st_ref().names, c) {
-                return Some(idx);
-            }
-            ensure_module_ir_by_id(rt, id);
-            if rt.host.exts.artifacts.module_ir_entries.get(&id).is_none() {
-                return Some(idx);
-            }
-        }
-        if find_ir_decl_in_module(rt, id, n).is_some() {
-            return Some(idx);
-        }
-    }
-    None
+    Ok(None)
 }
 
 /// Build the import caches that depend only on the images: by name, the image entry table of each
@@ -7707,8 +7695,8 @@ pub fn warm_imported_image_caches<C: Core>(rt: &mut Rt<H<C>>) {
         let _ = imported_module_cached(rt, src, native, true, true, false, IrPhases::All, true);
         let _ = imported_module_cached(rt, src, native, false, true, false, IrPhases::All, true);
         if rt.host.exts.is_artifact_module[i] {
-            let _ = artifact_module_data(rt, i, true);
-            let _ = artifact_module_data(rt, i, false);
+            let _ = artifact_module_data(rt, i, Some(OLeanLevel::Private));
+            let _ = artifact_module_data(rt, i, Some(OLeanLevel::Exported));
         }
     }
     rt.host.exts.name_cache_len = rt.elab().m.st_ref().names.len();
@@ -7801,17 +7789,21 @@ struct ModuleDataView {
 
 /// Where a `ModuleData`'s module comes from: an artifact image, by its index, or the build, by the module's name.
 #[derive(Clone, Copy)]
-enum ModuleDataSource { Image(usize), Build(Name), Ir(Name, ModuleId) }
+enum ModuleDataSource { Image(usize), ImageIr(usize), Build(Name), Ir(Name, ModuleId) }
 
-/// The `ModuleData` Lean code gets for artifact image `i` at the level imported (private or exported): an external
-/// object whose fields are made on first projection ([`module_data_field`]), so that a module whose Lean code reads
-/// no import's constants or raw entries pays nothing for them and leaves deferred `Section::Entries` unmapped.
+/// The `ModuleData` Lean code gets for artifact image `i` at the level imported (private, exported or IR only): an
+/// external object whose fields are made on first projection ([`module_data_field`]), so that a module whose Lean code
+/// reads no import's constants or raw entries pays nothing for them and leaves deferred `Section::Entries` unmapped.
 /// One per image and level, persistent.
-fn artifact_module_data<C: Core>(rt: &mut Rt<H<C>>, i: usize, private: bool) -> Ref<'static> {
-    if let Some(&o) = rt.host.exts.module_data_objects.get(&(i, private)) { return o; }
-    let is_module = rt.host.im.modules()[i].is_module.expect("artifact image records is_module");
-    let o = super::handles::uncounted(|| module_data_external(rt, ModuleDataSource::Image(i), private, is_module));
-    rt.host.exts.module_data_objects.insert((i, private), o);
+fn artifact_module_data<C: Core>(rt: &mut Rt<H<C>>, i: usize, level: Option<OLeanLevel>) -> Ref<'static> {
+    if let Some(&o) = rt.host.exts.module_data_objects.get(&(i, level)) { return o; }
+    let (source, is_module) = if level.is_some() {
+        (ModuleDataSource::Image(i), rt.host.im.modules()[i].is_module.expect("artifact image records is_module"))
+    } else {
+        (ModuleDataSource::ImageIr(i), rt.host.im.ir(i).root().scalar_field::<u8>(7, 0) != 0)
+    };
+    let o = super::handles::uncounted(|| module_data_external(rt, source, level == Some(OLeanLevel::Private), is_module));
+    rt.host.exts.module_data_objects.insert((i, level), o);
     o
 }
 
@@ -7825,8 +7817,8 @@ fn module_data_external<C: Core>(rt: &mut Rt<H<C>>, source: ModuleDataSource, pr
 /// Field `i` of the `ModuleData` external `o` (borrowed; [`artifact_module_data`]), made on first projection, as Lean's
 /// `.olean` part has it, whichever module's Lean code reads it: its imports and entries, the names of the module's
 /// constants at the part's level (those the part exports, in their exported form, every one at the private level) in
-/// `mkModuleData`'s order (`Leap.moduleDataOrder`) with their `ConstantInfo`s, and its IR's auxiliary declarations
-/// (`extraConstNames`).
+/// `mkModuleData`'s order (`Leap.moduleDataOrder`) with their `ConstantInfo`s, and its compiled names without a constant
+/// (`extraConstNames`, [`part_extra_names`]).
 pub(super) fn module_data_field<C: Core>(rt: &mut Rt<H<C>>, o: Ref<'_>, i: usize) -> R<Ref<'static>> {
     let Some((_, k)) = o.external_word() else { return trap("a ModuleData that is not an external object") };
     let field = *rt.host.exts.module_data_views[k].fields.get(i).ok_or_else(|| Trap(format!("ModuleData field {i}")))?;
@@ -7834,6 +7826,15 @@ pub(super) fn module_data_field<C: Core>(rt: &mut Rt<H<C>>, o: Ref<'_>, i: usize
     let ModuleDataView { source, private, .. } = rt.host.exts.module_data_views[k];
     let field = import_work(rt, |rt| -> R<Ref<'static>> {
     let field = match source {
+        // `ModuleData.setupTries`
+        _ if i == lean_rt::region::module_data::CONST_TRIE => {
+            let [names, constants] = [lean_rt::region::module_data::CONST_NAMES, lean_rt::region::module_data::CONSTANTS].map(|i| module_data_field(rt, o, i));
+            lean_rt::calls::const_trie(rt, names?.downcast().map_err(Trap)?, constants?.downcast().map_err(Trap)?)?.erase().persist()
+        }
+        _ if i == lean_rt::region::module_data::EXTRA_CONST_TRIE => {
+            let names = module_data_field(rt, o, lean_rt::region::module_data::EXTRA_CONST_NAMES)?;
+            lean_rt::calls::extra_const_trie(rt, names.downcast().map_err(Trap)?)?.erase().persist()
+        }
         ModuleDataSource::Build(m) | ModuleDataSource::Ir(m, _) => match i {
             lean_rt::region::module_data::IMPORTS => {
                 let modules = rt.elab().m.installed_modules().expect("installed module directory");
@@ -7847,10 +7848,7 @@ pub(super) fn module_data_field<C: Core>(rt: &mut Rt<H<C>>, o: Ref<'_>, i: usize
             // Every compiled declaration is an extra name and none is a kernel constant.
             _ if let ModuleDataSource::Ir(_, id) = source => {
                 match i {
-                    lean_rt::region::module_data::EXTRA_CONST_NAMES => {
-                        let decls = module_ir_entries_by_id(rt, id, "Lean.IR.declMapExt").unwrap_or_else(empty_array);
-                        Obj::array((0..decls.array_size()).map(|k| decls.array_get(k).field(0).to_owned())).persist()
-                    }
+                    lean_rt::region::module_data::EXTRA_CONST_NAMES => ir_extra_names(rt, Src::Build(m, id))?,
                     lean_rt::region::module_data::ENTRIES => {
                         ensure_module_ir_by_id(rt, id);
                         let entries = rt.host.exts.artifacts.module_ir_entries.get(&id).map_or(&[][..], |p| &p[..]);
@@ -7869,7 +7867,13 @@ pub(super) fn module_data_field<C: Core>(rt: &mut Rt<H<C>>, o: Ref<'_>, i: usize
                 let names = module_data_field(rt, o, lean_rt::region::module_data::CONST_NAMES)?;
                 part_constant_infos(rt, m, private, names).persist()
             }
-            lean_rt::region::module_data::EXTRA_CONST_NAMES => empty_array(),
+            lean_rt::region::module_data::EXTRA_CONST_NAMES => {
+                let text = rt.elab().m.st_ref().names.module_text(m);
+                match rt.host.exts.artifacts.module_names.ids.get(text.as_str()).copied() {
+                    Some(id) => part_extra_names(rt, Src::Build(m, id))?,
+                    None => empty_array(),
+                }
+            }
             lean_rt::region::module_data::ENTRIES => {
                 let text = rt.elab().m.st_ref().names.module_text(m);
                 let mut exts = Vec::new();
@@ -7886,7 +7890,6 @@ pub(super) fn module_data_field<C: Core>(rt: &mut Rt<H<C>>, o: Ref<'_>, i: usize
                 }
                 module_data_entries(exts)
             }
-            lean_rt::region::module_data::CONST_TRIE | lean_rt::region::module_data::EXTRA_CONST_TRIE => Ref::scalar(0),
             _ => return Err(Trap(format!("ModuleData field {i}"))),
         },
         ModuleDataSource::Image(image) => match i {
@@ -7899,9 +7902,7 @@ pub(super) fn module_data_field<C: Core>(rt: &mut Rt<H<C>>, o: Ref<'_>, i: usize
                     parts[if private { 2 } else { 0 }].root().field(i)
                 }
             }
-            lean_rt::region::module_data::ENTRIES
-            | lean_rt::region::module_data::CONST_TRIE
-            | lean_rt::region::module_data::EXTRA_CONST_TRIE => {
+            lean_rt::region::module_data::ENTRIES => {
                 let parts = rt.host.im.olean(image).map_err(|err| Trap(format!("{err}")))?;
                 parts[if private { 2 } else { 0 }].root().field(i)
             }
@@ -7914,11 +7915,16 @@ pub(super) fn module_data_field<C: Core>(rt: &mut Rt<H<C>>, o: Ref<'_>, i: usize
                 let module = image_module(rt, image);
                 part_constant_infos(rt, module, private, names).persist()
             }
-            lean_rt::region::module_data::EXTRA_CONST_NAMES => {
-                let extra = image_extra_names(rt, image);
-                Obj::array(extra.into_iter().map(|n| n.to_owned())).persist()
-            }
+            lean_rt::region::module_data::EXTRA_CONST_NAMES => part_extra_names(rt, Src::Image(image as u32))?,
             _ => return Err(Trap(format!("ModuleData field {i}"))),
+        },
+        ModuleDataSource::ImageIr(image) => match i {
+            lean_rt::region::module_data::EXTRA_CONST_NAMES => ir_extra_names(rt, Src::Image(image as u32))?,
+            lean_rt::region::module_data::ENTRIES => {
+                let entries = rt.host.im.ir(image).root().field(i);
+                module_data_entries((0..entries.array_size()).map(|k| entries.array_get(k)).map(|e| (name_text(e.field(0)), e.field(1))).collect())
+            }
+            _ => rt.host.im.ir(image).root().field(i),
         },
     };
     Ok(field)
@@ -7928,10 +7934,12 @@ pub(super) fn module_data_field<C: Core>(rt: &mut Rt<H<C>>, o: Ref<'_>, i: usize
     Ok(field)
 }
 
-fn module_data_entries(mut fields: Vec<(&str, Ref<'static>)>) -> Ref<'static> {
-    fields.sort_unstable_by(|a, b| a.0.cmp(b.0));
+/// `ModuleData.entries` of the extensions' entries `fields`, by extension name.
+fn module_data_entries<S: AsRef<str>>(mut fields: Vec<(S, Ref<'static>)>) -> Ref<'static> {
+    fields.retain(|(ext, _)| ext.as_ref() != EXTRA_CONST_NAMES_EXT);
+    fields.sort_unstable_by(|a, b| a.0.as_ref().cmp(b.0.as_ref()));
     Obj::array(fields.into_iter().map(|(ext, es)| {
-        Obj::ctor(0, [Obj::<lean::Name>::of_str(ext).erase(), es.to_owned()], 0)
+        Obj::ctor(0, [Obj::<lean::Name>::of_str(ext.as_ref()).erase(), es.to_owned()], 0)
     })).persist()
 }
 
@@ -7971,7 +7979,7 @@ pub(super) fn module_data_info<C: Core>(rt: &mut Rt<H<C>>, mdata: Ref<'_, lean_r
     let module = match source {
         ModuleDataSource::Image(i) => image_module(rt, i),
         ModuleDataSource::Build(m) => m,
-        ModuleDataSource::Ir(..) => return None,
+        ModuleDataSource::Ir(..) | ModuleDataSource::ImageIr(_) => return None,
     };
     Some((module, private))
 }
@@ -8027,18 +8035,20 @@ impl Exts {
     }
 }
 
-/// The image whose IR declares `n` (a Lean name, borrowed), an auxiliary declaration of the compiler, when it is not
-/// a build module: the first in the images' order, as the runtime's directory of imported functions keeps a name's
-/// first declaration. The directory and the declaration's address answer it, so that no image's IR is read for it.
-fn extra_owner<C: Core>(rt: &mut Rt<H<C>>, module: Name, n: Ref<'_>) -> Option<usize> {
-    if !rt.host.exts.dep_dup_owners.is_empty()
-        && let Ok(n_name) = n.downcast::<lean::Name>()
-        && let Some(id) = rt.find_name(n_name)
-        && let Some(owners) = rt.host.exts.dep_dup_owners.get(&id)
-    {
-        let image_pos = &rt.host.exts.headers.get(&module.0)?.image_pos;
-        return owners.iter().copied().find(|i| image_pos.contains_key(i));
-    }
+/// The positions among module `module`'s imports of the images whose code has the name `n` (a Lean name, borrowed), when they are not
+/// build modules.
+fn image_ir_owners<C: Core>(rt: &mut Rt<H<C>>, module: Name, n: Ref<'_>) -> smallvec::SmallVec<[usize; 2]> {
+    let repeated = if rt.host.exts.dep_dup_owners.is_empty() { None } else {
+        n.downcast::<lean::Name>().ok().and_then(|name| rt.find_name(name)).and_then(|id| rt.host.exts.dep_dup_owners.get(&id).cloned())
+    };
+    let images = repeated.unwrap_or_else(|| extra_owner(rt, n).into_iter().collect());
+    let image_pos = &rt.host.exts.headers[&module.0].image_pos;
+    images.iter().filter_map(|i| image_pos.get(i).copied()).collect()
+}
+
+/// The image whose IR declares `n` (a Lean name, borrowed), a declaration that no other image has, when it is not
+/// a build module. The runtime's directory of imported functions and the declaration's address answer it, so that no image's IR is read for it.
+fn extra_owner<C: Core>(rt: &mut Rt<H<C>>, n: Ref<'_>) -> Option<usize> {
     if let Some(&i) = rt.host.exts.extra_owners.get(&lean_rt::name::AnyNameRef(n)) { return Some(i); }
     let n_name = n.downcast::<lean::Name>().ok()?;
     let id = rt.find_name(n_name)? as usize;
@@ -8058,25 +8068,43 @@ fn extra_owner<C: Core>(rt: &mut Rt<H<C>>, module: Name, n: Ref<'_>) -> Option<u
     Some(i)
 }
 
-/// The auxiliary declarations of the compiler image `i`'s IR has (`ModuleData.extraConstNames`), in order, borrowed. An
-/// artifact's IR has no `extraConstNames`: its declarations without a constant of the environment are those.
-fn image_extra_names<C: Core>(rt: &mut Rt<H<C>>, i: usize) -> Vec<Ref<'static>> {
-    if super::artifact_ir(&rt.host.im.module_name(i).to_string()) {
-        let Some(decls) = rt.host.im.ir_extension_entry("Lean.IR.declMapExt", i).ok().flatten() else { return Vec::new() };
-        return auxiliary_ir_names(rt, decls.get());
-    }
-    let names = rt.host.im.ir(i).root().field(lean_rt::region::module_data::EXTRA_CONST_NAMES);
-    (0..names.array_size()).map(|k| names.array_get(k)).collect()
+/// `ModuleData.extraConstNames` of the `.olean` parts of import `src`, the same in each: the names its code has without a constant and lets its
+/// importers see.
+fn part_extra_names<C: Core>(rt: &mut Rt<H<C>>, src: Src) -> R<Ref<'static>> {
+    ensure_is_artifact_module(rt);
+    Ok(match src {
+        Src::Image(i) if rt.host.exts.is_artifact_module[i as usize] => {
+            image_entry_table(rt, EXTRA_CONST_NAMES_EXT)?.get(i as usize, false).map_or_else(empty_array, |names| names.get())
+        }
+        Src::Image(i) => {
+            let parts = rt.host.im.olean(i as usize).map_err(|err| Trap(format!("{err}")))?;
+            parts[0].root().field(lean_rt::region::module_data::EXTRA_CONST_NAMES)
+        }
+        Src::Build(_, id) => {
+            let mut ext_id = rt.host.exts.artifacts.ext_names.get(EXTRA_CONST_NAMES_EXT);
+            module_entries_fast(rt, id, false, EXTRA_CONST_NAMES_EXT, true, &mut ext_id)
+        }
+    })
 }
 
-/// The names of the IR declarations `decls` (`declMapExt` entries, borrowed) without a constant of the environment, in
-/// order, borrowed. A name the native name table lacks has no constant, so the test adds none of them to the table.
-fn auxiliary_ir_names<'a, C: Core>(rt: &mut Rt<H<C>>, decls: Ref<'a>) -> Vec<Ref<'a>> {
-    (0..decls.array_size()).map(|k| decls.array_get(k).field(0))
-        .filter(|&n| {
-            super::syntax::known_native_name(&mut rt.host, n).is_none_or(|native| rt.elab().m.const_index(native).is_none())
-        })
-        .collect()
+/// `ModuleData.extraConstNames` of the `.ir` of import `src`, a file of the module system: every name its code has.
+fn ir_extra_names<C: Core>(rt: &mut Rt<H<C>>, src: Src) -> R<Ref<'static>> {
+    Ok(match src {
+        Src::Image(i) if super::artifact_ir(&rt.host.im.module_name(i as usize).to_string()) => {
+            ir_entries(rt, i as usize, EXTRA_CONST_NAMES_EXT).map_or_else(empty_array, |names| names.get())
+        }
+        Src::Image(i) => rt.host.im.ir(i as usize).root().field(lean_rt::region::module_data::EXTRA_CONST_NAMES),
+        Src::Build(_, id) => module_ir_entries_by_id(rt, id, EXTRA_CONST_NAMES_EXT).unwrap_or_else(empty_array),
+    })
+}
+
+/// Whether Lean's `importedExtraConsts` of module `module` has `n`, a name of the code of its import at `position`: every one if the import's
+/// `.ir` is loaded, and otherwise those its `.olean` lists.
+fn shows_compiled_name<C: Core>(rt: &mut Rt<H<C>>, module: Name, position: usize, n: Ref<'_>) -> R<bool> {
+    let header = &rt.host.exts.headers[&module.0];
+    if header.ir_loaded[position] { return Ok(true); }
+    let names = part_extra_names(rt, header.srcs[position].0)?;
+    Ok((0..names.array_size()).any(|k| lean_rt::name::eq_any(names.array_get(k), n)))
 }
 
 /// `Environment.const2ModIdx` of module `module`'s imports (owned by the cache), as Lean's `finalizeImport` builds it,
@@ -8096,19 +8124,11 @@ pub(super) fn module_const2modidx<C: Core>(rt: &mut Rt<H<C>>) -> R<State> {
     let module = rt.elab().module;
     import_work(rt, |rt| -> R<State> {
         // Each module's `extraConstNames`, at its position.
-        let srcs: Vec<Src> = imported(rt, module)?.srcs.iter().map(|s| s.0).collect();
-        let extra: Vec<Obj> = srcs.into_iter().map(|src| {
-            let names: Vec<Obj> = match src {
-                Src::Image(i) => image_extra_names(rt, i as usize).into_iter().map(Ref::to_owned).collect(),
-                Src::Build(_, id) => {
-                    match module_ir_entries_by_id(rt, id, "Lean.IR.declMapExt") {
-                        Some(decls) => auxiliary_ir_names(rt, decls).into_iter().map(Ref::to_owned).collect(),
-                        None => Vec::new(),
-                    }
-                }
-            };
-            Obj::array(names.into_iter())
-        }).collect();
+        let header = imported(rt, module)?;
+        let srcs: Vec<(Src, bool)> = header.srcs.iter().map(|s| s.0).zip(header.ir_loaded.iter().copied()).collect();
+        let extra = srcs.into_iter().map(|(src, ir_loaded)| {
+            Ok(if ir_loaded { ir_extra_names(rt, src)? } else { part_extra_names(rt, src)? }.to_owned())
+        }).collect::<R<Vec<Obj>>>()?;
         let extra = Obj::array(extra.into_iter());
         let extra = extra.borrow().downcast::<lean_rt::view::Array<lean_rt::view::Array<lean::Name>>>().map_err(Trap)?;
         let map = rt.with_imported_thunks(|rt| lean_rt::calls::imported_extra_consts(rt, extra.to_owned()))?;
@@ -13594,6 +13614,13 @@ pub(super) fn module_export<C: Core>(rt: &mut Rt<H<C>>, is_module: bool, consts:
         Obj::ctor(0, [exported, server, private], 0).into_raw()
     };
     let entries_root = build_parts(levels);
+    let extra_names = |rt: &mut Rt<H<C>>, is_ir: bool| -> R<Option<Obj>> {
+        let names = lean_rt::calls::extra_const_names(rt, env_root.clone().into_obj(), is_ir)?.erase();
+        Ok((names.borrow().array_size() != 0).then(|| extra_names_entry(names)))
+    };
+    if let Some(entry) = extra_names(rt, false)? {
+        for level in &mut cold_levels { level.push((EXTRA_CONST_NAMES_EXT.to_owned(), entry.clone())); }
+    }
     let mut cold_exts: Vec<String> = cold_levels.iter().flatten().map(|(n, _)| n.clone()).collect();
     cold_exts.sort_unstable();
     cold_exts.dedup();
@@ -13601,7 +13628,8 @@ pub(super) fn module_export<C: Core>(rt: &mut Rt<H<C>>, is_module: bool, consts:
     // Lean.writeModule writes mkIRData only for a module-system file. For a legacy file, `Lean.IR.declMapExt`
     // is split into `Section::Ir` while the remaining private entries stay in `Section::Entries`/`Section::ColdEntries`.
     let ir = if is_module {
-        lean_rt::calls::export_ir_entries(rt, env_root.clone().into_obj())?.erase().into_raw()
+        let entries = lean_rt::calls::export_ir_entries(rt, env_root.clone().into_obj())?.erase();
+        with_entry(entries.borrow(), extra_names(rt, true)?).into_raw()
     } else {
         sorted(legacy_ir).into_raw()
     };
@@ -14193,8 +14221,8 @@ pub(super) fn provider_entries<C: Core>(rt: &mut Rt<H<C>>, definer: Name, ext: &
     Ok([false, true].map(|private| module_entries(rt, id, private, ext)))
 }
 
-/// The IR declaration named `n` (borrowed) from the imported precompiled build module that `env`'s
-/// `getModuleIdxFor?` identifies as its owner, using that module's canonical `Section::Ir`.
+/// The IR declaration named `n` (borrowed) from the imported precompiled build module that defines it in `env`
+/// ([`linked_module_idx`]), using that module's canonical `Section::Ir`.
 ///
 /// For `module`-system build files imported without `meta import`, `findInterpDecl` returns the
 /// duplicate copy (or opaque non-meta stub) compacted into `Section::Entries`, whereas
@@ -14211,7 +14239,7 @@ pub fn precompiled_build_ir_decl<C: Core>(
         return Ok(None);
     }
     let lookup = |rt: &mut Rt<H<C>>| -> R<Option<ModuleId>> {
-        let Some(k) = lean_module_idx(rt, n)? else {
+        let Some(k) = linked_module_idx(rt, n)? else {
             return Ok(None);
         };
         let module = rt.elab().module;
@@ -14242,17 +14270,12 @@ pub fn precompiled_build_ir_decl<C: Core>(
 /// Hash an [`lean_rt::native::encode_name`] byte slice into the same `IrNameKey` as [`ir_name_key_ref`].
 fn ir_name_key_encoded(bytes: &[u8]) -> IrNameKey {
     let (comps, _) = lean_rt::native::encoded_components(bytes);
-    if comps.is_empty() {
-        return ir_name_key(b"[anonymous]");
-    }
-    let mut text = smallvec::SmallVec::<[u8; 256]>::new();
-    for (idx, c) in comps.iter().enumerate() {
-        if idx > 0 {
-            text.push(b'.');
-        }
-        match c {
-            lean_rt::name::Comp::Str(s) => text.extend_from_slice(s.as_bytes()),
-            lean_rt::name::Comp::Num(k) => text.extend_from_slice(k.to_string().as_bytes()),
+    let mut text = smallvec::SmallVec::new();
+    for (k, part) in comps.iter().enumerate() {
+        if k > 0 { text.push(b'.'); }
+        match part {
+            lean_rt::name::Comp::Str(part) => push_code_name_part(&mut text, part.as_bytes()),
+            lean_rt::name::Comp::Num(number) => text.extend_from_slice(itoa(*number, &mut [0; 20])),
         }
     }
     ir_name_key(&text)
@@ -14775,7 +14798,7 @@ fn bind_isolated_closure_target_inner<C: Core>(rt: &mut Rt<H<C>>, g: u32, cur: N
         if rt.is_constant(f) && !starts_plugins {
             return Ok(true);
         }
-        if let Some(k) = lean_module_idx(rt, m.erase())? {
+        if let Some(k) = linked_module_idx(rt, m.erase())? {
             let src = rt.host.exts.headers.get(&cur.0).and_then(|h| h.srcs.get(k).copied());
             return Ok(match src {
                 Some((Src::Image(i), _)) => {
@@ -14803,7 +14826,7 @@ fn bind_isolated_closure_target_inner<C: Core>(rt: &mut Rt<H<C>>, g: u32, cur: N
         if let Some(found) = d.borrow().get() {
             return Ok(Some(found.to_owned()));
         }
-        if let Some(k) = lean_module_idx(rt, m.erase())?
+        if let Some(k) = linked_module_idx(rt, m.erase())?
             && let Some((src, _)) = rt.host.exts.headers.get(&cur.0).and_then(|h| h.srcs.get(k).copied())
         {
             match src {
@@ -14883,7 +14906,7 @@ fn index_ir_decls_owners<C: Core>(rt: &mut Rt<H<C>>, id: ModuleId, part: &[(u16,
     let Some(ext_id) = rt.host.exts.artifacts.ext_names.get("Lean.IR.declMapExt") else { return };
     let Some(decls) = lookup_entry_part(part, ext_id) else { return };
     for k in 0..decls.array_size() {
-        let name = name_text(decls.array_get(k).field(0));
+        let name = code_name_text(decls.array_get(k).field(0));
         rt.host.exts.artifacts.ir_owners.insert(&name, id);
     }
     rt.host.exts.artifacts.owners_revision += 1;
@@ -15215,7 +15238,7 @@ fn install_pending_ir<C: Core>(rt: &mut Rt<H<C>>, id: ModuleId, pending: Pending
             Some(decls) => {
                 if !decls.is_empty() {
                     for name in &decls {
-                        rt.host.exts.artifacts.ir_owners.insert(name, id);
+                        rt.host.exts.artifacts.ir_owners.insert(name.as_bytes(), id);
                     }
                     rt.host.exts.artifacts.owners_revision += 1;
                 }
@@ -15387,14 +15410,30 @@ pub fn stand_in_export<C: Core>(rt: &mut Rt<H<C>>, module: &str) -> Result<(O, O
     Ok(stock_export([parts[0].root(), parts[1].root(), parts[2].root()], stock_ir.map(|ir| ir.root())))
 }
 
+/// The entry [`EXTRA_CONST_NAMES_EXT`] of the names `names`.
+fn extra_names_entry(names: Obj) -> Obj {
+    Obj::ctor(0, [Obj::<lean::Name>::of_str(EXTRA_CONST_NAMES_EXT).erase(), names], 0)
+}
+
+/// The entries `entries` (borrowed) and after them `entry`.
+fn with_entry(entries: Ref<'_>, entry: Option<Obj>) -> Obj {
+    let all: Vec<Obj> = (0..entries.array_size()).map(|k| entries.array_get(k).to_owned()).chain(entry).collect();
+    Obj::array(all.into_iter())
+}
+
 /// The entries of a module of stock's build, from the `ModuleData` of its `.olean` parts `levels` (exported, server,
 /// private) and of its `.ir` (none outside the module system), all borrowed: `(entries_root, cold_root, cold_exts, ir_root)`
 /// as [`module_export`] lays them out, owned. Without an `.ir`, the IR entries are the private part's `Lean.IR.declMapExt`.
 pub fn stock_export(levels: [Ref<'_>; 3], ir: Option<Ref<'_>>) -> (O, Option<O>, Vec<String>, O) {
-    fn entries(r: Ref<'_>) -> Ref<'_> { r.field(lean_rt::region::module_data::ENTRIES) }
+    /// The entries of `ModuleData` `r`, with its `extraConstNames`.
+    fn entries(r: Ref<'_>) -> Obj {
+        let names = r.field(lean_rt::region::module_data::EXTRA_CONST_NAMES);
+        let names = (names.array_size() != 0).then(|| extra_names_entry(names.to_owned()));
+        with_entry(r.field(lean_rt::region::module_data::ENTRIES), names)
+    }
     match ir {
         Some(ir) => {
-            let [a, b, c] = levels.map(|r| split_entries(entries(r), false));
+            let [a, b, c] = levels.map(|r| split_entries(entries(r).borrow(), false));
             let mut cold_exts: Vec<String> = [&a, &b, &c].iter().flat_map(|(_, _, exts, _)| exts.iter().cloned()).collect();
             cold_exts.sort_unstable();
             cold_exts.dedup();
@@ -15403,10 +15442,10 @@ pub fn stock_export(levels: [Ref<'_>; 3], ir: Option<Ref<'_>>) -> (O, Option<O>,
                 Obj::ctor(0, [x, y, z], 0).into_raw()
             });
             let hot = Obj::ctor(0, [a.0, b.0, c.0], 0);
-            (hot.into_raw(), cold, cold_exts, entries(ir).to_owned().into_raw())
+            (hot.into_raw(), cold, cold_exts, entries(ir).into_raw())
         }
         None => {
-            let (hot, cold, mut cold_exts, ir_entries) = split_entries(entries(levels[2]), true);
+            let (hot, cold, mut cold_exts, ir_entries) = split_entries(entries(levels[2]).borrow(), true);
             cold_exts.sort_unstable();
             cold_exts.dedup();
             let triple = |x: Obj| Obj::ctor(0, [x.clone(), x.clone(), x], 0).into_raw();
@@ -15906,8 +15945,7 @@ pub(super) fn enter_lean_ir_self<C: Core>(rt: &mut Rt<H<C>>, module: Name) -> R<
 
     // Match `getIRExtraConstNames env (if env.header.isModule then .exported else .private)`
     // (`Lean/Environment.lean:2261`, `IR/CompilerM.lean:229`).
-    let extra_fn = super::fun(rt, "Leap.leanIrSelfExtraConsts");
-    let extra_arr = rt.call_objs(extra_fn, vec![lean_env.ref_handle().to_owned()])?;
+    let extra_arr = lean_rt::calls::extra_const_names(rt, lean_env.clone().into_obj(), false)?.erase();
     let mut extra_consts: FxHashSet<Name> = Default::default();
     for i in 0..extra_arr.borrow().array_size() {
         let name_obj = extra_arr.borrow().array_get(i);
@@ -18094,7 +18132,7 @@ fn is_imported_for_eval<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, n: Ref<'_, lea
     if id != 0 && rt.host.exts.realizations.active() != id && realize::context_module(rt, id) != rt.elab().module {
         return Ok(false);
     }
-    if current_module_idx(rt, n.erase(), false)?.is_some() {
+    if linked_module_idx(rt, n.erase())?.is_some() || lean_ir_self_matches(rt, n.erase(), false) {
         return Ok(true);
     }
     if let Some(self_id) = restored_current_module_id(rt) {
@@ -21665,8 +21703,8 @@ mod import_tests {
         exts.states.visible = None;
         exts.states.project = Shared::from(vec![(ModuleId(0), false)]);
         assert!(exts.cached_ir_decl(probe.borrow().erase(), None, None).unwrap().same(first));
-        exts.artifacts.ir_owners.insert("decl", ModuleId(0));
-        exts.artifacts.ir_owners.insert("decl", ModuleId(1));
+        exts.artifacts.ir_owners.insert(b"decl", ModuleId(0));
+        exts.artifacts.ir_owners.insert(b"decl", ModuleId(1));
         assert!(exts.cached_ir_decl(probe.borrow().erase(), None, None).is_none());
         assert!(exts.cached_ir_decl(probe.borrow().erase(), None, Some(ModuleId(0))).is_none());
         exts.build_ir_cache.clear();
@@ -21757,19 +21795,26 @@ mod import_tests {
     }
 
     #[test]
-    fn ir_owner_keys_match_dotted_declarations() {
+    fn compiled_names_have_texts_of_their_own() {
         use lean_rt::name::{anonymous, mk_num, mk_str};
-        let mut name = anonymous().to_owned();
-        assert_eq!(ir_name_key_ref(name.borrow().erase()), ir_name_key(b"[anonymous]"));
-        let mut text = String::new();
-        for i in 0..48 {
-            if i != 0 { text.push('.'); }
-            name = mk_num(name, i);
-            text.push_str(&i.to_string());
-            name = mk_str(name, "f.β");
-            text.push_str(".f.β");
-            assert_eq!(ir_name_key_ref(name.borrow().erase()), ir_name_key(text.as_bytes()));
+        let text = |n: &Obj<lean::Name>| String::from_utf8(code_name_text(n.borrow().erase()).to_vec()).unwrap();
+        let of = |parts: &[&str]| parts.iter().fold(anonymous().to_owned(), |n, part| mk_str(n, part));
+        let names = [
+            (anonymous().to_owned(), ""), (of(&[""]), "«»"), (of(&["P", "f"]), "P.f"), (of(&["P.f"]), "«P.f»"), (of(&["P", "", "f"]), "P.«».f"),
+            (mk_num(of(&["P"]), 3), "P.3"), (of(&["P", "3"]), "P.«3»"), (mk_num(of(&["P"]), u64::MAX), "P.18446744073709551615"),
+            (mk_num(of(&["P"]), 1 << 63), "P.9223372036854775808"),
+            (of(&["«P", "f»"]), "««P».f»"), (of(&["«P.f»"]), "««P.f»»»"), (of(&["a»", "b"]), "a».b"), (of(&["a».«b"]), "«a»».«b»"), (of(&["β", "x y"]), "β.x y"),
+        ];
+        for (name, expected) in &names { assert_eq!(text(name), *expected); }
+        let keys: std::collections::HashSet<IrNameKey> = names.iter().map(|(name, _)| ir_name_key_ref(name.borrow().erase())).collect();
+        assert_eq!(keys.len(), names.len());
+        for (name, _) in &names {
+            assert_eq!(ir_name_key_encoded(&lean_rt::native::encode_name(name.borrow())), ir_name_key_ref(name.borrow().erase()));
         }
+        // The number 2^80, which no machine word holds.
+        let big = mk_str(anonymous().to_owned(), "P");
+        let big = lean_rt::name::num_node(big, Obj::<lean_rt::view::Nat>::of_big(num_bigint::BigInt::from(1u8) << 80));
+        assert_eq!(text(&big), format!("P.{}", num_bigint::BigUint::from(1u8) << 80));
     }
 
     #[test]
@@ -21779,17 +21824,17 @@ mod import_tests {
         let k_a = ir_name_key(b"Foo.a");
         let k_b = ir_name_key(b"Foo.b");
         let k_c = ir_name_key(b"Foo.c");
-        owners.insert("Foo.a", ModuleId(1));
-        owners.insert("Foo.a", ModuleId(1)); // idempotent
-        owners.insert("Foo.b", ModuleId(2));
-        owners.insert("Foo.b", ModuleId(3));
+        owners.insert(b"Foo.a", ModuleId(1));
+        owners.insert(b"Foo.a", ModuleId(1)); // idempotent
+        owners.insert(b"Foo.b", ModuleId(2));
+        owners.insert(b"Foo.b", ModuleId(3));
         assert_eq!(owners.get(k_a).unwrap().as_slice(), &[ModuleId(1)]);
         assert_eq!(owners.get(k_b).unwrap().as_slice(), &[ModuleId(2), ModuleId(3)]);
 
         // Remove module 2 before fork.
         owners.remove_module(ModuleId(2));
         assert_eq!(owners.get(k_b).unwrap().as_slice(), &[ModuleId(3)]);
-        owners.insert("Foo.b", ModuleId(4));
+        owners.insert(b"Foo.b", ModuleId(4));
         assert_eq!(owners.get(k_b).unwrap().as_slice(), &[ModuleId(3), ModuleId(4)]);
 
         // Freeze for a forked lane: zygote maps become read-only and lane inserts shadow without mutating zygote.
@@ -21799,9 +21844,9 @@ mod import_tests {
         assert_eq!(owners.get(k_a).unwrap().as_slice(), &[ModuleId(1)]);
         assert_eq!(owners.get(k_b).unwrap().as_slice(), &[ModuleId(3), ModuleId(4)]);
 
-        owners.insert("Foo.a", ModuleId(5));
-        owners.insert("Foo.b", ModuleId(6));
-        owners.insert("Foo.c", ModuleId(7));
+        owners.insert(b"Foo.a", ModuleId(5));
+        owners.insert(b"Foo.b", ModuleId(6));
+        owners.insert(b"Foo.c", ModuleId(7));
         assert_eq!(owners.get(k_a).unwrap().as_slice(), &[ModuleId(1), ModuleId(5)]);
         assert_eq!(owners.get(k_b).unwrap().as_slice(), &[ModuleId(3), ModuleId(4), ModuleId(6)]);
         assert_eq!(owners.get(k_c).unwrap().as_slice(), &[ModuleId(7)]);
@@ -21926,6 +21971,7 @@ mod import_tests {
             "Lean.docStringExt",
             "_private.Lean.DocString.Extension.0.Lean.moduleDocExt",
             "Lean.versoDocStringExt",
+            EXTRA_CONST_NAMES_EXT,
         ] {
             assert!(is_cold_entry_ext(ext), "expected cold: {ext}");
         }

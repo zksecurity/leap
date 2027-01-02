@@ -3055,6 +3055,22 @@ pub(crate) fn replace_with<T>(path: &Path, write: impl FnOnce(&mut std::fs::File
     result
 }
 
+/// Write `bytes` to the cache file `path` for later builds, and map them: the file, or a copy in memory when it can't be written.
+/// `written` runs once the file is there.
+pub(crate) fn publish_mapped(path: &Path, bytes: &[u8], written: impl FnOnce()) -> memmap2::Mmap {
+    use std::io::Write;
+    let file = if crate::build::output::skip_cache_writes() { None } else {
+        replace_with(path, |f| { f.write_all(bytes)?; f.try_clone() }).map_err(|e| crate::build::output::cache_failure(path, e)).ok()
+    };
+    if let Some(file) = file {
+        written();
+        return crate::artifact::map_immutable(&file).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    }
+    let mut copy = memmap2::MmapMut::map_anon(bytes.len()).map_err(leap_sys::mmap::unless_limit).expect("memory for a cache file's copy");
+    copy.copy_from_slice(bytes);
+    copy.make_read_only().map_err(leap_sys::mmap::unless_limit).expect("memory for a cache file's copy")
+}
+
 /// Remove `tmp` if it is a temporary of [`replace_with`] whose writer left it behind.
 fn remove_abandoned(tmp: &Path) -> std::io::Result<()> {
     let mut parts = tmp.file_name().and_then(|n| n.to_str()).unwrap_or_default().rsplitn(4, '.');
