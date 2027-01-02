@@ -1146,6 +1146,16 @@ script checkNoBuild args do
     return Job.nil
   return 0
 
+script fetchObj args do
+  let [modName] := args | throw <| IO.userError "usage: fetchObj <mod>"
+  let ws ← getWorkspace
+  let some mod := ws.findModule? modName.toName
+    | throw <| IO.userError s!"unknown module {modName}"
+  let obj ← ws.runBuild mod.o.fetch
+  unless ← obj.pathExists do
+    throw <| IO.userError s!"expected object file at {obj}"
+  return 0
+
 script buildGenerated args do
   let [sourceFile, buildDir] := args
     | throw <| IO.userError "usage: buildGenerated <source.lean> <build-dir>"
@@ -1252,14 +1262,15 @@ LEAN
     "$leap" --offline --wfail build MainMod
   test ! -e .lake/build
 
-  # 3. Standalone `noBuild := true` succeeds while up to date, refuses after an edit, and passes after rebuild.
+  # 3. Standalone `noBuild := true` succeeds while up to date, refuses after an edit, and `mod.o.fetch`
+  #    builds an edited module on demand so subsequent `noBuild := true` passes.
   "$lake" --offline script run checkNoBuild DepLib
   echo 'def depAnswer (n : Nat) : Nat := n * 6 + 7' >DepLib.lean
   if "$lake" --offline script run checkNoBuild DepLib >stale.log 2>&1; then
     echo 'expected noBuild script to refuse stale DepLib after edit' >&2; exit 1
   fi
   grep -F "need rebuilding" stale.log
-  "$leap" --offline build DepLib
+  "$lake" --offline script run fetchObj DepLib
   "$lake" --offline script run checkNoBuild DepLib
 )
 

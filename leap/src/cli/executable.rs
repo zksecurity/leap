@@ -2753,7 +2753,11 @@ fn compile_direct_objects(
                                 mod_states[pos].lock().unwrap().outcome =
                                     Some(LlvmOutcome::Failed(format!("{}: {e}", parent.display())));
                             } else {
-                                let prev_ll_hash = t.prev_meta.as_ref().and_then(|m| m.ll_hash);
+                                let prev_ll_hash = t
+                                    .prev_meta
+                                    .as_ref()
+                                    .filter(|m| !single_obj || m.cgu_stamps.is_empty())
+                                    .and_then(|m| m.ll_hash);
                                 let split_cfg = lean_native::exe::CguSplitConfig::for_opt_level(
                                     t.flags.opt_level.as_deref(),
                                 );

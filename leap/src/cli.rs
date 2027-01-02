@@ -8081,6 +8081,7 @@ impl Workspace {
             "abiSha256": kit_info.abi_sha256,
             "activeBase": active_base,
             "activeOut": active_out,
+            "offline": cfg.no_cache,
         });
         std::fs::write(&ctx_path, ctx_json.to_string())
             .unwrap_or_else(|e| fail(&format!("{}: {e}", ctx_path.display())));
@@ -15406,6 +15407,46 @@ struct ScriptArtifactsCtx {
     active_out: Option<PathBuf>,
 }
 
+/// Plan the subset of `targets` that still exist in `ws`, ignoring modules that were removed from
+/// the workspace since `.lake/leap/set` was written. Takes a single `try_plan_inner` call on the
+/// common path where all targets remain valid, and binary-splits on `PlanError::UnknownTarget`.
+fn plan_valid_script_targets(ws: &Workspace, targets: &[String], cfg: BuildCfg) -> Option<Plan> {
+    if targets.is_empty() {
+        return None;
+    }
+    let mut announced = false;
+    match ws.try_plan_inner(targets, cfg, &mut announced, false) {
+        Ok(plan) => Some(plan),
+        Err(PlanError::UnknownTarget) => {
+            fn collect_valid(ws: &Workspace, slice: &[String], cfg: BuildCfg, out: &mut Vec<String>) {
+                if slice.is_empty() {
+                    return;
+                }
+                let mut announced = false;
+                match ws.try_plan_inner(slice, cfg, &mut announced, false) {
+                    Ok(_) => out.extend(slice.iter().cloned()),
+                    Err(PlanError::UnknownTarget) if slice.len() > 1 => {
+                        let mid = slice.len() / 2;
+                        collect_valid(ws, &slice[..mid], cfg, out);
+                        collect_valid(ws, &slice[mid..], cfg, out);
+                    }
+                    Err(PlanError::UnknownTarget) => {}
+                    Err(err) => { let _ = ws.planned(Err(err), slice); }
+                }
+            }
+            let mut valid = Vec::new();
+            collect_valid(ws, targets, cfg, &mut valid);
+            if valid.is_empty() {
+                None
+            } else {
+                let mut announced = false;
+                Some(ws.planned(ws.try_plan_inner(&valid, cfg, &mut announced, false), &valid))
+            }
+        }
+        Err(err) => Some(ws.planned(Err(err), targets)),
+    }
+}
+
 /// Resolve currently built, up-to-date `.oleap` module artifacts for `LakeOptions.script`, either from
 /// an active enclosing `leap build` (`activeBase` + `activeOut`) or from a standalone workspace build
 /// validated against current sources via `UserCache`.
@@ -15505,41 +15546,43 @@ pub(crate) fn script_artifacts(ctx_path: &Path, out_path: &Path) {
                 opts.offline = true;
                 opts.verbosity = Verbosity::Quiet;
                 let cfg = BuildCfg::new(LogStream::Other, &opts);
-                let plan = ws.plan(&maximal, cfg);
-                let base_manifest = crate::build::deps::SetManifest::load(&ctx.ws_base);
-                let cache = crate::build::user_cache::UserCache::open();
-                let plan_mods: Vec<&crate::build::plan::Module> = plan.modules.iter().collect();
-                let mod_names: rustc_hash::FxHashSet<&str> = plan_mods.iter().map(|m| m.name.as_str()).collect();
-                let settings = plan.settings_for(&mod_names);
-                let (native_rows, verified_natives) = ws.available_natives(&plan);
-                let native_keys = plan.native_fingerprints(&native_rows, &verified_natives);
-                let looked_up = std::sync::atomic::AtomicUsize::new(0);
-                let hits = cached_prefix(
-                    &cache,
-                    crate::build::deps::SetView::Manifest(&base_manifest),
-                    &plan_mods,
-                    &settings,
-                    &native_keys,
-                    &ws.dir,
-                    Some(&set_dir),
-                    false,
-                    true,
-                    true,
-                    &Default::default(),
-                    &ws.archives_of(&plan),
-                    &looked_up,
-                );
-                for (name, _, entry, _) in hits {
-                    let set_path = crate::artifact::path(&set_arts, &entry.artifact);
-                    let uc_path = crate::artifact::path(&user_cache_arts, &entry.artifact);
-                    let path = if set_path.is_file() {
-                        set_path
-                    } else if uc_path.is_file() {
-                        uc_path
-                    } else {
-                        continue;
-                    };
-                    found.insert(name, (entry.artifact, path));
+                let plan_opt = plan_valid_script_targets(&ws, &maximal, cfg);
+                if let Some(plan) = plan_opt {
+                    let base_manifest = crate::build::deps::SetManifest::load(&ctx.ws_base);
+                    let cache = crate::build::user_cache::UserCache::open();
+                    let plan_mods: Vec<&crate::build::plan::Module> = plan.modules.iter().collect();
+                    let mod_names: rustc_hash::FxHashSet<&str> = plan_mods.iter().map(|m| m.name.as_str()).collect();
+                    let settings = plan.settings_for(&mod_names);
+                    let (native_rows, verified_natives) = ws.available_natives(&plan);
+                    let native_keys = plan.native_fingerprints(&native_rows, &verified_natives);
+                    let looked_up = std::sync::atomic::AtomicUsize::new(0);
+                    let hits = cached_prefix(
+                        &cache,
+                        crate::build::deps::SetView::Manifest(&base_manifest),
+                        &plan_mods,
+                        &settings,
+                        &native_keys,
+                        &ws.dir,
+                        Some(&set_dir),
+                        false,
+                        true,
+                        true,
+                        &Default::default(),
+                        &ws.archives_of(&plan),
+                        &looked_up,
+                    );
+                    for (name, _, entry, _) in hits {
+                        let set_path = crate::artifact::path(&set_arts, &entry.artifact);
+                        let uc_path = crate::artifact::path(&user_cache_arts, &entry.artifact);
+                        let path = if set_path.is_file() {
+                            set_path
+                        } else if uc_path.is_file() {
+                            uc_path
+                        } else {
+                            continue;
+                        };
+                        found.insert(name, (entry.artifact, path));
+                    }
                 }
             }
         }
