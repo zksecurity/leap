@@ -1496,6 +1496,8 @@ pub(super) fn fork_lanes(lanes: &Lanes, out: &Path, startup: (u64, u64), track_m
                 let threads = if demand <= 4 {
                     kernel_threads_for_lane(cores, running.len(), ready_after_batch, false)
                 } else if is_olean && mod_bytes >= (32 << 20) {
+                    (if demand <= 8 { 8 } else { 4 }).min(cores.max(1))
+                } else if is_olean && mod_bytes >= (16 << 20) {
                     (if demand <= 6 { 4 } else { 2 }).min(cores.max(1))
                 } else {
                     1

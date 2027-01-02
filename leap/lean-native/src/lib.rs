@@ -412,9 +412,16 @@ pub fn compile(bin: &Path, ll: &Path, obj: &Path, frame_pointers: bool) -> Resul
 /// Compile LLVM IR `ll` directly to `obj` with `llc` (no `opt` pass), through a temporary next to it.
 fn compile_llc(bin: &Path, flags: &[&str], ll: &Path, obj: &Path) -> Result<(), String> {
     let tmp = obj.with_extension(format!("o.tmp{}", leap_sys::fs::unique_name()));
-    run(Command::new(bin.join("llc")).args(flags).arg(ll).arg("-o").arg(&tmp))?;
-    std::fs::rename(&tmp, obj).map_err(|e| e.to_string())?;
+    let res = run(Command::new(bin.join("llc")).args(flags).arg(ll).arg("-o").arg(&tmp));
     let _ = std::fs::remove_file(ll);
+    if let Err(e) = res {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    if let Err(e) = std::fs::rename(&tmp, obj) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e.to_string());
+    }
     Ok(())
 }
 

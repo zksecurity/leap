@@ -1892,7 +1892,13 @@ impl<'a> Zygote<'a> {
             simp_restages: 0, last_simp_file: None, inst_restages: 0, last_inst_file: None, installed_count: 0,
             learned: Default::default(), constant_demand: Default::default(), persisted_learned: Default::default(), learned_since_ir_release: 0, cache,
             uncached: vec![false; n], unrecorded, module_keys, canon_ws, source_paths, published: vec![None; n], parser_reports: Default::default(), lane_modules: vec![Vec::new(); lanes.count],
-            olean_sizes: layout.oleans.iter().map(|o| o.as_ref().and_then(|p| fs::metadata(p).ok()).map_or(0, |m| m.len())).collect(),
+            olean_sizes: layout.oleans.iter().map(|o| {
+                o.as_ref().map_or(0, |p| {
+                    let pub_len = fs::metadata(p).map_or(0, |m| m.len());
+                    let priv_len = fs::metadata(p.with_extension("olean.private")).map_or(0, |m| m.len());
+                    pub_len.saturating_add(priv_len)
+                })
+            }).collect(),
             ended: Vec::new(), absorbed_directory: false, uncached_count: 0, install_stamp: (u64::MAX, 0), installed_ahead: false, progress, reported: vec![false; n], needs_verify,
             cached_from_user: vec![false; n], published_rows: vec![None; n], info_dirty: true,
             pending_kernel_restage: None, pending_dep_write: None, pending_simp_restage: None, pending_inst_restage: None,

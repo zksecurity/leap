@@ -96,17 +96,33 @@ fn decode_job(bytes: &[u8]) -> Result<(PathBuf, String, lean_native::ModuleCode)
     Ok((PathBuf::from(lib_str), module, code))
 }
 
-fn enqueue_background(dir: &Path, lib: &Path, module: &str, code: lean_native::ModuleCode) {
-    let mut bg = BACKGROUND.lock().unwrap_or_else(|e| e.into_inner());
-    if !bg.enqueued.insert(lib.to_path_buf()) {
+fn staged_job_path(dir: &Path, lib_hex: &str) -> PathBuf {
+    dir.join("work").join(format!("staged-{lib_hex}.job"))
+}
+
+fn stage_job_in_lane(dir: &Path, lib: &Path, lib_hex: &str, module: &str, code: lean_native::ModuleCode) {
+    let staged = staged_job_path(dir, lib_hex);
+    if staged.is_file() {
         return;
     }
     let work_dir = dir.join("work");
     if std::fs::create_dir_all(&work_dir).is_err() {
         return;
     }
-    let job_path = work_dir.join(format!("precompile-{}.job", leap_sys::fs::unique_name()));
-    if std::fs::write(&job_path, encode_job(lib, module, &code)).is_err() {
+    let tmp = work_dir.join(format!("staged-{lib_hex}.tmp.{}", leap_sys::fs::unique_name()));
+    if std::fs::write(&tmp, encode_job(lib, module, &code)).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        return;
+    }
+    if std::fs::rename(&tmp, &staged).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+}
+
+fn enqueue_job_path(dir: &Path, lib: &Path, job_path: PathBuf) {
+    let mut bg = BACKGROUND.lock().unwrap_or_else(|e| e.into_inner());
+    if !bg.enqueued.insert(lib.to_path_buf()) {
+        let _ = std::fs::remove_file(&job_path);
         return;
     }
     if bg.child.is_none() {
@@ -150,6 +166,25 @@ fn enqueue_background(dir: &Path, lib: &Path, module: &str, code: lean_native::M
             bg.child = None;
         }
     }
+}
+
+fn enqueue_background(dir: &Path, lib: &Path, module: &str, code: lean_native::ModuleCode) {
+    let already = {
+        let bg = BACKGROUND.lock().unwrap_or_else(|e| e.into_inner());
+        bg.enqueued.contains(lib)
+    };
+    if already {
+        return;
+    }
+    let work_dir = dir.join("work");
+    if std::fs::create_dir_all(&work_dir).is_err() {
+        return;
+    }
+    let job_path = work_dir.join(format!("precompile-{}.job", leap_sys::fs::unique_name()));
+    if std::fs::write(&job_path, encode_job(lib, module, &code)).is_err() {
+        return;
+    }
+    enqueue_job_path(dir, lib, job_path);
 }
 
 /// Drop any inherited background precompiler pipe in a forked child lane without signalling completion to the
@@ -247,7 +282,10 @@ fn build_once_fallible(native_dir: &Path, lib: &Path, build: impl FnOnce() -> Re
         return Ok(());
     }
     let Some(dir) = lib.parent() else { return Ok(()) };
-    if std::fs::create_dir_all(dir).is_err() {
+    if std::fs::create_dir_all(dir).is_err()
+        || std::fs::create_dir_all(native_dir.join("objects")).is_err()
+        || std::fs::create_dir_all(native_dir.join("work")).is_err()
+    {
         return Ok(());
     }
     let lock_path = lib.with_extension("lock");
@@ -647,21 +685,37 @@ pub(super) fn install<C: Core>(
     }
     // A run that caches in its workspace loads the home cache's libraries alone and builds none: one in its own cache
     // the project could have put there. A module without one runs from its IR.
-    let lib = dir.join("precompiled").join(format!("{}.so", lean_rt::native::hex(&key.finalize().as_bytes()[..16])));
+    let lib_hex = lean_rt::native::hex(&key.finalize().as_bytes()[..16]);
+    let lib = dir.join("precompiled").join(format!("{lib_hex}.so"));
     if !lean_native::used(&lib) {
-        if base.is_none() && !crate::build::recovery::in_lane() {
-            let code = lean_native::module_code(name, &decls, content, indirect);
-            enqueue_background(&dir, &lib, module, code);
-            if load_into_rt
-                && let Some(source) = pending_source
-            {
-                let mut bg = BACKGROUND.lock().unwrap_or_else(|e| e.into_inner());
-                if !bg.pending_load.iter().any(|p| p.module == module) {
-                    bg.pending_load.push(PendingNative {
-                        module: module.to_owned(),
-                        lib,
-                        source,
-                    });
+        if base.is_none() {
+            if crate::build::recovery::in_lane() {
+                // Stage the LLVM IR job in the parallel producer lane so the single-threaded zygote never
+                // generates LLVM IR serially on the critical path.
+                let staged = staged_job_path(&dir, &lib_hex);
+                if !staged.is_file() {
+                    let code = lean_native::module_code(name, &decls, content, indirect);
+                    stage_job_in_lane(&dir, &lib, &lib_hex, module, code);
+                }
+            } else {
+                let staged = staged_job_path(&dir, &lib_hex);
+                if staged.is_file() {
+                    enqueue_job_path(&dir, &lib, staged);
+                } else {
+                    let code = lean_native::module_code(name, &decls, content, indirect);
+                    enqueue_background(&dir, &lib, module, code);
+                }
+                if load_into_rt
+                    && let Some(source) = pending_source
+                {
+                    let mut bg = BACKGROUND.lock().unwrap_or_else(|e| e.into_inner());
+                    if !bg.pending_load.iter().any(|p| p.module == module) {
+                        bg.pending_load.push(PendingNative {
+                            module: module.to_owned(),
+                            lib,
+                            source,
+                        });
+                    }
                 }
             }
         }
@@ -801,6 +855,19 @@ mod tests {
             Ok(())
         });
         assert!(!j3.exists() && !j4.exists());
+
+        // Existing native_dir: build_once_fallible prepares precompiled/, objects/, and work/.
+        let existing_native = root.join("existing-native");
+        std::fs::create_dir_all(&existing_native).unwrap();
+        let mut ran_existing = false;
+        build_once_fallible(&existing_native, &existing_native.join("precompiled/x.so"), || {
+            ran_existing = true;
+            Ok(())
+        }).unwrap();
+        assert!(ran_existing);
+        assert!(existing_native.join("objects").is_dir());
+        assert!(existing_native.join("work").is_dir());
+        assert!(existing_native.join("precompiled").is_dir());
 
         // Missing native_dir: build_once_fallible must not recreate a deleted cache directory.
         let missing = root.join("deleted-native");
