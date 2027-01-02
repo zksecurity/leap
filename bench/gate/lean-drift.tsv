@@ -53,8 +53,8 @@ v4.37.0	v4.38.0-rc2	view	Lean.OpaqueVal	a81ddd294dff	2c3a4bbd22be	fbb0aead23f0	v
 v4.37.0	v4.38.0-rc2	view	Lean.ReducibilityHints	6948a8194f67	657e319be325	0171f42891d6	view regenerated from v4.38.0-rc2 via leap-views and checked by views_are_current
 v4.37.0	v4.38.0-rc2	port	Init/Data/Char/Basic.lean	08b2bfff3151	aa4fe2fc3156	649ceccbe3b1	deprecated alias renames only; scalar value range unchanged in parse/module.rs
 v4.37.0	v4.38.0-rc2	port	Init/Meta/Defs.lean	8f5f5c847c9b	b2aba7451222	6f1777ab518d	ported decodeByteStrLit in syntax_cmds/mod.rs
-v4.37.0	v4.38.0-rc2	port	Lean/AddDecl.lean	4081f4edd7a2	3307a489da94	2780b67978f8	ported trustEvalAsAxioms and nativeComputationRefExt in uses_sorry.rs and env.rs; #1452 duplicate-decl check matches 4.38 AddDecl.lean
-v4.37.0	v4.38.0-rc2	port	Lean/Attributes.lean	fdfef4342e42	841e10491900	469ddc11c408	ported forwardedAttrs, Attribute.marksDeprecated, and modIdx? in diagnostics/command/decl/env
+v4.37.0	v4.38.0-rc2	port	Lean/AddDecl.lean	4081f4edd7a2	3307a489da94	8c72ea4e3a18	ported trustEvalAsAxioms and nativeComputationRefExt in uses_sorry.rs and env.rs; #1452 duplicate-decl check matches 4.38 AddDecl.lean
+v4.37.0	v4.38.0-rc2	port	Lean/Attributes.lean	fdfef4342e42	841e10491900	cd93a4637e87	ported forwardedAttrs, Attribute.marksDeprecated, and modIdx? in diagnostics/command/decl/env
 v4.37.0	v4.38.0-rc2	port	Lean/Compiler/IR/Checker.lean	4f5ea212c5b1	727f788a51e4	aac0fb35313d	4.38 IR.Expr.fap/pap mod field and byteArray lit handled in lcnf_worklists.rs
 v4.37.0	v4.38.0-rc2	port	Lean/Compiler/LCNF/InferBorrow.lean	cca8976f5b33	e370abeec70f	8dbdd3178798	ported exported borrow isPossibleRef check and initParamsIfNotExported in lcnf_worklists.rs
 v4.37.0	v4.38.0-rc2	port	Lean/Compiler/LCNF/ToLCNF.lean	2bdf19994099	88791e9e4791	eb480d28c1b1	ported ByteArray literal and exportBorrowAnnotation delegation in lcnf_to_lcnf.rs
@@ -63,7 +63,7 @@ v4.37.0	v4.38.0-rc2	port	Lean/Elab/App.lean	9c91c61acad2	abca3b7f6c11	64bbc66364
 v4.37.0	v4.38.0-rc2	port	Lean/Elab/Attributes.lean	f5bbc0ed19bf	2329337d4220	be938ad8dc16	ported forwardedAttrs, Attribute.marksDeprecated, and modIdx? in diagnostics/command/decl/env
 v4.37.0	v4.38.0-rc2	port	Lean/Elab/BuiltinDo/Forward.lean	008c4315ac11	3ad401609fda	7114aa1d315d	ported checkMutVarsForShadowing on do<- binders in do_elab/control.rs
 v4.37.0	v4.38.0-rc2	port	Lean/Elab/BuiltinTerm.lean	-	c1eec7b68d3c	f04d43025df0	ported elabByteStrLit in notation.rs
-v4.37.0	v4.38.0-rc2	port	Lean/Elab/DeclModifiers.lean	84e5d22ebf80	356ac13c2f4c	710d1cef2883	ported forwardedAttrs, Attribute.marksDeprecated, and modIdx? in diagnostics/command/decl/env
+v4.37.0	v4.38.0-rc2	port	Lean/Elab/DeclModifiers.lean	84e5d22ebf80	356ac13c2f4c	83318a265d38	ported forwardedAttrs, Attribute.marksDeprecated, and modIdx? in diagnostics/command/decl/env
 v4.37.0	v4.38.0-rc2	port	Lean/Elab/Declaration.lean	cffeca7f3d24	ffd4f14c7f66	10fb6ab08b07	ported forwardedAttrs, Attribute.marksDeprecated, and modIdx? in diagnostics/command/decl/env
 v4.37.0	v4.38.0-rc2	port	Lean/Elab/Deriving/Basic.lean	88f8b6ca4904	09377464f50c	1da97c4a2be6	defaultHandler runs in Lean; deriving.rs calls enable_realizations for native handlers
 v4.37.0	v4.38.0-rc2	port	Lean/Elab/Import.lean	731f453bdba7	b319301857ad	2a2b4f737222	import header syntax unchanged; verified against 4.38
@@ -71,7 +71,7 @@ v4.37.0	v4.38.0-rc2	port	Lean/Elab/MutualDef.lean	3cd45d7740ee	241fd6fbd7a2	7d2e
 v4.37.0	v4.38.0-rc2	port	Lean/Elab/MutualInductive.lean	360bb5319072	2071ea90fcca	e6d6eeeff058	ported Sort polymorphism and InductFlags in inductive.rs and command.rs
 v4.37.0	v4.38.0-rc2	port	Lean/Elab/PatternVar.lean	a615baaa198b	4cdac34bd018	27ab9ec863f6	ported byte_str literal pattern handling in pattern_vars.rs
 v4.37.0	v4.38.0-rc2	port	Lean/Elab/PreDefinition/Basic.lean	c169c6942f03	2a0bc7b93c66	b5b0fe7624d7	docstring and shareCommon refactor only; no semantic change
-v4.37.0	v4.38.0-rc2	port	Lean/Elab/PreDefinition/Eqns.lean	2dd06fd2b391	ec8c91bba20d	e351bf9e6f12	ported 4.38 rwLitMatcherLHS?, simpMatchEqn?, and tryContradiction (useDecide := false)
+v4.37.0	v4.38.0-rc2	port	Lean/Elab/PreDefinition/Eqns.lean	2dd06fd2b391	ec8c91bba20d	ca245260fe07	ported 4.38 rwLitMatcherLHS?, simpMatchEqn?, and tryContradiction (useDecide := false)
 v4.37.0	v4.38.0-rc2	port	Lean/Elab/PreDefinition/EqnsUtils.lean	6ce1ea52a904	e17151b89ca8	2631f34a27b8	ported 4.38 rwLitMatcherLHS?, simpMatchEqn?, and tryContradiction (useDecide := false)
 v4.37.0	v4.38.0-rc2	port	Lean/Elab/PreDefinition/PartialFixpoint/Induction.lean	ce6671aad07f	e63348659c5a	d18c3ecfd9b3	ported mkAdmProj(n,i), fix_strong_induct with hle, and mkSomeLeHyp in fixpoint_induct.rs
 v4.37.0	v4.38.0-rc2	port	Lean/Elab/PreDefinition/Structural/SmartUnfolding.lean	f77d9d7f017c	3e48f79a89b1	69b2a6967108	ported sunfoldMatchInputs bitmask in smart_unfolding.rs
@@ -80,9 +80,9 @@ v4.37.0	v4.38.0-rc2	port	Lean/Elab/Tactic/Induction.lean	a3cc62738840	d3dfa6fb78
 v4.37.0	v4.38.0-rc2	port	Lean/Elab/Tactic/RCases.lean	2d752fd5869e	c7c9bfd40c25	dbdaf28f7a2e	ported invertBijections := true in rcases.rs
 v4.37.0	v4.38.0-rc2	port	Lean/Elab/Tactic/Split.lean	63adbc09184f	f9d3fed8e2ce	fc4ef2c25975	ported mkDestructHint constructor/cases wording in split.rs; wellBehavedDischarge cache hint
 v4.37.0	v4.38.0-rc2	port	Lean/Elab/Term/TermElabM.lean	6ce97c75904e	9b56122236f0	5e6bf379c18a	4.38 TermElabM changes audited; blockImplicitLambda and recover behavior matches
-v4.37.0	v4.38.0-rc2	port	Lean/Environment.lean	7706b8fe9d3a	305385e1a2c1	b540bd8768c4	4.38 borrow ABI, skipRealize, and constTrie/module visibility ported in env.rs and visible.rs
+v4.37.0	v4.38.0-rc2	port	Lean/Environment.lean	7706b8fe9d3a	305385e1a2c1	3704033d491d	4.38 borrow ABI, skipRealize, and constTrie/module visibility ported in env.rs and visible.rs
 v4.37.0	v4.38.0-rc2	port	Lean/Level.lean	f7a78ba92c4e	3d895ae92897	8270fbc01b4f	4.38 Level normalization and comparison ported in level.rs and terms.rs
-v4.37.0	v4.38.0-rc2	port	Lean/Meta/Basic.lean	46767b1dfeff	aec5e6c67b90	4cabe5f0bbfb	4.38 ByteArray stringLitToCtor and useEtaStruct hasEta ported in defeq.rs
+v4.37.0	v4.38.0-rc2	port	Lean/Meta/Basic.lean	46767b1dfeff	aec5e6c67b90	144fa963558f	4.38 ByteArray stringLitToCtor and useEtaStruct hasEta ported in defeq.rs
 v4.37.0	v4.38.0-rc2	port	Lean/Meta/ExprDefEq.lean	48eaf3872500	be507d7787b3	32ec8bc818c3	4.38 ExprDefEq ByteArray and etaStruct changes ported in defeq.rs
 v4.37.0	v4.38.0-rc2	port	Lean/Meta/FunInfo.lean	40645348bcfe	829c1b0ea353	7619bf600130	collectDeps refactor only; behavior identical
 v4.37.0	v4.38.0-rc2	port	Lean/Meta/InferType.lean	8ada3e435b54	be1156029a49	1ce87ba63863	4.38 ByteArray literal type and withInferTypeConfig ported in defeq.rs and lcnf_types.rs
@@ -93,8 +93,8 @@ v4.37.0	v4.38.0-rc2	port	Lean/Meta/Sym/SymM.lean	b9ccdbb61168	74c08f669c99	d48b4
 v4.37.0	v4.38.0-rc2	port	Lean/Meta/SynthInstance.lean	7ab10f746328	28fd55e96bc0	c1d038ac7d8c	exportBorrowAnnotation on lean_synth_pending only
 v4.37.0	v4.38.0-rc2	port	Lean/Meta/Tactic/Cases.lean	593cdf9daf3c	28479a190d83	7dddd0093a09	ported invertBijections and Lean.HasNotBit in meta_cases.rs
 v4.37.0	v4.38.0-rc2	port	Lean/Meta/Tactic/Grind/ForallProp.lean	b333281eb713	47bfcc59b171	c02fb75a7c63	simp_grind.rs ports ForallProp simprocs only; goal internalizer runs in Lean
-v4.37.0	v4.38.0-rc2	port	Lean/Meta/Tactic/Simp/Main.lean	57e015128656	619c990dedbc	3d4607a9b0c3	4.38 tryMatchEqTheorem? and borrow annotations ported in simp.rs
-v4.37.0	v4.38.0-rc2	port	Lean/Meta/Tactic/Simp/Rewrite.lean	cdcdb5cce0d0	fd54c9d9f51f	3d4607a9b0c3	4.38 tryMatchEqTheorem? and borrow annotations ported in simp.rs
+v4.37.0	v4.38.0-rc2	port	Lean/Meta/Tactic/Simp/Main.lean	57e015128656	619c990dedbc	1dfda5a22472	4.38 tryMatchEqTheorem? and borrow annotations ported in simp.rs
+v4.37.0	v4.38.0-rc2	port	Lean/Meta/Tactic/Simp/Rewrite.lean	cdcdb5cce0d0	fd54c9d9f51f	1dfda5a22472	4.38 tryMatchEqTheorem? and borrow annotations ported in simp.rs
 v4.37.0	v4.38.0-rc2	port	Lean/Meta/Tactic/Simp/Types.lean	8cf6035cd9ff	3457f5e222e7	5b2d0954b9bd	4.38 tryMatchEqTheorem? and borrow annotations ported in simp.rs
 v4.37.0	v4.38.0-rc2	port	Lean/Meta/Tactic/Split.lean	287c417fa5c4	ba659468de74	40fbb6331be7	ported mkDestructHint constructor/cases wording in split.rs; wellBehavedDischarge cache hint
 v4.37.0	v4.38.0-rc2	port	Lean/Meta/Tactic/SplitIf.lean	ae183a44c0e3	c0b5fcc65884	fc4ef2c25975	ported mkDestructHint constructor/cases wording in split.rs; wellBehavedDischarge cache hint
@@ -111,9 +111,9 @@ v4.37.0	v4.38.0-rc2	port	Lean/Server/Watchdog.lean	a7e4d18bcc8c	60a2b92e0be8	c30
 v4.37.0	v4.38.0-rc2	cited	Char.ofNat	e7b3a471c8f3	98b676152856	fef4b3973d94	Init/Prelude.lean Char.ofNat bit-validity refactor preserves value
 v4.37.0	v4.38.0-rc2	cited	Lean.CollectAxioms.collect	3660adee707e	ef270b21948b	aabf7c9cf0ba	4.38 CollectAxioms export refactor audited in env.rs
 v4.37.0	v4.38.0-rc2	cited	Lean.Compiler.LCNF.Specialize.mkKey	330abcc02fba	1e6c9e812ce6	f693dc7f902a	ported 4.38 Specialize.mkKey and specCacheExt in lcnf_specialize.rs and env/compiler.rs
-v4.37.0	v4.38.0-rc2	cited	Lean.Compiler.LCNF.Specialize.specCacheExt	ecc890cf6ce0	31cbc0394bcd	c940865d1a64	ported 4.38 Specialize.mkKey and specCacheExt in lcnf_specialize.rs and env/compiler.rs
+v4.37.0	v4.38.0-rc2	cited	Lean.Compiler.LCNF.Specialize.specCacheExt	ecc890cf6ce0	31cbc0394bcd	ec87be905dae	ported 4.38 Specialize.mkKey and specCacheExt in lcnf_specialize.rs and env/compiler.rs
 v4.37.0	v4.38.0-rc2	cited	Lean.Declaration.getNativeComputationAxioms	-	45f11903802b	65a9f73c95bc	ported 4.38 trustEvalAsAxioms and nativeComputationRefExt in uses_sorry.rs and nested_proofs.rs
-v4.37.0	v4.38.0-rc2	cited	Lean.Elab.Attribute.marksDeprecated	-	bd525a400162	8f38dd5c4f7c	ported 4.38 Attribute.marksDeprecated via forwardedAttrs in command.rs, decl.rs, diagnostics.rs
+v4.37.0	v4.38.0-rc2	cited	Lean.Elab.Attribute.marksDeprecated	-	bd525a400162	1ca4720333ed	ported 4.38 Attribute.marksDeprecated via forwardedAttrs in command.rs, decl.rs, diagnostics.rs
 v4.37.0	v4.38.0-rc2	cited	Lean.Elab.Command.Structure.mkCoercionToCopiedParent	4264384968c9	d296454b86f6	36fc04b732b4	ported 4.38 Sort-poly structure parent level-mvar diagnostics in inductive.rs
 v4.37.0	v4.38.0-rc2	cited	Lean.Elab.ComputedFields.isScalarField	81ca3d7680f0	a726331a4143	b30964e832d6	ported 4.38 ComputedFields validation, ctorHasRelevantField, InductFlags, and nospecialize
 v4.37.0	v4.38.0-rc2	cited	Lean.Elab.ComputedFields.mkImplType	6f7d50b8bd09	5094296dddbc	7412637feeda	ported 4.38 ComputedFields validation, ctorHasRelevantField, InductFlags, and nospecialize
@@ -170,7 +170,7 @@ v4.37.0	v4.38.0-rc2	cited	Lean.ExportedAxiomsState.find?	9ad6c8a07593	-	c199f042
 v4.37.0	v4.38.0-rc2	cited	Lean.Expr.applySymm	2f489550fa74	188bc292570f	70559ffb82f5	ported 4.38 cleanupAnnotations, hTy defeq, and synth_app_instances in solve_by_elim.rs
 v4.37.0	v4.38.0-rc2	cited	Lean.Expr.byteArrayLitData	-	96d3d5ae5f4a	f50817847beb	ported 4.38 ByteArray reduction, sunfoldMatchInputs, and matcher_alt MData preservation in whnf.rs
 v4.37.0	v4.38.0-rc2	cited	Lean.Expr.hasNativeComputationAxiom	-	7d1cb3ab231d	4cd562361110	ported 4.38 trustEvalAsAxioms and nativeComputationRefExt in uses_sorry.rs and nested_proofs.rs
-v4.37.0	v4.38.0-rc2	cited	Lean.IR.findInterpDecl	4dad289171d9	8186be6288a1	836a50e6d4ef	4.38 Environment/IR/Kernel.Exception updates ported in env.rs, modules.rs, kernel_exception.rs
+v4.37.0	v4.38.0-rc2	cited	Lean.IR.findInterpDecl	4dad289171d9	8186be6288a1	a6a3670e7796	4.38 Environment/IR/Kernel.Exception updates ported in env.rs, modules.rs, kernel_exception.rs
 v4.37.0	v4.38.0-rc2	cited	Lean.ImportedModule.irData?	c1312c111211	5615b0369fe2	e689da783273	4.38 Environment/IR/Kernel.Exception updates ported in env.rs, modules.rs, kernel_exception.rs
 v4.37.0	v4.38.0-rc2	cited	Lean.Kernel.Exception	7c050c1cefc8	4f44238a483f	ca0ca0858095	4.38 Environment/IR/Kernel.Exception updates ported in env.rs, modules.rs, kernel_exception.rs
 v4.37.0	v4.38.0-rc2	cited	Lean.Level.geq	fe8b882e2d63	2a30082502df	0340dc47a422	ported 4.38 Level and LevelDefEq updates in level.rs and levels.rs
@@ -242,8 +242,8 @@ v4.37.0	v4.38.0-rc2	cited	Lean.Tactic.FunInd.buildInductionBody	a28075c628fb	093
 v4.37.0	v4.38.0-rc2	cited	Lean.Tactic.FunInd.deriveInductionStructural	29b13f1e6b75	b8ee0e8f78fb	7f795f8061cb	ported 4.38 FunInd rewrite in fun_ind.rs and eqn_proofs.rs
 v4.37.0	v4.38.0-rc2	cited	Lean.Tactic.FunInd.isFunInductName	a6ba7e399a58	9e75a0811189	2a872bd83f76	ported 4.38 FunInd rewrite in fun_ind.rs and eqn_proofs.rs
 v4.37.0	v4.38.0-rc2	cited	Lean.Tactic.FunInd.mkLambdaFVarsMasked	282393c39850	168775946baa	346f1c13508b	ported 4.38 FunInd rewrite in fun_ind.rs and eqn_proofs.rs
-v4.37.0	v4.38.0-rc2	cited	Lean.addDeclCore	4081f4edd7a2	a38f954a7605	60063dbd6398	ported 4.38 trustEvalAsAxioms and nativeComputationRefExt in uses_sorry.rs and nested_proofs.rs
-v4.37.0	v4.38.0-rc2	cited	Lean.finalizeImport	7045456d0e47	8e64546551d6	571b15c9896e	4.38 Environment/IR/Kernel.Exception updates ported in env.rs, modules.rs, kernel_exception.rs
+v4.37.0	v4.38.0-rc2	cited	Lean.addDeclCore	4081f4edd7a2	a38f954a7605	69a47cb2b31f	ported 4.38 trustEvalAsAxioms and nativeComputationRefExt in uses_sorry.rs and nested_proofs.rs
+v4.37.0	v4.38.0-rc2	cited	Lean.finalizeImport	7045456d0e47	8e64546551d6	e47e83f94e5c	4.38 Environment/IR/Kernel.Exception updates ported in env.rs, modules.rs, kernel_exception.rs
 v4.37.0	v4.38.0-rc2	cited	Lean.importModulesCore	4866cd82a556	22336efe8e41	2c5140cc16f0	4.38 Environment/IR/Kernel.Exception updates ported in env.rs, modules.rs, kernel_exception.rs
 v4.37.0	v4.38.0-rc2	cited	Lean.isTracingEnabledFor	df26c1d8f7e0	6a05aab0ee4e	2f34fc219026	exportBorrowAnnotation ABI change only
 v4.37.0	v4.38.0-rc2	cited	Lean.mkCtorIdx	ab42f32e2150	a820924ade84	f3e5b909e5b9	mkCtorIdxApp helper added in CtorIdx.lean; mkCtorIdx unchanged
@@ -260,7 +260,7 @@ v4.37.0	v4.38.0-rc2	option	trustEvalAsAxioms	-	9a8eff34fd11	8ff7bbcfc186	ported 
 v4.37.0	v4.38.0-rc2	override	Lean.Meta.findSparseCasesOn?	-	456824176499	ee2f558181a7	ported 4.38 findSparseCasesOn? override using native sparse casesOn cache in env.rs
 v4.37.0	v4.38.0-rc2	override	Lean.Meta.findSparseCasesOn?._redArg	-	456824176499	95285b509afa	ported 4.38 findSparseCasesOn?._redArg override using native sparse casesOn cache in env.rs
 v4.37.0	v4.38.0-rc2	override	Lean.Meta.mkSparseCasesOn	cdbd091f91fa	22042a8453df	c6a01b61e4bc	ported 4.38 sparseCasesOnKey visibility and Lean.HasNotBit in meta_cases.rs and env.rs
-v4.37.0	v4.38.0-rc2	port	Init/System/IO.lean	27b38de7e8e5	712de5614532	d7bef1300181	ported 4.38 IO.Process.exit gracePeriodMs, Runtime.releaseFreeMemory, and libuv child reaper in io.rs and leap-sys/process.rs
+v4.37.0	v4.38.0-rc2	port	Init/System/IO.lean	27b38de7e8e5	712de5614532	08becb69b75b	ported 4.38 IO.Process.exit gracePeriodMs, Runtime.releaseFreeMemory, and libuv child reaper in io.rs and leap-sys/process.rs
 v4.37.0	v4.38.0-rc2	cited	Lean.Elab.Do.ControlInfoCache	-	4b520219823e	7e001b65b782	ported 4.38 ControlInfoCache memoization in do_elab/control.rs
 v4.37.0	v4.38.0-rc2	cited	Lean.Elab.processHeaderCore	731f453bdba7	b319301857ad	8a007b6a226a	4.38 loadCodegenIR flag for postponed .ir.sig files does not apply to leap .oleap artifacts
 v4.37.0	v4.38.0-rc2	override	_private.Lean.Util.CollectAxioms.0.Lean.CollectAxioms.resolveImported	-	292a4ae3359a	d3804e16ed9b	ported 4.38 CollectAxioms.resolveImported override in env.rs for imported axiom collection
@@ -269,7 +269,7 @@ v4.37.0	v4.38.0-rc2	port	Lean/Data/Name.lean	6079a17e365f	2b2222fcb299	2891bfe2c
 v4.37.0	v4.38.0-rc2	port	Lean/Elab/BuiltinDo/For.lean	abe3243eb9c5	95da2a2b29de	bd6ed41d9378	expandDoFor unchanged in 4.38; MonadicWP, checkMutVarsForShadowing, and returnRest already ported in for_loop.rs and loop_annotations.rs
 v4.37.0	v4.38.0-rc2	cited	Lean.isMarkedMeta	57e565baa019	d4cf9f464e02	934bc15afde9	4.38 adds optional modIdx? parameter defaulting to env.getModuleIdxFor? declName; semantics unchanged
 v4.37.0	v4.38.0-rc2	port	Init/Prelude.lean	472d329e5798	7cec0a935e73	726319a3e8c9	prelude changes do not affect leap's ported helpers; verified against 4.38
-v4.37.0	v4.38.0-rc2	port	Lean/Compiler/IR/CompilerM.lean	0dfb16da01a3	84a391423c5a	0f8038ac081e	findInterpDecl returns Option (Decl × Nat) and sorryDepExt added; adapted in env.rs and calls.rs
+v4.37.0	v4.38.0-rc2	port	Lean/Compiler/IR/CompilerM.lean	0dfb16da01a3	84a391423c5a	8fb4448a6a94	findInterpDecl returns Option (Decl × Nat) and sorryDepExt added; adapted in env.rs and calls.rs
 v4.37.0	v4.38.0-rc2	port	Lean/Data/Lsp/LanguageFeatures.lean	ce3a06275529	e16d4c5e9434	9553b236a821	SemanticTokenType/Modifier constructors and toNat unchanged; only native_decide examples removed
 v4.37.0	v4.38.0-rc2	port	Lean/LocalContext.lean	ee1dc25e2396	5daeb73cb9f2	0127b61cd369	LocalContext representation unchanged for leap's ported helpers; verified against 4.38
 v4.37.0	v4.38.0-rc2	port	Lean/Syntax.lean	d79d5ed2950e	ecdd62e8302f	8f038374ab21	Syntax layout and identComponents unchanged for leap's ported helpers; verified against 4.38
@@ -284,3 +284,17 @@ v4.37.0	v4.38.0-rc2	port	Lean/Setup.lean	c05a3bbd93a7	a8fc499598ce	4876e9247d14	
 v4.37.0	v4.38.0-rc2	port	Std/Internal/Sat/CNF/Dimacs.lean	-	0a41c46de517	b8d00a34f64c	renamed from Std/Sat/CNF/Dimacs.lean in Lean 4.38; dimacs serialization unchanged in lrat.rs
 v4.37.0	v4.38.0-rc2	override	_private.Lean.ResolveName.0.Lean.ResolveName.resolvePrivateName	278cc6d8fcb9	751876fd7247	c45b74cf96a5	ported 4.38 mayBeReserved parameter in resolve_private_name (env.rs)
 v4.37.0	v4.38.0-rc2	dropped	leap/src/elab/lean_meta/env.rs	-	-	95c37bd8345a	Removed 4.37 exportedAxiomsExt fast path (deleted in Lean 4.38) / kept 4.38 code
+v4.37.0	v4.38.0-rc2	cited	Lean.LocalContext.numIndices	e53e0dc89815	0a3ea4b58e23	7d0ff0bf9df7	4.38 only adds @& borrow annotation to lctx parameter; body is unchanged (lctx.decls.size)
+v4.37.0	v4.38.0-rc2	dropped	kernel/src/check.rs	-	-	11cd92691934	pending #1896: kernel tree kept at dc205ccfd3 per kernel coordinator; kernel team carries #1896/#1787 to 4.38 with proofs after next moves
+v4.37.0	v4.38.0-rc2	dropped	kernel/src/env.rs	-	-	ad18995a757e	pending #1896: kernel tree kept at dc205ccfd3 per kernel coordinator; kernel team carries #1896/#1787 to 4.38 with proofs after next moves
+v4.37.0	v4.38.0-rc2	dropped	kernel/src/inductive.rs	-	-	99cef5c16fac	pending #1896: kernel tree kept at dc205ccfd3 per kernel coordinator; kernel team carries #1896/#1787 to 4.38 with proofs after next moves
+v4.37.0	v4.38.0-rc2	dropped	kernel/src/limits.rs	-	-	38f02c2affde	pending #1896: kernel tree kept at dc205ccfd3 per kernel coordinator; kernel team carries #1896/#1787 to 4.38 with proofs after next moves
+v4.37.0	v4.38.0-rc2	dropped	kernel/src/nbe.rs	-	-	52639068f0b4	pending #1896: kernel tree kept at dc205ccfd3 per kernel coordinator; kernel team carries #1896/#1787 to 4.38 with proofs after next moves
+v4.37.0	v4.38.0-rc2	dropped	kernel/src/nbe/diagnostic.rs	-	-	3754d44d3eb6	pending #1896: kernel tree kept at dc205ccfd3 per kernel coordinator; kernel team carries #1896/#1787 to 4.38 with proofs after next moves
+v4.37.0	v4.38.0-rc2	dropped	kernel/src/nbe/reduction.rs	-	-	8f514825164c	pending #1896: kernel tree kept at dc205ccfd3 per kernel coordinator; kernel team carries #1896/#1787 to 4.38 with proofs after next moves
+v4.37.0	v4.38.0-rc2	dropped	kernel/src/parse.rs	-	-	47270ca756f4	pending #1896: kernel tree kept at dc205ccfd3 per kernel coordinator; kernel team carries #1896/#1787 to 4.38 with proofs after next moves
+v4.37.0	v4.38.0-rc2	dropped	kernel/src/parse/query.rs	-	-	c0c24788e60c	pending #1896: kernel tree kept at dc205ccfd3 per kernel coordinator; kernel team carries #1896/#1787 to 4.38 with proofs after next moves
+v4.37.0	v4.38.0-rc2	dropped	leap/lean-native/src/emit.rs	-	-	0c31f72f288f	Lean 4.38 deriving Hashable on 1-field Name wrappers does not wrap mixHash 0, so Form::NameHash has no mix_zero flag
+v4.37.0	v4.38.0-rc2	dropped	leap/src/artifact.rs	-	-	561ee79eb86a	4.38 artifact entries and FORMAT_DIGEST hashes reflect Lean 4.38's version and githash stamped into .olean headers
+v4.37.0	v4.38.0-rc2	dropped	leap/src/elab/lean_meta.rs	-	-	01271543a152	Lean 4.38 isReservedName takes borrowed @& Environment and @& Name instead of owned arguments
+v4.37.0	v4.38.0-rc2	dropped	leap/src/elab/lean_meta/env/compiler.rs	-	-	4b9c93da18d8	Lean 4.38 specCacheExt is EnvExtension (PHashMap Expr Name) instead of SimplePersistentEnvExtension SMap; uses EnvExtension view and phm_find
