@@ -3572,7 +3572,7 @@ impl<C: Core> Meta<C> {
                 }
             }
         }
-        if multi_module_build() || !file_build() {
+        if MULTI_MODULE_BUILD.load(std::sync::atomic::Ordering::Relaxed) || !file_build() {
             crate::elab::return_freed_memory();
         }
         log_meta("load_native");
