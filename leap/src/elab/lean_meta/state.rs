@@ -3734,16 +3734,14 @@ fn sync_go<C: Core>(rt: &mut Rt<MetaHost<C>>, mc: Ref<'_, lean::MetavarContext>)
         // of the engine's names (only the engine makes them; the type Lean has may be the engine's under other
         // assignments, from a context the engine wrote back to before), and the declaration the engine
         // metavariable was made for entering a context again (its `index`; a context Lean restored, as
-        // gcongr's `setMCtx`, then extended). Another declaration of a name that the base context declares also keeps
-        // the name's metavariable while that is unassigned: two runs that start from saved states take the same names,
-        // and the second one's terms made before this synchronization mention it. A new declaration must enter the
-        // write-back set, and any assignment of its name's previous binding stays with that binding. An assignment visible in
+        // gcongr's `setMCtx`, then extended). A new declaration must enter the write-back set, and any
+        // assignment of its name's previous binding stays with that binding. An assignment visible in
         // the base context belongs to this name even if Lean removed its declaration and put it back.
         if let Some(j) = before.filter(|&j| {
             let engine = &rt.host.elab_ref().m;
-            let unassigned = engine.assignment(j).is_none() && engine.delayed(j).is_none();
+            let reusable = old.is_some() || (engine.assignment(j).is_none() && engine.delayed(j).is_none());
             let same = undeclared || rt.host.hs.generated_mvar_name(j, key) || rt.host.sync.expr_indices.get(j) == Some(lean_index);
-            (old.is_some() && (unassigned || same)) || (unassigned && same) || (!independent && assigned_in(rt.host.sync.versions[i].context(), key))
+            (reusable && same) || (!independent && assigned_in(rt.host.sync.versions[i].context(), key))
         }) {
             let (c, ty, user_name, kind) = declared_as(rt, d, &moved)?;
             rt.elab().m.redeclare_mvar(j, ty, c, kind, mdepth, user_name);
