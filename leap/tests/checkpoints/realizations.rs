@@ -267,6 +267,24 @@ fn eval_matcher_reuse() {
     check_project(&[("CompPoly", include_str!("../fixtures/eval_matcher_reuse.lean"))]);
 }
 
+/// The environment after import has a realization context, and its own environment after import has none. Each `run_tac` of a file compares
+/// the type of its code, `TacticM PUnit`, with `TacticM Unit` in the first.
+#[test]
+fn the_environment_after_import_realizes() {
+    let project = fixture(&[
+        ("Aeneas", include_str!("../fixtures/import_env_realizations_defs.lean")),
+        ("AeneasMeta", include_str!("../fixtures/import_env_realizations.lean")),
+    ]);
+    for width in ["0", "2"] {
+        let out = project.0.join(width);
+        let log = run_build(&project, &out, "AeneasMeta", &[("LEAP_TEST_PROOF_WORKERS", width.into())]);
+        assert_eq!(statuses(&out, &log), ["Aeneas", "AeneasMeta"], "{width}: {log}");
+        if width == "2" { assert!(log.contains("proof reader: completed=2 resumed=0 "), "{log}"); }
+        let messages = std::fs::read_to_string(out.join("AeneasMeta.messages")).unwrap();
+        assert_eq!(messages, include_str!("../fixtures/import_env_realizations.messages"), "{width}");
+    }
+}
+
 /// Constants Lean code copies from a branch with `Environment.replayConsts` keep their realizations' records
 /// (`congrKindsExt`'s argument kinds of a congruence theorem) in the export, as `replayKernel` replays them.
 #[test]
@@ -1933,24 +1951,6 @@ fn tasks_go_on_in_the_scope_they_work_for() {
         assert_eq!(statuses(&out, &stderr), ["Aeneas", "AeneasMeta"], "{width}: {stderr}");
         let messages = std::fs::read_to_string(out.join("AeneasMeta.messages")).unwrap();
         assert_eq!(messages, include_str!("../fixtures/tasks_in_scopes.messages"), "{width}");
-    }
-}
-
-/// The environment after import has a realization context, and its own environment after import has none. Each `run_tac` of a file compares
-/// the type of its code, `TacticM PUnit`, with `TacticM Unit` in the first.
-#[test]
-fn the_environment_after_import_realizes() {
-    let project = fixture(&[
-        ("Aeneas", include_str!("../fixtures/import_env_realizations_defs.lean")),
-        ("AeneasMeta", include_str!("../fixtures/import_env_realizations.lean")),
-    ]);
-    for width in ["0", "2"] {
-        let out = project.0.join(width);
-        let log = run_build(&project, &out, "AeneasMeta", &[("LEAP_TEST_PROOF_WORKERS", width.into())]);
-        assert_eq!(statuses(&out, &log), ["Aeneas", "AeneasMeta"], "{width}: {log}");
-        if width == "2" { assert!(log.contains("proof reader: completed=2 resumed=0 "), "{log}"); }
-        let messages = std::fs::read_to_string(out.join("AeneasMeta.messages")).unwrap();
-        assert_eq!(messages, include_str!("../fixtures/import_env_realizations.messages"), "{width}");
     }
 }
 
