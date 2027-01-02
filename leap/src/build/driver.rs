@@ -1542,8 +1542,6 @@ fn build_with(
             }
             recovery::Fork::Lane(index) => index,
         };
-        // Drop any inherited background precompiler pipe without signalling completion to the parent's worker.
-        crate::elab::lean_meta::precompiled::after_fork();
         // The parent owns any background workspace-prefix image restage; never await or unlink its staging dir in a lane.
         std::mem::forget(deferred_dep_write.take());
         // Before anything maps an image of the lane's own.

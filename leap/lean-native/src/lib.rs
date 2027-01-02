@@ -2514,5 +2514,31 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn module_code_bytes_roundtrip_and_corruption() {
+        let code = ModuleCode {
+            ll: "define void @f() { ret void }\n".to_owned(),
+            key: "0123456789abcdef".to_owned(),
+            symbol: "leap_desc_Auto_Test".to_owned(),
+            prims: vec![("Nat.add".to_owned(), "lean_nat_add".to_owned())],
+        };
+        let bytes = code.to_bytes();
+        let decoded = ModuleCode::from_bytes(&bytes).unwrap();
+        assert_eq!(decoded.ll, code.ll);
+        assert_eq!(decoded.key, code.key);
+        assert_eq!(decoded.symbol, code.symbol);
+        assert_eq!(decoded.prims, code.prims);
+
+        let mut bad_magic = bytes.clone();
+        bad_magic[0] ^= 0xff;
+        assert!(ModuleCode::from_bytes(&bad_magic).is_err());
+
+        let mut trailing = bytes.clone();
+        trailing.push(0);
+        assert!(ModuleCode::from_bytes(&trailing).is_err());
+
+        assert!(ModuleCode::from_bytes(&bytes[..bytes.len() - 1]).is_err());
+    }
 }
 

@@ -42,6 +42,7 @@ struct PrecompileChild {
 struct BackgroundPrecompile {
     enqueued: FxHashSet<PathBuf>,
     pending_load: Vec<PendingNative>,
+    last_sync: Option<std::time::Instant>,
     child: Option<PrecompileChild>,
 }
 
@@ -50,6 +51,7 @@ struct BackgroundPrecompile {
 static BACKGROUND: Mutex<BackgroundPrecompile> = Mutex::new(BackgroundPrecompile {
     enqueued: FxHashSet::with_hasher(rustc_hash::FxBuildHasher),
     pending_load: Vec::new(),
+    last_sync: None,
     child: None,
 });
 
@@ -172,13 +174,19 @@ pub(crate) fn finish_background() {
 }
 
 /// Load any pending precompiled `.so` libraries that the background worker has finished compiling into `rt`.
-/// Fast-path O(1) when nothing is pending.
+/// Fast-path O(1) when nothing is pending; throttled to avoid redundant `open` probes in tight loops.
 pub(super) fn sync_pending<C: Core>(rt: &mut Rt<MetaHost<C>>) {
+    const SYNC_INTERVAL: std::time::Duration = std::time::Duration::from_millis(25);
     let ready: Vec<PendingNative> = {
         let mut bg = BACKGROUND.lock().unwrap_or_else(|e| e.into_inner());
         if bg.pending_load.is_empty() {
             return;
         }
+        let now = std::time::Instant::now();
+        if bg.last_sync.is_some_and(|prev| now.duration_since(prev) < SYNC_INTERVAL) {
+            return;
+        }
+        bg.last_sync = Some(now);
         let mut still = Vec::new();
         let mut ready = Vec::new();
         for item in bg.pending_load.drain(..) {
@@ -198,7 +206,7 @@ pub(super) fn sync_pending<C: Core>(rt: &mut Rt<MetaHost<C>>) {
         match item.source {
             PendingSource::Startup { mod_idx, content } => {
                 let Some(decls_obj) = lean_rt::images::Images::entries(rt.host.im.ir(mod_idx).root(), "Lean.IR.declMapExt")
-                    .and_then(|d| d.as_array().ok())
+                    .and_then(|d| d.as_array())
                 else {
                     continue;
                 };
@@ -215,7 +223,7 @@ pub(super) fn sync_pending<C: Core>(rt: &mut Rt<MetaHost<C>>) {
             }
             PendingSource::Build { content } => {
                 let Some(decls_obj) = super::env::module_ir_entries(rt, &item.module, "Lean.IR.declMapExt")
-                    .and_then(|d| d.downcast::<lean_rt::view::Array<Any>>().ok())
+                    .and_then(|d| d.as_array())
                 else {
                     continue;
                 };
@@ -723,33 +731,30 @@ mod tests {
         set_startup_scope(None);
     }
 
+    fn make_test_module_code(key: &str, ll: &str) -> lean_native::ModuleCode {
+        let mut raw = Vec::new();
+        raw.extend_from_slice(b"LPMC0001");
+        let push = |buf: &mut Vec<u8>, s: &str| {
+            buf.extend_from_slice(&(s.len() as u64).to_le_bytes());
+            buf.extend_from_slice(s.as_bytes());
+        };
+        push(&mut raw, key);
+        push(&mut raw, "leap_desc_test");
+        push(&mut raw, ll);
+        raw.extend_from_slice(&0u64.to_le_bytes());
+        lean_native::ModuleCode::from_bytes(&raw).unwrap()
+    }
+
     #[test]
     fn precompile_job_roundtrip_and_corruption() {
-        let code = lean_native::ModuleCode::from_bytes(&lean_native::ModuleCode {
-            ir: "define void @f() { ret void }\n".to_owned(),
-            module: "Auto.Test".to_owned(),
-            functions: 1,
-            slots: 2,
-            lits: 3,
-            direct_calls: 4,
-            indirect_calls: 5,
-            tail_calls: 6,
-            fallback_funs: 7,
-        }.to_bytes()).unwrap();
+        let code = make_test_module_code("0123456789abcdef", "define void @f() { ret void }\n");
         let lib = PathBuf::from("/tmp/cache/native/precompiled/0123456789abcdef.so");
         let encoded = encode_job(&lib, "Auto.Test", &code);
         let (dec_lib, dec_mod, dec_code) = decode_job(&encoded).unwrap();
         assert_eq!(dec_lib, lib);
         assert_eq!(dec_mod, "Auto.Test");
-        assert_eq!(dec_code.ir, code.ir);
-        assert_eq!(dec_code.module, code.module);
-        assert_eq!(dec_code.functions, 1);
-        assert_eq!(dec_code.slots, 2);
-        assert_eq!(dec_code.lits, 3);
-        assert_eq!(dec_code.direct_calls, 4);
-        assert_eq!(dec_code.indirect_calls, 5);
-        assert_eq!(dec_code.tail_calls, 6);
-        assert_eq!(dec_code.fallback_funs, 7);
+        assert_eq!(dec_code.key, code.key);
+        assert_eq!(dec_code.ll, code.ll);
 
         let mut bad_magic = encoded.clone();
         bad_magic[0] ^= 0xff;
@@ -766,41 +771,30 @@ mod tests {
     fn worker_loop_drains_on_done_and_cleans_up_on_eof() {
         let root = std::env::temp_dir().join(format!("leap-precompile-worker-test-{}", leap_sys::fs::unique_name()));
         std::fs::create_dir_all(&root).unwrap();
-        let make_code = |m: &str| lean_native::ModuleCode {
-            ir: String::new(),
-            module: m.to_owned(),
-            functions: 0,
-            slots: 0,
-            lits: 0,
-            direct_calls: 0,
-            indirect_calls: 0,
-            tail_calls: 0,
-            fallback_funs: 0,
-        };
         // Graceful drain on DONE: every queued job runs and its .job file is removed.
         let j1 = root.join("j1.job");
         let j2 = root.join("j2.job");
         let lib1 = root.join("precompiled").join("a.so");
         let lib2 = root.join("precompiled").join("b.so");
-        std::fs::write(&j1, encode_job(&lib1, "Mod.A", &make_code("Mod.A"))).unwrap();
-        std::fs::write(&j2, encode_job(&lib2, "Mod.B", &make_code("Mod.B"))).unwrap();
+        std::fs::write(&j1, encode_job(&lib1, "Mod.A", &make_test_module_code("key_a", ""))).unwrap();
+        std::fs::write(&j2, encode_job(&lib2, "Mod.B", &make_test_module_code("key_b", ""))).unwrap();
         let built = Mutex::new(Vec::<String>::new());
         let input = format!("{}\n{}\nDONE\n", j1.display(), j2.display());
         let any = run_worker_loop(&root, 2, std::io::Cursor::new(input.into_bytes()), |_dir, _lib, code| {
-            built.lock().unwrap().push(code.module.clone());
+            built.lock().unwrap().push(code.key.clone());
             Ok(())
         });
         assert!(any);
         assert!(!j1.exists() && !j2.exists());
         let mut seen = built.into_inner().unwrap();
         seen.sort();
-        assert_eq!(seen, vec!["Mod.A".to_owned(), "Mod.B".to_owned()]);
+        assert_eq!(seen, vec!["key_a".to_owned(), "key_b".to_owned()]);
 
         // Premature EOF (no DONE): unread jobs are removed cleanly instead of staying behind in work/.
         let j3 = root.join("j3.job");
         let j4 = root.join("j4.job");
-        std::fs::write(&j3, encode_job(&lib1, "Mod.C", &make_code("Mod.C"))).unwrap();
-        std::fs::write(&j4, encode_job(&lib2, "Mod.D", &make_code("Mod.D"))).unwrap();
+        std::fs::write(&j3, encode_job(&lib1, "Mod.C", &make_test_module_code("key_c", ""))).unwrap();
+        std::fs::write(&j4, encode_job(&lib2, "Mod.D", &make_test_module_code("key_d", ""))).unwrap();
         let eof_input = format!("{}\n{}\n", j3.display(), j4.display());
         let _ = run_worker_loop(&root, 1, std::io::Cursor::new(eof_input.into_bytes()), |_dir, _lib, _code| {
             std::thread::sleep(std::time::Duration::from_millis(20));
