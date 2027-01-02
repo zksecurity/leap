@@ -1,2 +1,2 @@
-- Lean elaborators see the tactic blocks and postponed terms that are pending (`getSyntheticMVarDecl?`, `pendingMVars`), and one they take away isn't run. They also find the open holes of postponed terms (`mvarErrorInfos`). Veil's `Std.ExtTreeSet _` in an instantiation works.
-- A `do` element written in Lean knows the block's result type in every branch.
+- Lean elaborators see the tactic blocks and postponed terms that are pending (`getSyntheticMVarDecl?`, `pendingMVars`), and one they take away isn't run ([#1947](https://github.com/zksecurity/leap/issues/1947)). They also find the open holes of postponed terms (`mvarErrorInfos`, [#1949](https://github.com/zksecurity/leap/issues/1949)). Veil's `Std.ExtTreeSet _` in an instantiation works.
+- A `do` element written in Lean knows the block's result type in every branch ([#1948](https://github.com/zksecurity/leap/issues/1948)).
