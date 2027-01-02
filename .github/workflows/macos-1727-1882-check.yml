@@ -1,0 +1,99 @@
+name: macos 1727 and 1882 check
+on:
+  push:
+    branches: [macos-1727-1882-check]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  check:
+    name: macOS check (#1727 + #1882)
+    runs-on: macos-15
+    timeout-minutes: 180
+    env:
+      CARGO_PROFILE_MEASURE_LTO: thin
+      CARGO_PROFILE_MEASURE_CODEGEN_UNITS: "16"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Toolchains
+        run: bash release/macos/machine.sh
+
+      - name: Build measure binaries and macOS toolchain set
+        run: |
+          set -euo pipefail
+          bash release/build.sh --build-cargo . "$RUNNER_TEMP/cargo"
+          bash release/macos/set.sh "$HOME/deps"
+          set_key=$(python3 -B bench/leapmeta-key.py dir HEAD)
+          mkdir -p "$HOME/code/leap-scratch/deps/leap"
+          ln -sfn "$HOME/deps/leap/set" "$HOME/code/leap-scratch/deps/leap/$set_key"
+          [ ! -L leap/target/release ] || rm leap/target/release
+          mkdir -p "$RUNNER_TEMP/logs"
+
+      - name: Test #1727 (macOS link placeholders unit + checkpoint)
+        run: |
+          set -euo pipefail
+          (cd leap && cargo build --release --bin leap-elab && cd lean-meta && lake build -q)
+          (cd leap && LEAP_TOOLCHAIN="$HOME/deps/leap/set" ./native.sh target/release/leap-elab)
+          (cd leap && cargo test --release --bin leap-elab -- placeholders_work_with_leans_shared_linker_flags_on_macos --nocapture) 2>&1 | tee "$RUNNER_TEMP/logs/1727-unit.log"
+          (cd leap && cargo test --release --test checkpoints -- a_shared_library_linked_with_leans_flags_is_loaded --nocapture) 2>&1 | tee "$RUNNER_TEMP/logs/1727-checkpoint.log"
+
+      - name: Test #1882 (unit + 26-module comparison)
+        run: |
+          set -euo pipefail
+          git fetch --depth=1 origin refs/pull/1882/head
+          git checkout --detach FETCH_HEAD
+          echo "Testing #1882 at $(git rev-parse HEAD)" | tee "$RUNNER_TEMP/logs/1882-rev.txt"
+          set_key=$(python3 -B bench/leapmeta-key.py dir HEAD)
+          ln -sfn "$HOME/deps/leap/set" "$HOME/code/leap-scratch/deps/leap/$set_key"
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("leap/tests/checkpoints.rs")
+          s = p.read_text()
+          old = (
+              '        let meminfo = std::fs::read_to_string("/proc/meminfo").unwrap();\n'
+              '        let available_kib: usize = meminfo.lines().find_map(|l| l.strip_prefix("MemAvailable:"))\n'
+              '            .and_then(|v| v.split_whitespace().next()?.parse().ok()).expect("MemAvailable");\n'
+              '        (available_kib >> 22).max(1)'
+          )
+          assert old in s, "build_slots pattern not found"
+          new = (
+              '        #[cfg(target_os = "macos")]\n'
+              '        { 1 }\n'
+              '        #[cfg(not(target_os = "macos"))]\n'
+              '        {\n'
+              '            let meminfo = std::fs::read_to_string("/proc/meminfo").unwrap();\n'
+              '            let available_kib: usize = meminfo.lines().find_map(|l| l.strip_prefix("MemAvailable:"))\n'
+              '                .and_then(|v| v.split_whitespace().next()?.parse().ok()).expect("MemAvailable");\n'
+              '            (available_kib >> 22).max(1)\n'
+              '        }'
+          )
+          p.write_text(s.replace(old, new, 1))
+
+          e = Path("leap/tests/checkpoints/environment.rs")
+          es = e.read_text()
+          marker = '#[test]\n#[cfg(not(target_os = "macos"))]\nfn a_modules_c_functions_are_of_the_libraries_that_lake_loads_for_it()'
+          assert marker in es, "1882 test cfg marker not found"
+          e.write_text(es.replace(marker, '#[test]\nfn a_modules_c_functions_are_of_the_libraries_that_lake_loads_for_it()', 1))
+          PY
+          (cd leap && cargo build --release --bin leap-elab && cd lean-meta && lake build -q)
+          (cd leap && LEAP_TOOLCHAIN="$HOME/deps/leap/set" ./native.sh target/release/leap-elab)
+          set +e
+          (cd leap && cargo test --release --bins -- load_order build::plan link_natives linked_archive as_linked natives which_library_needs a_projects_functions --nocapture) 2>&1 | tee "$RUNNER_TEMP/logs/1882-unit.log"
+          rc_unit=${PIPESTATUS[0]}
+          (cd leap && cargo test --release --test checkpoints -- a_modules_c_functions_are_of_the_libraries_that_lake_loads_for_it --nocapture) 2>&1 | tee "$RUNNER_TEMP/logs/1882-checkpoint.log"
+          rc_ckpt=${PIPESTATUS[0]}
+          echo "1882_unit_rc=$rc_unit 1882_ckpt_rc=$rc_ckpt" | tee "$RUNNER_TEMP/logs/1882-status.txt"
+          exit 0
+
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: macos-1727-1882-logs
+          path: ${{ runner.temp }}/logs
+          retention-days: 7
