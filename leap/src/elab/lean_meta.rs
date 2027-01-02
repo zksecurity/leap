@@ -3404,8 +3404,6 @@ enum RuntimeInitialization<C: Core> {
 /// its next build. A program starts with a new one ([`env::seed_program`]).
 const BUILD_RAND_SEED: u64 = 0x329B_046D_D63F_A811;
 
-static ARTIFACT_FILE_OPENS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
 impl<C: Core> Meta<C> {
     fn load() -> Option<Box<Meta<C>>> {
         let path = runtime_search_path()?;
@@ -3456,12 +3454,12 @@ impl<C: Core> Meta<C> {
 
     fn from_images_with_initialization(path: &str, images: Images, mod_names: Option<Vec<String>>, initialization: RuntimeInitialization<C>) -> Box<Self> {
         let log_startup = std::env::var_os("LEAP_LOG_STARTUP").is_some();
-        let mut t_phase = std::time::Instant::now();
-        let mut log_meta = |label: &str| {
+        let t_phase = std::cell::Cell::new(std::time::Instant::now());
+        let log_meta = |label: &str| {
             if log_startup {
-                eprintln!("  meta.{label}: {} ms", t_phase.elapsed().as_millis());
+                eprintln!("  meta.{label}: {} ms", t_phase.get().elapsed().as_millis());
             }
-            t_phase = std::time::Instant::now();
+            t_phase.set(std::time::Instant::now());
         };
         let (mut rt, im, replay, reused_scope, fresh) = match initialization {
             RuntimeInitialization::Run => {
@@ -3476,11 +3474,11 @@ impl<C: Core> Meta<C> {
         if log_startup {
             eprintln!(
                 "  meta.load_rt: {} ms ({} ir mapped, {} artifact opens)",
-                t_phase.elapsed().as_millis(),
+                t_phase.get().elapsed().as_millis(),
                 im.mapped_ir_count(),
                 ARTIFACT_FILE_OPENS.load(std::sync::atomic::Ordering::Relaxed),
             );
-            t_phase = std::time::Instant::now();
+            t_phase.set(std::time::Instant::now());
         }
         let mod_names = mod_names.unwrap_or_else(|| im.modules().iter().map(|m| crate::name::lean_module_text(m.name)).collect());
         assert_eq!(mod_names.len(), im.modules().len(), "module name table length matches loaded images");
@@ -3691,10 +3689,10 @@ impl<C: Core> Meta<C> {
         if log_startup {
             eprintln!(
                 "  meta.host_fns_and_resolve_calls: {} ms ({} ir mapped)",
-                t_phase.elapsed().as_millis(),
+                t_phase.get().elapsed().as_millis(),
                 rt.host.im.mapped_ir_count(),
             );
-            t_phase = std::time::Instant::now();
+            t_phase.set(std::time::Instant::now());
         }
         // `IO.appPath` locates toolchain programs such as `cadical` beside the executable: on a complete toolchain set
         // (no search path, `LEAP_TOOLCHAIN`), the set's `bin/lean`, beside its `bin/cadical`, as stock's installation
