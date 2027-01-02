@@ -582,6 +582,14 @@ fn finished_messages(task: Ref<'_>, found: &mut Vec<Obj<LeanMsg>>) {
     for child in children.as_array().expect("a snapshot's children").iter() { finished_messages(child, found); }
 }
 
+/// The cancellation tokens of `task`, a `SnapshotTask SnapshotTree`, and of the tasks below it, as far as these are done.
+fn cancel_tokens(task: Ref<'_>, found: &mut Vec<Obj>) {
+    let token = task.field(2);
+    if !token.is_scalar() { found.push(token.field(0).to_owned()); }
+    let Ok(Some(tree)) = lean_rt::tasks::try_result(task.field(3)) else { return };
+    for child in tree.field(1).as_array().expect("a snapshot's children").iter() { cancel_tokens(child, found); }
+}
+
 pub(super) fn current<C: Core>(rt: &mut Rt<MetaHost<C>>) -> RuntimeResult<Obj<lean::MessageLog>> {
     if let Some(log) = &rt.elab().messages.lean { return Ok(log.0.clone()); }
     if let Some(caller) = rt.host.message_scope.clone() { return caller.get(rt); }
@@ -694,6 +702,19 @@ impl<C: Core> Elab<C> {
         if tasks.is_empty() {
             return Ok(());
         }
+        let reported = self.run_snapshot_tasks(tasks.clone());
+        self.keep_cancel_tokens(&tasks);
+        reported
+    }
+
+    /// Keep the cancellation tokens of `tasks` with the command, whose tasks go once they are reported.
+    pub(in crate::elab) fn keep_cancel_tokens(&mut self, tasks: &LeanSnapshotTasks) {
+        let mut tokens = Vec::new();
+        tasks.0.borrow().iter().for_each(|task| cancel_tokens(task, &mut tokens));
+        self.command.keep_cancel_tokens(tokens);
+    }
+
+    fn run_snapshot_tasks(&mut self, tasks: LeanSnapshotTasks) -> Result<(), String> {
         let Some(mut meta) = Meta::enter(self) else { return Ok(()) };
         let rt = &mut meta.rt;
         let reported = (|| {

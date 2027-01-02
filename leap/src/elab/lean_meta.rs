@@ -10092,6 +10092,10 @@ impl<C: Core> Elab<C> {
             }
             idx
         });
+        // The linters' elaborator reports the tasks, and its command state goes with it.
+        let logged: Vec<_> = std::iter::once(&self.messages).chain(self.task_logs.iter().map(|t| &t.log))
+            .filter_map(|log| log.snapshot_tasks.clone()).collect();
+        for tasks in &logged { self.keep_cancel_tokens(tasks); }
         let pending = PendingCommandLint {
             command: self.command.clone(),
             frozen_env,

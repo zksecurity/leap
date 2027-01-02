@@ -17,6 +17,10 @@ use crate::{name::Name, shared::Shared, syntax::Syntax};
 pub struct CommandState {
     roots: CommandRoots,
     pub(super) realized_by: Realizations,
+    /// The cancellation tokens of the snapshot tasks that the file's commands logged. A token that is dropped cancels like
+    /// one that is set, and stock's snapshot tree holds them as long as it has the command: to the end of the file, or
+    /// until an edit replaces the command.
+    cancel_tokens: im::Vector<lean_rt::obj::Obj>,
 }
 
 impl std::ops::Deref for CommandState {
@@ -382,11 +386,16 @@ impl PublishedCommand {
         CommandState {
             roots: self.roots,
             realized_by: Realizations { entries: self.entries, tasks: Default::default() },
+            cancel_tokens: Default::default(),
         }
     }
 }
 
 impl CommandState {
+    pub(super) fn keep_cancel_tokens(&mut self, tokens: impl IntoIterator<Item = lean_rt::obj::Obj>) {
+        self.cancel_tokens.extend(tokens);
+    }
+
     /// Whether the module's environment lacks the realization `n`: only the branch of a proof has it.
     pub(super) fn on_proof_branch_alone(&self, n: Name) -> bool {
         self.async_realized.contains(&n) && self.unreserved_in_proof.contains(&n)
