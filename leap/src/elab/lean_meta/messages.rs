@@ -1511,13 +1511,13 @@ fn match_sync_kernel_refusal(obj: Ref<'_>, targets: &[(Obj, String)], depth: usi
     let n = obj.num_objs();
     match (tag, n) {
         // `Exception.error ref msg` (0, 2) and `MessageData` wrappers carrying one child at field 1:
-        // `ofWidget` (2), `withContext` (3), `withNamingContext` (4), `nest` (5), `tagged` (8),
-        // `trace` (9, 3 fields), `ofOriginatingSyntax` (11).
-        (0 | 2 | 3 | 4 | 5 | 8 | 11, 2) | (9, 3) => match_sync_kernel_refusal(obj.field(1), targets, depth + 1),
-        // `MessageData.group msg` (6, 1).
-        (6, 1) => match_sync_kernel_refusal(obj.field(0), targets, depth + 1),
-        // `MessageData.compose m1 m2` (7, 2).
-        (7, 2) => match_sync_kernel_refusal(obj.field(0), targets, depth + 1)
+        // `ofWidget` (3), `withContext` (4), `withNamingContext` (5), `nest` (6), `tagged` (9),
+        // `trace` (10, 3 fields), `ofOriginatingSyntax` (12).
+        (0 | 3 | 4 | 5 | 6 | 9 | 12, 2) | (10, 3) => match_sync_kernel_refusal(obj.field(1), targets, depth + 1),
+        // `MessageData.group msg` (7, 1).
+        (7, 1) => match_sync_kernel_refusal(obj.field(0), targets, depth + 1),
+        // `MessageData.compose m1 m2` (8, 2).
+        (8, 2) => match_sync_kernel_refusal(obj.field(0), targets, depth + 1)
             .or_else(|| match_sync_kernel_refusal(obj.field(1), targets, depth + 1)),
         _ => None,
     }

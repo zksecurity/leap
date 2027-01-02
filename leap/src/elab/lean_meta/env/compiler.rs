@@ -746,10 +746,10 @@ fn code_size_le_raw(root: Ref<'_>, max: u64) -> bool {
                     stack.push(k);
                 }
             }
-            // Return | Unreach
-            5 | 6 => {}
-            // Impure Oset(3)/Uset(3)/Sset(5)/SetTag(2)/Inc(2)/Dec(3)/Del(1)
-            7 | 8 => {
+            // Return | Unreach | ReturnValues
+            5 | 6 | 15 => {}
+            // Impure Oset(3)/Uset(3)/Sset(5)/SetTag(2)/Inc(2)/Dec(3)/Del(1)/LetValues(3)
+            7 | 8 | 14 => {
                 n += 1;
                 if n > max { return false; }
                 cur = cur.field(3);

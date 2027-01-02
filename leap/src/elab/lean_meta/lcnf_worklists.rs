@@ -556,8 +556,8 @@ fn raw_code_size(mut c: Ref<'_>, mut acc: usize) -> usize {
                 }
                 return acc;
             }
-            5 | 6 => return acc, // Return / Unreach
-            7 | 8 | 12 => { acc += 1; c = c.field(3); } // Oset / Uset / Dec
+            5 | 6 | 15 => return acc, // Return / Unreach / ReturnValues
+            7 | 8 | 12 | 14 => { acc += 1; c = c.field(3); } // Oset / Uset / Dec / LetValues
             9 => { acc += 1; c = c.field(5); } // Sset
             10 | 11 => { acc += 1; c = c.field(2); } // SetTag / Inc
             13 => { acc += 1; c = c.field(1); } // Del

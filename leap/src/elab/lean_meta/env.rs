@@ -3072,9 +3072,9 @@ fn build_imported<C: Core>(rt: &mut Rt<H<C>>, module: Name) -> R<Imported> {
     };
     let main = super::syntax::lean_name_owned(&mut rt.host, module).erase();
     // `EnvironmentHeader`: mainModule, imports, regions, modules, moduleNames, moduleName2Idx, importAllModules, moduleData;
-    // trustLevel and isModule.
+    // trustLevel (u32 @ 0), isModule (bool @ 4), importsPermanent (bool @ 5, false for empty regions).
     let array = |items: Vec<Obj>| Obj::array(items.into_iter());
-    let mut h = Obj::ctor(0, [main, array(imports), array(Vec::new()), array(modules), array(module_names), opaque(1).to_owned(), array(all), array(data)], 5);
+    let mut h = Obj::ctor(0, [main, array(imports), array(Vec::new()), array(modules), array(module_names), opaque(1).to_owned(), array(all), array(data)], 6);
     h.set_scalar_field::<u32>(8, 0, 1);
     h.set_scalar_field::<u8>(8, 4, is_module as u8);
     // `EnvironmentHeader` holds only pure names, imports, persistent `ImportedModule`s, and external
