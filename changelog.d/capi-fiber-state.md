@@ -1,0 +1,1 @@
+- C ABI callback runtime and trap state (`CURRENT` / `TRAPPED`) is now saved and restored per fiber across task switches, preventing concurrent C calls from aborting or stealing traps when fibers resume out of order ([#1752](https://github.com/zksecurity/leap/issues/1752)).

@@ -65,11 +65,13 @@ pub(super) struct Problem {
     pub(super) examples: Vec<Example>,
 }
 
+use crate::info::{Overlaps, insert_overlap, overlapping};
+
 /// Lean's `Match.State`.
 #[derive(Default)]
 struct MState {
     used: FxHashSet<usize>,
-    overlaps: FxHashMap<usize, Vec<usize>>,
+    overlaps: Overlaps,
     counter_examples: Vec<Vec<Example>>,
 }
 
@@ -826,10 +828,10 @@ impl<C: Core> Elab<C> {
         let mut ety = ety;
         for _ in &alt.not_alt_idxs {
             let t = self.whnf_forall_pub(ety)?;
-            let E::Pi(_, _, d, b) = self.m.st_ref().get(t) else {
+            let E::Pi(x, _, d, b) = self.m.st_ref().get(t) else {
                 return err(format!("Incorrect number of overlap hypotheses in the right-hand-side, expected {}", alt.not_alt_idxs.len()));
             };
-            let h = self.m.new_mvar(d, MKind::Natural);
+            let h = self.m.new_mvar_named(d, MKind::Natural, x);
             ety = self.m.st().instantiate1(b, h);
             not_alts.push(h);
         }
@@ -924,7 +926,7 @@ impl<C: Core> Elab<C> {
             Some((alt, overlapped)) => {
                 self.solve_cnstrs(p.g, alt, st)?;
                 for o in overlapped {
-                    st.overlaps.entry(o.idx).or_default().push(alt.idx);
+                    insert_overlap(&mut st.overlaps, alt.idx, o.idx);
                 }
                 Ok(())
             }
@@ -1291,7 +1293,8 @@ impl<C: Core> Elab<C> {
         let size = self.mk_app_m("Array.size", &[a])?;
         let nat = self.mk_const_app("Nat", &[], &[]);
         let name = self.m.n("aSize");
-        let g = self.assert_ext(p.g, name, nat, size)?;
+        let hname = self.m.n("h");
+        let g = self.assert_ext(p.g, name, nat, size, hname)?;
         let (hs, g) = self.intro_n(g, 2, &[], false, false)?;
         let values: Vec<Expr> = sizes.iter().map(|&n| self.m.st().nat_lit(n as u64)).collect();
         let subgoals = self.case_values(g, hs[0], &values, true)?;
@@ -1916,7 +1919,7 @@ impl<C: Core> Elab<C> {
                         let mut q = p.clone();
                         let first = q.alts[0].idx;
                         for o in &q.alts[1..] {
-                            st.overlaps.entry(o.idx).or_default().push(first);
+                            insert_overlap(&mut st.overlaps, first, o.idx);
                         }
                         q.alts.truncate(1);
                         return self.process(q, st);
@@ -2039,9 +2042,7 @@ impl<C: Core> Elab<C> {
         let patterns: Vec<Expr> = lhs.patterns.iter().map(|p| self.pattern_expr_annotated(p)).collect();
         let mut hs = Vec::new();
         let mut idxs = Vec::new();
-        let overlapping = overlaps.iter().find(|(k, _)| *k as usize == idx).map(|(_, js)| js.clone()).unwrap_or_default();
-        for j in overlapping {
-            let j = j as usize;
+        for j in overlapping(overlaps, idx) {
             let Some(not_alt) = not_alts[j] else { return err("match: overlapping alternative without its notAlt") };
             let h = self.instantiate_forall(not_alt, &patterns)?;
             if let Some(h) = self.simp_h(h, patterns.len())? {
@@ -2424,18 +2425,7 @@ impl<C: Core> Elab<C> {
                 alt_infos: alt_infos_out.clone(),
                 uelim_pos,
                 discr_hnames: input.discr_infos.iter().map(|i| i.h_name).collect(),
-                overlaps: {
-                    let mut o: Vec<(u32, Vec<u32>)> = (st.overlaps.iter())
-                        .map(|(&i, js)| {
-                            let mut js: Vec<u32> = js.iter().map(|&j| j as u32).collect();
-                            js.sort_unstable();
-                            js.dedup();
-                            (i as u32, js)
-                        })
-                        .collect();
-                    o.sort_unstable();
-                    o
-                },
+                overlaps: std::mem::take(&mut st.overlaps),
             };
             let _ = mname;
             pending = Some(mi);
@@ -3118,6 +3108,17 @@ mod tests {
     use super::*;
     use crate::env::{Env, Store};
     use crate::meta::Meta;
+
+    /// A variable that a term names by two of its declarations is one parameter of the matcher.
+    #[test]
+    fn a_variable_is_one_parameter_through_its_declarations() {
+        let (mut el, [a, ..], now) = super::super::goal::with_aliases();
+        let mut closure = ClosureState::default();
+        let local = el.m.st.fvar(now[0]);
+        let parameter = el.closure_expr(&mut closure, a).unwrap();
+        assert_eq!(el.closure_expr(&mut closure, local).unwrap(), parameter);
+        assert_eq!(closure.to_process.iter().map(|p| p.0).collect::<Vec<_>>(), [now[0]]);
+    }
 
     #[test]
     fn bitvec_value_rejects_unsafe_widths() {

@@ -1,0 +1,1 @@
+- `ac_rfl` fails on goals that aren't equations, with Lean's message instead of closing a goal `True` ([#1760](https://github.com/zksecurity/leap/issues/1760)).

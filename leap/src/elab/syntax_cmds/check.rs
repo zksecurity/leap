@@ -72,11 +72,7 @@ impl Host for Checker<'_> {
         for (c, _) in &out.consts {
             self.made.insert(c.name, c.clone());
         }
-        for (entry, _) in &out.parser {
-            if let Entry::Kind(k) = entry {
-                self.kinds.insert(*k);
-            }
-        }
+        self.kinds.extend(&out.kinds);
         Ok(())
     }
     fn namespace(&self) -> Name {
@@ -489,7 +485,7 @@ fn check_file(e: &mut Elab<crate::meta::Meta>, ps: &mut Parsers, export: &Export
         // The elaborator's scope: its scope commands elaborated, `cmd` of `cmd in cmd'` until the command's end.
         let k = got.node_kind().map(|k| e.m.st.names.display(k)).unwrap_or_default();
         let saved = (k == "Lean.Parser.Command.in").then(|| e.command.scope.clone());
-        let scope_cmd = if saved.is_some() { got.args()[0].clone() } else { got.clone() };
+        let scope_cmd = if saved.is_some() { super::arg(&got, 0) } else { got.clone() };
         if SCOPE_KINDS.contains(&kind_of_stx(e, &scope_cmd).as_str()) {
             e.set_parser_view(ParserView { scope: fe.scope().clone(), aliases: aliases.clone(), src: fe.file.src.clone() });
             if let Err(x) = e.elab_command(&scope_cmd) {
@@ -519,11 +515,7 @@ fn check_file(e: &mut Elab<crate::meta::Meta>, ps: &mut Parsers, export: &Export
             made = std::mem::take(&mut ck.made);
             kinds = std::mem::take(&mut ck.kinds);
             if let Some(Ok(out)) = &r {
-                for (en, _) in &out.parser {
-                    if let Entry::Kind(k) = en {
-                        kinds.insert(*k);
-                    }
-                }
+                kinds.extend(&out.kinds);
             }
             let mut ok = true;
             let mut fail = |st: &mut Stats, what: String| {
@@ -549,7 +541,7 @@ fn check_file(e: &mut Elab<crate::meta::Meta>, ps: &mut Parsers, export: &Export
                         }
                         made.insert(c.name, c.clone());
                     }
-                    for x in out.parser.iter().filter(|x| !matches!(x.0, Entry::Kind(_))) {
+                    for x in &out.parser {
                         st.entries += 1;
                         if entry_in_delta(e, ps, fe.scope(), &made, x, v.get("state")) {
                             st.entries_ok += 1;
@@ -632,7 +624,7 @@ fn kind_of_stx(e: &Elab<crate::meta::Meta>, stx: &Stx) -> String {
 fn unwrap_in(e: &mut Elab<crate::meta::Meta>, got: &Stx, want: &Value) -> (Stx, Value) {
     let k = e.m.st.names.of("Lean.Parser.Command.in");
     if got.node_kind() == Some(k) {
-        return unwrap_in(e, &got.args()[2], &want["c"][2]);
+        return unwrap_in(e, &super::arg(got, 2), &want["c"][2]);
     }
     (got.clone(), want.clone())
 }

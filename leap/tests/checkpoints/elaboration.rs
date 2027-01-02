@@ -363,6 +363,12 @@ fn extra_ctor_params_except_ctor_params() {
     check_project(&[("CompPoly", include_str!("../fixtures/ctor_param_mvar_field.lean"))]);
 }
 
+/// The hypotheses of a match's equations are about the parameters in force, whichever of them their types depend on.
+#[test]
+fn overlapping_patterns_on_dependent_families_have_equations() {
+    check_project(&[("CompPoly", include_str!("../fixtures/match_overlap_types.lean"))]);
+}
+
 /// `match`'s `withToClear` keeps a generalized variable the alternative's type may depend on through a metavariable.
 #[test]
 fn match_keeps_variables_the_type_may_depend_on() {
@@ -456,6 +462,18 @@ fn example_section_variables_take_scope_universes() {
 #[test]
 fn a_body_and_its_header_can_share_a_universe_name() {
     check_project(&[("AeneasMeta", include_str!("../fixtures/body_universe_names.lean"))]);
+}
+
+/// Each part of a declaration knows the universe names of its own scope, no more and no fewer.
+#[test]
+fn universe_names_end_with_their_scope() {
+    check_project(&[("CompPoly", include_str!("../fixtures/universe_names_scope.lean"))]);
+}
+
+/// `decreasing_by` and `where … finally` run in term elaborations of their own, which know no universe names and number theirs anew.
+#[test]
+fn proofs_after_a_declaration_start_without_universe_names() {
+    check_project(&[("AeneasMeta", include_str!("../fixtures/universe_names_fresh.lean"))]);
 }
 
 /// `instantiateMVars` of a metavariable Lean code assigned is the value it assigned, the same object wherever the
@@ -607,6 +625,25 @@ fn declining_term_elaborator_restores_pending_work() {
         ("CompPoly.Bivariate.Bytes", include_str!("../fixtures/term_elab_decline_producer.lean")),
         ("CompPoly", include_str!("../fixtures/term_elab_decline_consumer.lean")),
     ]);
+}
+
+/// The expansions of Lean's core macros have the positions Lean gives them, and code that a deriving handler makes expands as code from a file.
+#[test]
+fn core_macros_expand_with_their_positions() {
+    check_project(&[("CompPoly", include_str!("../fixtures/core_macro_positions.lean"))]);
+}
+
+/// The tactics that Lean defines as macros, and `match`, `intro` and others that elaborate a quotation, leave Lean's
+/// goals and report their errors where Lean does.
+#[test]
+fn tactic_macros_expand_with_their_positions() {
+    check_project(&[("CompPoly", include_str!("../fixtures/tactic_macro_positions.lean"))]);
+}
+
+/// Long chains and deep nests of notations and tactics that Lean's macros expand cost what they are long.
+#[test]
+fn macros_cost_what_they_are_long() {
+    check_project(&[("AeneasMeta", include_str!("../fixtures/macros_cost_what_they_are_long.lean"))]);
 }
 
 /// The syntax the `have`, `let` and `suffices` tactics elaborate has the positions of the quotations that make it: an
@@ -776,6 +813,12 @@ fn read_select_rebuilds_synth_cache_from_outer() {
 #[test]
 fn nested_projections_reduce_before_assigning_the_structure() {
     check_project(&[("Aeneas", include_str!("../fixtures/projection_dependent_width.lean"))]);
+}
+
+/// A pattern's unknowns, which are undone when it is refused, keep numbers of their own in the error.
+#[test]
+fn refused_patterns_number_their_unknowns() {
+    check_project(&[("CompPoly", include_str!("../fixtures/pattern_unknowns.lean"))]);
 }
 
 #[test]
@@ -3098,4 +3141,11 @@ fn a_macro_that_declines_is_asked_once() {
         ("Aeneas", include_str!("../fixtures/declining_macro_defs.lean")),
         ("AeneasMeta", include_str!("../fixtures/declining_macro.lean")),
     ]);
+}
+
+/// Recursors, dependent and inherited fields, expected types, matches that leave cases out, list syntax, the reducibility of well-founded recursion
+/// and the principles of functional induction.
+#[test]
+fn declarations_of_each_kind_are_stocks() {
+    check_project(&[("CompPoly", include_str!("../fixtures/elaboration_cases.lean"))]);
 }

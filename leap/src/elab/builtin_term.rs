@@ -191,7 +191,7 @@ impl<C: Core> Elab<C> {
             let name = id.ident_name().unwrap_or(Name::ANON);
             let unscoped = self.m.st().names.erase_macro_scopes(name);
             let span = if stx.nargs() == 4 + usize::from(explicit_ref) {
-                Syntax::with_info(crate::syntax::Node::Node(stx.kind(), stx.args()[..stx.nargs() - 1].to_vec()), stx.1)
+                Syntax::with_info(crate::syntax::Node::Node(stx.kind(), stx.args().iter().take(stx.nargs() - 1).cloned().collect()), stx.1)
             } else {
                 stx.clone()
             };
@@ -290,13 +290,14 @@ impl<C: Core> Elab<C> {
     /// (`mkFreshUserName`), the range the current reference's; `_sorry` alone without a position.
     fn sorry_label(&mut self) -> Name {
         let r = self.get_ref().clone();
-        let range = match (r.head_pos(), r.tail_end(), self.parser_view.as_ref()) {
-            (Some(p), Some(e), Some(v)) => Some((source_position(&v.src, p as usize), source_position(&v.src, e as usize))),
+        let src = self.source_text();
+        let range = match (r.head_pos(), r.tail_end(), !src.is_empty()) {
+            (Some(p), Some(e), true) => Some((source_position(src, p as usize), source_position(src, e as usize))),
             _ => None,
         };
         let mut base = Name::ANON;
         if let Some(((pl, pc, pu), (el, ec, eu))) = range {
-            base = self.module;
+            base = self.main_module();
             for k in [pl, pc, el, ec, pu, eu] {
                 base = self.m.st().names.num(base, k as u64);
             }
@@ -317,7 +318,7 @@ impl<C: Core> Elab<C> {
         let id = stx.arg(1);
         self.with_ref(&id, |me| {
             let Some(e) = me.resolve_id(&id, "term", true)? else {
-                let name = id.ident_name().expect("resolveId checked the syntax");
+                let name = id.get_id();
                 return Err(Ex::error(me.unknown_constant(name)));
             };
             match me.m.st_ref().get(e) {

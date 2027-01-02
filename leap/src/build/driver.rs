@@ -326,7 +326,6 @@ pub(super) fn base_parsers(
 fn lookup_check_only_hit(
     cache: &super::user_cache::UserCache,
     key: &crate::artifact::Hash,
-    m: &str,
     source: &Path,
     workspace: &Path,
     leap_only: bool,
@@ -352,7 +351,6 @@ fn lookup_check_only_hit(
     if json_messages && !entry.messages.is_empty() {
         return None;
     }
-    if !super::executable::accepts(m, &entry.artifact) { return None; }
     if reject_stand_in && super::user_cache::stand_in(cache, &entry) { return None; }
     Some(entry.messages)
 }
@@ -386,7 +384,7 @@ fn build_with(
         Option<(super::plan::Plan, super::plan::RunPlanMeta)>,
     )>,
 ) -> Option<i32> {
-    let super::Targets { only, parser_bootstrap, lake_workspace, toolchain, header_references, startup_only, exact_image, run_main, app_path, lean_file, file_name, json_messages, emit_c_path, emit_ilean_path, lean_env, no_user_cache, dynlibs, check_only } = targets;
+    let super::Targets { only, parser_bootstrap, lake_workspace, toolchain, header_references, startup_only, exact_image, image_coming, run_main, app_path, lean_file, file_name, json_messages, emit_c_path, emit_ilean_path, lean_env, no_user_cache, dynlibs, check_only } = targets;
     let (only, parser_bootstrap, lake_workspace, toolchain, header_references, run_main, app_path, file_name, json_messages, emit_c_path, emit_ilean_path, no_user_cache, check_only) =
         (only.as_slice(), *parser_bootstrap, *lake_workspace, *toolchain, *header_references, *run_main, *app_path, *file_name, *json_messages, *emit_c_path, *emit_ilean_path, *no_user_cache, *check_only);
     let check_only = check_only
@@ -553,7 +551,6 @@ fn build_with(
             (rows.settings_for(&buildable), plan_precompiled, rows.leap_only, rows.olean_only, resolved.unverified_modules, resolved.fingerprints)
         }
     };
-    super::executable::configure(&mut layout);
     let mut settings = share_settings(settings);
     // `leap build`'s cache of module artifacts across builds, from which a plan's build takes the modules it has; a
     // program's run builds its one module afresh.
@@ -608,7 +605,6 @@ fn build_with(
             let hit_messages = lookup_check_only_hit(
                 cache_ref,
                 &key,
-                m,
                 &layout.files[k],
                 &workspace,
                 leap_only,
@@ -960,6 +956,7 @@ fn build_with(
         || deferred_dep_replay.is_some()
         || preselected_dep_lease.is_some()
         || preselected_ws_fallback_dep.is_some()
+        || *image_coming
     {
         None
     } else if kernel_worker.is_ok() {
@@ -1250,7 +1247,7 @@ fn build_with(
         && deferred_dep_replay.is_none()
         && (projected_replay.is_empty() || *startup_only)
         && !(is_ws_set && has_early_bootstrap);
-    if !defer_kernel_init {
+    if !defer_kernel_init && !*image_coming {
         if let Some(replay) = deferred_dep_replay.take() {
             if cx.e.m.kernel.is_some() {
                 deferred_dep_write = finish_live_ws_bootstrap(
@@ -1386,6 +1383,7 @@ fn build_with(
         if *startup_only {
             drop(zygote);
             drop(cx.e.m.kernel.take());
+            if *image_coming { prepare_coming_image(&mut cx, &set.dir, &layout, cache_source); }
             cx.forget();
             return Some(0);
         }
@@ -1539,6 +1537,7 @@ fn build_with(
         }
     } else if *startup_only {
         drop(cx.e.m.kernel.take());
+        if *image_coming { prepare_coming_image(&mut cx, &set.dir, &layout, cache_source); }
         cx.forget();
         return Some(0);
     } else {
@@ -1690,7 +1689,6 @@ fn build_with(
             let module_check_only = check_only
                 && !on_baseline
                 && cx.reference.is_none()
-                && super::executable::slot(m).is_none()
                 && only.iter().any(|t| t == m)
                 && !(full_deps..layout.names.len()).any(|j| j != k && layout.dependencies(j).any(|d| d == k));
             let check_only_hit = if module_check_only
@@ -1702,7 +1700,6 @@ fn build_with(
                 lookup_check_only_hit(
                     cache,
                     key,
-                    m,
                     &layout.files[k],
                     &workspace,
                     leap_only,
@@ -1735,7 +1732,6 @@ fn build_with(
                         }
                         // Under `--olean-only`, never serve a cached stock `.olean` stand-in for a module with unverified
                         // native libraries once stock Lake no longer considers that `.olean` up to date (e.g. after a C edit).
-                        if !super::executable::accepts(m, &entry.artifact) { return None; }
                         if reject_stand_in && super::user_cache::stand_in(cache, &entry) {
                             return None;
                         }
@@ -2203,6 +2199,12 @@ fn build_with(
             eprintln!("unverified externs reached: {}", externs.as_array().map_or(0, |a| a.len()));
             output::write(&externs_path, format!("{externs}\n"));
         }
+    }
+    if std::env::var_os("LEAP_LOG_STARTUP").is_some() {
+        crate::elab::lean_meta::Meta::log_mapped_oleans(&mut cx.e);
+    }
+    if !recovery::in_lane() {
+        crate::elab::lean_meta::save_region_headers();
     }
     let teardown = crate::instr::count_with_workers();
     if recovery::in_lane() && let (Some(path), Some(m)) = (super::census::file(), &built_module) {
@@ -2779,6 +2781,7 @@ fn deps_snapshot_with_hook(
             mut lazy_consts,
             mut const_index,
             mut repeated,
+            mut alike_repeated,
             mut module_recs,
             mut wf_map,
             mut structural_map,
@@ -2839,6 +2842,7 @@ fn deps_snapshot_with_hook(
                 loaded.raw.consts,
                 loaded.raw.const_index,
                 loaded.raw.repeated,
+                loaded.raw.alike_repeated,
                 module_recs,
                 loaded.raw.wf_map,
                 loaded.raw.structural_map,
@@ -2903,12 +2907,14 @@ fn deps_snapshot_with_hook(
                 Vec::new(),
                 Vec::new(),
                 Vec::new(),
+                FxHashSet::default(),
                 Vec::with_capacity(set.modules.len()),
                 FxHashMap::default(),
                 FxHashMap::default(),
             )
         };
 
+        let base_repeated_len = repeated.len();
         let empty_renames = FxHashMap::default();
         on_phase("Preparing startup snapshot (indexing declarations and metadata)...");
         const BATCH: usize = 256;
@@ -2959,6 +2965,16 @@ fn deps_snapshot_with_hook(
             }
         }
         startup_phase("cache lazy index & metadata", &mut phase);
+        update_alike_repeated(
+            &mut alike_repeated,
+            |m| set.modules[m as usize].open(),
+            &lazy_consts,
+            &repeated,
+            base_repeated_len,
+        );
+        let mut alike_repeated_list: Vec<Name> = alike_repeated.into_iter().collect();
+        alike_repeated_list.sort_unstable_by_key(|n| n.0);
+        startup_phase("cache alike repeated", &mut phase);
         let wf_lazy: Vec<_> = wf_map.into_iter().map(|((n, owner), (m, i))| (n, m, i, owner)).collect();
         let structural_lazy: Vec<_> = structural_map.into_iter().map(|((n, owner), (m, i))| (n, m, i, owner)).collect();
         let modules_txt: String = set.names().map(|n| format!("{n}\n")).collect();
@@ -2979,6 +2995,7 @@ fn deps_snapshot_with_hook(
                 const_index: &const_index,
                 module_recs: &module_recs,
                 repeated: &repeated,
+                alike_repeated: &alike_repeated_list,
                 modules_txt: &modules_txt,
                 imports_txt: &imports_txt,
                 visibility_jsonl: &visibility_jsonl,
@@ -2986,7 +3003,7 @@ fn deps_snapshot_with_hook(
             };
             crate::env::save_lazy_deps(temp, &st.names, env_names, &spec)?
         };
-        drop((lazy_modules, lazy_consts, wf_lazy, structural_lazy, const_index, module_recs, repeated, modules_txt, imports_txt, visibility_jsonl, export_format));
+        drop((lazy_modules, lazy_consts, wf_lazy, structural_lazy, const_index, module_recs, repeated, alike_repeated_list, modules_txt, imports_txt, visibility_jsonl, export_format));
         let crate::env::Store { names, .. } = st;
         info.save_snapshot_view(names, from_added.zip(from_inst), temp, stamp)?;
         if let Some(meta) = &base_prefix_meta {
@@ -3019,6 +3036,116 @@ fn deps_snapshot_with_hook(
     }
     lease.try_published().map_err(|e| snapshot_error(&lease.path, e))?;
     Ok(lease)
+}
+
+/// A mapped `Section::Constants` slice whose underlying `File` has already been closed, so
+/// scanning thousands of modules never exhausts the process's open-file descriptor limit.
+struct MappedConstSection {
+    map: memmap2::Mmap,
+    range: std::ops::Range<usize>,
+    layout: super::const_section::ConstSectionLayout,
+}
+
+impl MappedConstSection {
+    fn from_artifact(a: crate::artifact::Artifact) -> Self {
+        let layout = *super::const_section::ConstSection::of_artifact(&a)
+            .unwrap_or_else(|e| panic!("{}: random-access constants section: {e}", a.header.module));
+        let (map, range) = a
+            .into_section_prefix(crate::artifact::Section::Constants)
+            .unwrap_or_else(|e| panic!("{e}"));
+        Self { map, range, layout }
+    }
+
+    #[inline]
+    fn section(&self) -> super::const_section::ConstSection<'_> {
+        super::const_section::ConstSection::from_layout(&self.map[self.range.clone()], self.layout)
+    }
+}
+
+/// For each repeated name that gained a slot in the suffix of `set.modules` (`repeated[base_repeated_len..]`),
+/// check whether all of its dependency slots are mutually subsuming theorems ([`crate::env::alike_theorems`]).
+/// Entries carried over from a base snapshot for names without a new slot stay untouched.
+fn update_alike_repeated(
+    alike: &mut FxHashSet<crate::name::Name>,
+    open_module: impl Fn(u32) -> crate::artifact::Artifact,
+    lazy_consts: &[(crate::name::Name, u32, u32, u32)],
+    repeated: &[[u32; 2]],
+    base_repeated_len: usize,
+) {
+    if repeated.len() == base_repeated_len {
+        return;
+    }
+    let mut dirty = FxHashSet::default();
+    for &[_, next] in &repeated[base_repeated_len..] {
+        dirty.insert(lazy_consts[next as usize].0);
+    }
+    for name in &dirty {
+        alike.remove(name);
+    }
+    let mut by_name: FxHashMap<crate::name::Name, Vec<u32>> = FxHashMap::default();
+    for &[prev, next] in repeated {
+        let name = lazy_consts[next as usize].0;
+        if dirty.contains(&name) {
+            by_name.entry(name).or_insert_with(|| vec![prev]).push(next);
+        }
+    }
+    // Equal universe parameter count is necessary for `alike_theorems` and costs no artifact reads.
+    let candidates: Vec<(crate::name::Name, Vec<u32>)> = by_name
+        .into_iter()
+        .filter(|(_, slots)| {
+            let lp = lazy_consts[slots[0] as usize].3;
+            slots[1..].iter().all(|&s| lazy_consts[s as usize].3 == lp)
+        })
+        .collect();
+    if candidates.is_empty() {
+        return;
+    }
+    let mut needed_mods = FxHashSet::default();
+    for (_, slots) in &candidates {
+        for &s in slots {
+            needed_mods.insert(lazy_consts[s as usize].1);
+        }
+    }
+    // Open and map one module at a time, closing each `File` immediately so peak open FDs stays O(1).
+    let opened: FxHashMap<u32, MappedConstSection> = needed_mods
+        .into_iter()
+        .map(|m| (m, MappedConstSection::from_artifact(open_module(m))))
+        .collect();
+    let chunks: Vec<&[(crate::name::Name, Vec<u32>)]> = candidates.chunks(64).collect();
+    let verified: Vec<Vec<crate::name::Name>> = super::par::map(&chunks, |chunk| {
+        let empty_renames = FxHashMap::default();
+        let mut scratch = crate::env::Store::empty();
+        let mut memos: FxHashMap<u32, super::const_section::DecodeMemo> = FxHashMap::default();
+        let mut out = Vec::new();
+        for (name, slots) in *chunk {
+            let all_thms = slots.iter().all(|&s| {
+                let (_, mod_idx, const_idx, _) = lazy_consts[s as usize];
+                opened[&mod_idx].section().kind_tag(const_idx as usize) == crate::env::Kind::THEOREM
+            });
+            if !all_thms {
+                continue;
+            }
+            let decode = |s: u32, scratch: &mut crate::env::Store, memos: &mut FxHashMap<u32, super::const_section::DecodeMemo>| {
+                let (_, mod_idx, const_idx, _) = lazy_consts[s as usize];
+                let sec = opened[&mod_idx].section();
+                let memo = memos.entry(mod_idx).or_default();
+                let mut sink = super::const_section::MutStoreSink { st: scratch, persist: false, renamed: &empty_renames };
+                sec.decode_const(const_idx as usize, Some(mod_idx), &mut sink, memo)
+            };
+            let first = decode(slots[0], &mut scratch, &mut memos);
+            let same = slots[1..].iter().all(|&s| {
+                let other = decode(s, &mut scratch, &mut memos);
+                crate::env::alike_theorems(&scratch, &first, &other)
+            });
+            if same {
+                out.push(*name);
+            }
+        }
+        out
+    });
+    for names in verified {
+        alike.extend(names);
+    }
 }
 
 pub(super) const KERNEL_SECTIONS_FILE: &str = "sections.bin";
@@ -4104,6 +4231,15 @@ fn start_prepare_dependencies(
     KernelImagePrep::Building(bg)
 }
 
+/// [`prepare_dependencies`] once the image that is on its way is here, or is not to come: when standard input ends.
+fn prepare_coming_image(cx: &mut Cx, set: &Path, layout: &Layout, source: &Path) {
+    let set = super::deps::DependencySet::load(set);
+    eprintln!("prepared but for the kernel image");
+    let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
+    eprintln!("the kernel image is here");
+    prepare_dependencies(cx, &set, layout, source).unwrap_or_else(|e| output::fatal("prepare dependency kernel image", e));
+}
+
 /// The language server's: the image of SET for its base, the modules to replay over it ([`replay_projected_modules`]), and the names of those
 /// it has beside the set's. LAYOUT is the set's, with the names of the workspace's own modules after it, none of which the image has. As a build it takes the exact one, else one that has all of its modules but a few or can be extended
 /// to ([`packed_kernel_image`], [`extend_dependency_image`]), else makes the exact one.
@@ -4658,29 +4794,6 @@ fn module(cx: &mut Cx, layout: &Layout, file: &Path, display_name: Option<&str>,
             cx.retire_kernel(why);
         }
     };
-    // Lean's frontend stops at a header whose parse logged errors: they are the module's messages, and neither its
-    // imports nor its commands are processed. The messages are positioned in the file without importing anything.
-    if !fe.file.errors.is_empty() {
-        if let Err(reason) = crate::elab::lean_meta::diagnostic_file(&mut cx.e, &display, &text) {
-            drain_pending_begin(cx);
-            return Status::Failed { stage: "parse", command: None, line: None, kind: None, reason };
-        }
-        for (pos, end, msg) in std::mem::take(&mut fe.file.errors) {
-            if let Err(x) = cx.e.log_parse_error(pos, end, msg) {
-                let reason = message(&mut cx.e, x);
-                drain_pending_begin(cx);
-                return Status::Failed { stage: "parse", command: None, line: None, kind: None, reason };
-            }
-        }
-        let errors = cx.e.command_logged_errors();
-        drain_pending_begin(cx);
-        return Status::Failed { stage: "parse", command: None, line: None, kind: None, reason: errors.join("\n") };
-    }
-    // Lean's environment construction finds a declaration two imports both define, once the header is processed.
-    if let Some(reason) = cx.e.m.import_conflict() {
-        drain_pending_begin(cx);
-        return Status::Failed { stage: "import", command: None, line: None, kind: None, reason };
-    }
     if let Err(reason) = crate::elab::lean_meta::begin_module(&mut cx.e, &display, &text, settings, cx.plugin_modules.get(&k).copied()) {
         drain_pending_begin(cx);
         return Status::Failed { stage: "import", command: None, line: None, kind: None, reason };
@@ -4746,7 +4859,8 @@ fn module(cx: &mut Cx, layout: &Layout, file: &Path, display_name: Option<&str>,
     // Lean's frontend logs a command's parse and elaboration errors and goes on with the next command; a module whose
     // messages have errors fails, at its first.
     let mut first_error: Option<Status> = None;
-    let mut early_errors = super::early_errors::Errors::of(m);
+    let early_errors = std::rc::Rc::new(std::cell::RefCell::new(super::early_errors::Errors::of(m)));
+    e.tell_errors_so_far(super::early_errors::OfRunningCommand(std::rc::Rc::downgrade(&early_errors)));
     let lint_mode = std::env::var("LEAP_TEST_LINT_MODE");
     let reader_available = matches!(lint_mode.as_deref(), Ok("worker"));
     let mut pipeline = CommandPipeline {
@@ -4772,7 +4886,10 @@ fn module(cx: &mut Cx, layout: &Layout, file: &Path, display_name: Option<&str>,
     // The module's errors by now, those of the parser and of earlier commands' linters and proofs too, before a command that
     // can take long.
     macro_rules! keep_first_errors {
-        () => { if early_errors.has_new(e.module_error_count()) { early_errors.found(e.first_errors(super::early_errors::KEPT)); } };
+        () => {{
+            let mut early_errors = early_errors.borrow_mut();
+            if early_errors.has_new(e.module_error_count()) { early_errors.found(e.first_errors(super::early_errors::KEPT)); }
+        }};
     }
     for k in 0.. {
         let i0 = crate::instr::raw();
@@ -5274,8 +5391,8 @@ fn module(cx: &mut Cx, layout: &Layout, file: &Path, display_name: Option<&str>,
         }
         // Its messages come with the module's end, and a later command can take long.
         keep_first_errors!();
-        if early_errors.wants() && let Some(captured) = &mut captured_lint && let Ok(errors) = e.pending_errors(&mut captured.lint) {
-            early_errors.found(errors);
+        if early_errors.borrow().wants() && let Some(captured) = &mut captured_lint && let Ok(errors) = e.pending_errors(&mut captured.lint) {
+            early_errors.borrow_mut().found(errors);
         }
         if let Some(proof) = scheduled {
             let Some(lint) = captured_lint else {
@@ -5530,12 +5647,6 @@ fn module(cx: &mut Cx, layout: &Layout, file: &Path, display_name: Option<&str>,
     };
     let parser = crate::parse::state::Module { imports, entries: parser_entries };
     let ilean = ilean_collector.map(|collector| super::ilean::encode_section(&collector.finish(&cx.e.m.st.names, &entries)));
-    let emitted = if let Some(slot) = super::executable::slot(m) {
-        match crate::elab::lean_meta::emit_c::emit_c(&mut cx.e) {
-            Ok(code) => Some((slot, code)),
-            Err(reason) => return Status::Failed { stage: "emit C", command: None, line: None, kind: None, reason },
-        }
-    } else { None };
     let emitted_c_file = if let Some(c_path) = emit_c_path {
         match crate::elab::lean_meta::emit_c::emit_c_source(&mut cx.e) {
             Ok(source) => Some((c_path, source)),
@@ -5554,11 +5665,6 @@ fn module(cx: &mut Cx, layout: &Layout, file: &Path, display_name: Option<&str>,
         s => s,
     };
     if matches!(s, Status::Built { .. }) {
-        if let Some((slot, code)) = emitted
-            && let Err(reason) = slot.save(cx.artifacts.hash(k), code)
-        {
-            return Status::Failed { stage: "write", command: None, line: None, kind: None, reason };
-        }
         if let Some((c_path, source)) = emitted_c_file
             && let Err(reason) = write_file_atomically(c_path, source.as_bytes())
         {
@@ -7573,6 +7679,7 @@ fn store_artifact_opt(cx: &mut Cx, k: usize, origin: crate::artifact::Origin, co
     let cur_mod = cx.e.m.modules.as_ref().and_then(|m| m.current);
     let constants = super::write::Writer::checkpoint_in(&cx.e.m.st, consts, &cx.e.m.env, cur_mod);
     let hashed_constants = crate::artifact::Hashed::of(&constants);
+    let records = &*super::interface::stored_records(&cx.e.m.st.names, records);
     let records_bytes = crate::record_bin::encode(&cx.e.m.st.names, records);
     let header = cx.artifacts.header(k, origin);
     let (self_digests, section_hashes) = super::interface::compute_self_digests_with_hashes(&super::interface::DigestInputs {
@@ -7619,6 +7726,7 @@ fn store_artifact_opt(cx: &mut Cx, k: usize, origin: crate::artifact::Origin, co
     if !install_for_next {
         return Ok(None);
     }
+    cx.e.m.info.order_overlaps_as_stored(records);
     let artifact = crate::artifact::Artifact::open(&cx.artifacts.dir, &hash)?;
     cx.artifacts.record_partial_axioms(k, &cx.e.m.st, consts.iter().copied(), &data.visibility);
     let unexposed = cx.artifacts.record_unexposed_defs(k, &cx.e.m.st, consts.iter().copied(), &data.visibility);
@@ -8854,5 +8962,133 @@ mod tests {
             assert_eq!(std::fs::read_to_string(&path).unwrap(), "517\n");
         }
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn update_alike_repeated_incremental_invalidation_and_untouched_names() {
+        use crate::env::{Block, Const, Env, Kind, Store};
+        let mut st = Store::empty();
+        let na = st.names.of("A");
+        let nb = st.names.of("B");
+        let nc = st.names.of("C");
+        let nd = st.names.of("D");
+        let ne = st.names.of("E");
+        let u = st.names.of("u");
+        let bn_a = st.names.of("a");
+        let bn_b = st.names.of("b");
+        let prop = st.prop();
+        let ty1 = st.pi(bn_a, crate::expr::BI::Default, prop, prop);
+        let ty1_b = st.pi(bn_b, crate::expr::BI::Implicit, prop, prop);
+        let b0 = st.bvar(0);
+        let ty_diff = st.pi(bn_a, crate::expr::BI::Default, prop, b0);
+        let p1_n = st.names.of("P1");
+        let p2_n = st.names.of("P2");
+        let p1 = st.cnst(p1_n, &[]);
+        let p2 = st.cnst(p2_n, &[]);
+        let mk_thm = |name, ty, prf: crate::expr::Expr| Const {
+            name, lparams: vec![u], ty, kind: Kind::Thm { value: prf.into(), all: Block::Alone }, unsafe_: false,
+        };
+        let mk_ax = |name, ty| Const { name, lparams: vec![u], ty, kind: Kind::Axiom, unsafe_: false };
+
+        let dir = crate::cli::TempDir::new("leap-alike-incr");
+        let store = dir.path().join("artifacts");
+        let mut hashes = Vec::new();
+        let store_mod = |hashes: &mut Vec<crate::artifact::Hash>, mname: &str, cs: &[Const]| -> u32 {
+            let refs: Vec<&Const> = cs.iter().collect();
+            let bytes = crate::build::const_section::write(&st, &refs, &Env::new(vec![]));
+            let header = crate::artifact::Header {
+                module: mname.into(), origin: crate::artifact::Origin::Built, base: [0; 32], direct: vec![],
+            };
+            let hash = crate::kernel::recorded::store_for_test(&store, &header, &[], &[(crate::artifact::Section::Constants, &bytes)]).unwrap();
+            let id = hashes.len() as u32;
+            hashes.push(hash);
+            id
+        };
+
+        // Base snapshot: A and B have two alike theorem slots (B in its own modules); C differs in type; D is theorem vs axiom.
+        let m0 = store_mod(&mut hashes, "M0", &[mk_thm(na, ty1, p1), mk_thm(nc, ty1, p1), mk_thm(nd, ty1, p1)]);
+        let m1 = store_mod(&mut hashes, "M1", &[mk_thm(na, ty1_b, p2), mk_thm(nc, ty_diff, p2), mk_ax(nd, ty1)]);
+        let mb0 = store_mod(&mut hashes, "MB0", &[mk_thm(nb, ty1, p1)]);
+        let mb1 = store_mod(&mut hashes, "MB1", &[mk_thm(nb, ty1_b, p2)]);
+        let mut lazy_consts = vec![
+            (na, m0, 0, 1), (nc, m0, 1, 1), (nd, m0, 2, 1),
+            (na, m1, 0, 1), (nc, m1, 1, 1), (nd, m1, 2, 1),
+            (nb, mb0, 0, 1), (nb, mb1, 0, 1),
+        ];
+        let mut repeated = vec![[0, 3], [1, 4], [2, 5], [6, 7]];
+        let mut alike = rustc_hash::FxHashSet::default();
+        super::update_alike_repeated(
+            &mut alike,
+            |m| crate::artifact::Artifact::open(&store, &hashes[m as usize]).unwrap(),
+            &lazy_consts,
+            &repeated,
+            0,
+        );
+        assert!(alike.contains(&na) && alike.contains(&nb), "expected A and B alike: {alike:?}");
+        assert!(!alike.contains(&nc) && !alike.contains(&nd), "C and D must not be alike: {alike:?}");
+
+        // Incremental extension: A gets a conflicting third slot, E gets two alike slots, B is untouched.
+        let m2 = store_mod(&mut hashes, "M2", &[mk_thm(na, ty_diff, p1), mk_thm(ne, ty1, p1)]);
+        let m3 = store_mod(&mut hashes, "M3", &[mk_thm(ne, ty1_b, p2)]);
+        let base_repeated_len = repeated.len();
+        lazy_consts.extend([(na, m2, 0, 1), (ne, m2, 1, 1), (ne, m3, 0, 1)]);
+        repeated.extend([[3, 8], [9, 10]]);
+        let opened_mods = std::cell::RefCell::new(rustc_hash::FxHashSet::default());
+        super::update_alike_repeated(
+            &mut alike,
+            |m| {
+                opened_mods.borrow_mut().insert(m);
+                crate::artifact::Artifact::open(&store, &hashes[m as usize]).unwrap()
+            },
+            &lazy_consts,
+            &repeated,
+            base_repeated_len,
+        );
+        assert!(!alike.contains(&na), "conflicting third slot must invalidate A: {alike:?}");
+        assert!(alike.contains(&nb), "untouched alike name B must remain listed: {alike:?}");
+        assert!(alike.contains(&ne), "new alike name E must be listed: {alike:?}");
+        assert!(!alike.contains(&nc) && !alike.contains(&nd));
+        assert!(!opened_mods.borrow().contains(&mb0) && !opened_mods.borrow().contains(&mb1), "untouched B's modules should not be reopened");
+    }
+
+    #[test]
+    fn update_alike_repeated_handles_many_modules_without_holding_fds() {
+        use crate::env::{Block, Const, Env, Kind, Store};
+        let mut st = Store::empty();
+        let name = st.names.of("ManyRep");
+        let prop = st.prop();
+        let dir = crate::cli::TempDir::new("leap-alike-many-fds");
+        let store = dir.path().join("artifacts");
+        // Exceeds the standard Linux 1024 soft RLIMIT_NOFILE when a single repeated theorem appears across modules.
+        const MODS: usize = 1100;
+        let mut hashes = Vec::with_capacity(MODS);
+        let mut lazy_consts = Vec::with_capacity(MODS);
+        let mut repeated = Vec::with_capacity(MODS - 1);
+        for m in 0..MODS {
+            let prf_n = st.names.of(&format!("Prf{m}"));
+            let prf = st.cnst(prf_n, &[]);
+            let c = Const {
+                name, lparams: vec![], ty: prop, kind: Kind::Thm { value: prf.into(), all: Block::Alone }, unsafe_: false,
+            };
+            let bytes = crate::build::const_section::write(&st, &[&c], &Env::new(vec![]));
+            let header = crate::artifact::Header {
+                module: format!("Mod{m}"), origin: crate::artifact::Origin::Built, base: [0; 32], direct: vec![],
+            };
+            let hash = crate::kernel::recorded::store_for_test(&store, &header, &[], &[(crate::artifact::Section::Constants, &bytes)]).unwrap();
+            hashes.push(hash);
+            lazy_consts.push((name, m as u32, 0, 0));
+            if m > 0 {
+                repeated.push([(m - 1) as u32, m as u32]);
+            }
+        }
+        let mut alike = rustc_hash::FxHashSet::default();
+        super::update_alike_repeated(
+            &mut alike,
+            |m| crate::artifact::Artifact::open(&store, &hashes[m as usize]).unwrap(),
+            &lazy_consts,
+            &repeated,
+            0,
+        );
+        assert!(alike.contains(&name));
     }
 }

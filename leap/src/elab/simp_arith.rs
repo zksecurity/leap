@@ -268,12 +268,12 @@ impl<C: Core> Elab<C> {
     }
 
     fn is_const_named(&self, e: Expr, n: &str) -> bool {
-        self.m.st_ref().const_name(e).is_some_and(|c| self.m.st_ref().names.display(c) == n)
+        self.m.st_ref().const_name(e).is_some_and(|c| self.m.st_ref().names.displays(c, n))
     }
 
-    fn arith_head(&self, e: Expr) -> (String, Vec<Expr>) {
+    fn arith_head(&self, e: Expr) -> (crate::name::Text, Vec<Expr>) {
         let (f, args) = self.m.st_ref().app_args(e);
-        let name = self.m.st_ref().const_name(f).map(|c| self.m.st_ref().names.display(c)).unwrap_or_default();
+        let name = self.m.st_ref().const_name(f).map(|c| self.m.st_ref().names.text(c)).unwrap_or_default();
         (name, args.to_vec())
     }
 
@@ -1015,7 +1015,7 @@ impl<C: Core> Elab<C> {
     }
 
     /// `match_expr`'s view of `e`: the head constant's name and the arguments of `e` without annotations.
-    fn int_head(&mut self, e: Expr) -> (String, Vec<Expr>) {
+    fn int_head(&mut self, e: Expr) -> (crate::name::Text, Vec<Expr>) {
         let e = self.cleanup_annotations(e);
         self.arith_head(e)
     }

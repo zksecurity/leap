@@ -511,7 +511,7 @@ impl Meta {
             structural: self.env.tables.structural.clone(), structural_multi: self.env.tables.structural_multi.clone(), rank, trie,
             visible: Some(visible), loaded: Some(loaded),
             hidden: Vec::new(), hidden_instances: Default::default(), import_all_modules,
-            aux: super::aux::Snapshot::default(), opts: self.project_opts, active: Vec::new(),
+            aux: super::aux::Snapshot::default(), opts: Opts { elab_async: false, ..self.project_opts }, active: Vec::new(),
             local_tolerate_mistyped: Vec::new(),
             unification_hint_scope: Default::default(), hint_overlay: None,
             overlay_red_changes: smallvec::SmallVec::new(), overlay_red_hash: 0, local_instances: Vec::new(), erased: Vec::new(),
@@ -675,6 +675,45 @@ impl Meta {
         assert!(!parent.independent_locals);
         parent.independent_locals = true;
         Self::swap_variables(self, outer);
+    }
+
+    /// Give an isolated `run_in_command_scope` realization its own empty variable arenas (and empty
+    /// free-variable alias table) so sequential API command runs do not grow the outer `Meta`'s
+    /// `fvars`/`ctx_nodes`/`mvars`/`lmvars` forever.
+    pub(crate) fn independent_command_locals(&mut self, outer: &mut Meta) {
+        self.independent_proof_locals(outer);
+        self.st.clear_fvar_aliases();
+    }
+
+    /// Cancel `independent_command_locals` before `restore_realization` if an open handle escaped the
+    /// command scope, so `restore_realization` transfers this scope's variable arenas into the caller.
+    pub(crate) fn keep_command_locals(&mut self) {
+        let parent = self.realization_parent.as_mut().expect("an isolated command scope");
+        parent.independent_locals = false;
+    }
+
+    pub(crate) fn has_no_live_variables(&self) -> bool {
+        self.fvars.len() <= 1 && self.ctx_nodes.len() <= 1 && self.mvars.is_empty() && self.lmvars.is_empty()
+    }
+
+    /// Rewind local scratch terms and clear term-indexed memos once an outer program has no live
+    /// local handles or variables.
+    pub(crate) fn rewind_scratch_terms(&mut self) {
+        self.lasting_persist();
+        crate::shared::clear_map(&mut self.dq.transient);
+        crate::shared::clear_map(&mut self.dq.fun_info);
+        self.caches.clear();
+        self.free_custom_caches.clear();
+        self.free_whnf_memos.clear();
+        self.free_infer_memos.clear();
+        self.syntactic.clear();
+        crate::shared::clear_map(&mut self.closed_let_to_have);
+        self.whnf_memo.clear();
+        self.infer_memo.clear();
+        self.imv_memo.clear(self.imv_epoch(), self.undo_epoch);
+        crate::shared::clear_map(&mut self.pending_norm);
+        self.st.ex.rewind();
+        self.st.lv.rewind();
     }
 
     fn swap_variables(a: &mut Meta, b: &mut Meta) {

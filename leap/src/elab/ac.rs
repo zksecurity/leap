@@ -7,7 +7,7 @@ use super::tactic::Goals;
 use crate::core::Core;
 use crate::expr::{BI, E, Expr};
 use crate::level::{Level, LevelStore};
-use crate::meta::{R, err};
+use crate::meta::R;
 use crate::name::Name;
 
 /// Lean's `PreContext`: an associative operator's instances.
@@ -80,23 +80,10 @@ impl<C: Core> Elab<C> {
         let mut ctx = SimpCtx::new(Vec::new(), cfg);
         ctx.simprocs = false;
         ctx.ac = true;
-        let Some(ng) = self.simp_target(&mut ctx, g)? else {
-            goals.remove(0);
-            return Ok(());
-        };
-        goals[0] = ng;
-        // `MVarId.refl`.
-        let t = self.goal_type(ng);
-        let t = self.m.whnf_r(t)?;
-        let (f, args) = self.m.st_ref().app_args(t);
-        if !self.m.st_ref().is_const_of(f, self.m.k().eq) || args.len() != 3 {
-            return err("ac_rfl: equality expected");
-        }
-        if !self.m.is_def_eq(args[1], args[2])? {
-            return err("ac_rfl: the sides are not equal up to associativity and commutativity");
-        }
-        let r = self.mk_eq_refl(args[1])?;
-        self.m.assign(ng, r);
+        // `applySimpResultToTarget`: a goal that became `True` stays one, and `refl` refuses it.
+        ctx.may_close_goal = false;
+        let g = self.simp_target(&mut ctx, g)?.expect("the goal, which simp may not close");
+        self.mvar_refl(g)?;
         goals.remove(0);
         Ok(())
     }

@@ -22,6 +22,7 @@ pub(super) mod sharing;
 mod normalize;
 pub(super) mod transform;
 mod classify;
+mod arg_kinds;
 mod mark;
 mod apps;
 pub(super) mod debug;
@@ -37,6 +38,7 @@ pub fn register<C: Core>(rt: &mut Rt<H<C>>) {
     normalize::register(rt);
     transform::register(rt);
     classify::register(rt);
+    arg_kinds::register(rt);
     mark::register(rt);
     apps::register(rt);
 }

@@ -185,7 +185,7 @@ fn constructor_prime<C: Core, T: CtorResult>(rt: &mut Rt<H<C>>, e: Obj<lean::Exp
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum ZeroCheck {
+pub(super) enum ZeroCheck {
     True,
     False,
     HasMVar,
@@ -202,7 +202,7 @@ fn always_zero_lean<C: Core>(rt: &mut Rt<H<C>>, level: Ref<lean::Level>) -> R<Ze
 }
 
 /// Evaluate `always_zero` on native store `level` under parameter substitution `ps -> us`, without allocating.
-fn always_zero_native_subst<C: Core>(
+pub(super) fn always_zero_native_subst<C: Core>(
     rt: &mut Rt<H<C>>,
     level: crate::level::Level,
     ps: &[crate::name::Name],
@@ -257,7 +257,7 @@ fn never_zero_native_subst<C: Core>(
 
 /// Native store expression of a constant's raw type whether already materialized (`K_EXPR`) or lazy (`TYPE`),
 /// so fast-path peeling does not depend on whether an earlier module or parser warmup materialized the constant.
-fn native_const_type<C: Core>(rt: &mut Rt<H<C>>, ty: E) -> Option<crate::expr::Expr> {
+pub(super) fn native_const_type<C: Core>(rt: &mut Rt<H<C>>, ty: E) -> Option<crate::expr::Expr> {
     let raw = ty.erase();
     if let Some((k, _)) = raw.external_word() && k & 0xff == super::super::handles::K_EXPR {
         Some(crate::expr::Expr((k >> 32) as u32))

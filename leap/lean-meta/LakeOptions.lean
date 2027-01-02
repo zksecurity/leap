@@ -158,10 +158,21 @@ def withLeapExecutables (ws : Workspace) : Workspace :=
       return exe.file
   ws.addFacetConfig build.toFacetConfig
 
+/-- The installation of Lean in `sysroot` that Lake's builds use. With a C compiler of the system's, a link with Lean's
+own flags names libraries the system need not have (`-lcadical`, `-luv`): the linker script before them has the directory of
+leap's placeholders searched after all others (`link_placeholders`). -/
+def nativesInstall (sysroot : System.FilePath) : BaseIO LeanInstall := do
+  let install ← LeanInstall.get sysroot (collocated := true)
+  let search := sysroot / "lib" / "placeholders" / "search.ld"
+  if !install.customCc || !(← search.pathExists) then return install
+  return { install with
+    linkSharedFlags := #[search.toString] ++ install.linkSharedFlags
+    ccLinkSharedFlags := #[search.toString] ++ install.ccLinkSharedFlags }
+
 /-- The configuration under which the packages' post-update hooks run: they build with `nativesSysroot`, and without Lake's cache. -/
 unsafe def loadConfigForHooks (installPath nativesSysroot : String) : IO LoadConfig := do
   let config ← loadConfigHere installPath
-  let install ← LeanInstall.get (System.FilePath.mk nativesSysroot) (collocated := true)
+  let install ← nativesInstall (System.FilePath.mk nativesSysroot)
   return { config with lakeEnv := { config.lakeEnv with lean := install, lake := .ofLean install, noCache := true } }
 
 /-- Run the post-update hooks of the packages of `ws`, which is unlocked: they can start `lake` in it. -/
@@ -637,17 +648,21 @@ def pluginModule? (ws : Workspace) : LeanLib ⊕ Lake.Module → IO (Option Lake
     if mkModuleInitializationStem name lib.pkg.id? != stem then return none
     return if ← isLinked ws lib name then some {lib, name} else none
 
-/-- The plugins of library `lib`, in the order in which Lean loads them: each with its name, whether it is Lean code of the
+/-- The plugins `plugins` of package `pkg`, in the order in which Lean loads them: each with its name, whether it is Lean code of the
 workspace and, when Lean loads that, the module whose initializer runs, with its file. -/
-def pluginsJ (ws : Workspace) (lib : LeanLib) : IO Json :=
-  Json.arr <$> lib.plugins.mapM fun target => do
-    let dynlib := leanDynlib? ws lib.pkg target.key
+def pluginsOfJ (ws : Workspace) (pkg : Package) (plugins : TargetArray Lake.Dynlib) : IO Json :=
+  Json.arr <$> plugins.mapM fun target => do
+    let dynlib := leanDynlib? ws pkg target.key
     let module ← dynlib.bindM (pluginModule? ws)
     return Json.mkObj [
       ("name", toJson (toString target.key)),
       ("lean", toJson dynlib.isSome),
       ("module", toJson <| module.map fun mod =>
         Json.mkObj [("name", toJson mod.name.toString), ("file", toJson mod.leanFile.toString)])]
+
+/-- The plugins of library `lib`, in the order in which Lean loads them. -/
+def pluginsJ (ws : Workspace) (lib : LeanLib) : IO Json :=
+  pluginsOfJ ws lib.pkg lib.plugins
 
 /-- A job with the trace of what Lake's builds of the modules `mods` depend on, which builds no Lean code: for each of them and of the
 modules that they import, its source and what `Module.recFetchPreSetup` hashes, with what its library needs first and loads. A plugin
@@ -774,6 +789,17 @@ def globJ : Lake.Glob → Json
   | .submodules n => Json.mkObj [("kind", "submodules"), ("name", n.toString)]
   | .andSubmodules n => Json.mkObj [("kind", "andSubmodules"), ("name", n.toString)]
 
+/-- What library `lib` needs first (`neededTargets`), of what can be Lean code of a workspace (`leanTarget?`): each target with its package
+and its facet. One of the library's own package is without the package, whose key has its place in the workspace that is loaded now. -/
+def neededTargetsJ (lib : LeanLib) : Json :=
+  let target (owner name : Name) (facet? : Option Name) :=
+    let owner? := if owner.isAnonymous || owner == lib.pkg.keyName then none else some owner.toString
+    Json.mkObj [("package", toJson owner?), ("name", toJson name.toString), ("facet", toJson (facet?.map (·.toString)))]
+  Json.arr <| (neededTargets lib).filterMap fun key => match (key : BuildKey) with
+    | .packageTarget owner name => some (target owner name none)
+    | .facet (.packageTarget owner name) facet => some (target owner name (some facet))
+    | _ => none
+
 def pkgConfigJ (pkg : Package) (lakeOpts : NameMap String) : Json :=
   let customDecls := pkg.targetDecls.filterMap fun d =>
     if d.kind.isAnonymous then some d.name.toString else none
@@ -784,7 +810,10 @@ def pkgConfigJ (pkg : Package) (lakeOpts : NameMap String) : Json :=
     ("globs", Json.arr (lib.config.globs.map globJ)),
     ("precompileModules", toJson lib.config.precompileModules),
     ("precompileImports", toJson lib.config.precompileImports),
+    ("precompileLibrary", toJson lib.config.precompileLibrary),
+    ("isPlugin", toJson lib.isPlugin),
     ("hasExtraDeps", toJson (!lib.config.needs.isEmpty || !lib.extraDepTargets.isEmpty)),
+    ("needs", neededTargetsJ lib),
     ("elabOnlyDefault", toJson (lib.defaultFacets.all (· == LeanLib.elabArtsFacet))),
     ("customNativeFacet", toJson (customNativeFacet? (lib.nativeFacets false))),
     ("lean", leanCfgJ lib.config.toLeanConfig)
@@ -795,6 +824,7 @@ def pkgConfigJ (pkg : Package) (lakeOpts : NameMap String) : Json :=
     ("root", toJson exe.config.root.toString),
     ("exeName", toJson exe.config.exeName),
     ("hasExtraDeps", toJson (!exe.config.needs.isEmpty || !exe.config.extraDepTargets.isEmpty)),
+    ("needs", neededTargetsJ exe.toLeanLib),
     ("supportInterpreter", toJson exe.supportInterpreter),
     ("sharedLean", toJson exe.sharedLean),
     ("exeOnlyLinkArgs", toJson exe.exeOnlyLinkArgs),
@@ -806,16 +836,12 @@ def pkgConfigJ (pkg : Package) (lakeOpts : NameMap String) : Json :=
     ("src", depSrcJ d.src?),
     ("opts", nameMapStrJ d.opts)
   ]
-  -- Whether a library or executable may need Lean code of the workspace, which this package alone doesn't tell of another's target.
-  let mayNeedLean := (pkg.leanLibs ++ pkg.leanExes.map (·.toLeanLib)).any fun lib => (neededTargets lib).any fun key =>
-    match (key : BuildKey) with
-    | .packageTarget owner name | .facet (.packageTarget owner name) _ =>
-      !owner.isAnonymous || (pkg.findLeanExe? name).isSome || (pkg.findLeanLib? name).isSome
-    | _ => true
   Json.mkObj [
     ("pkgDir", toJson pkg.dir.toString),
     ("relConfigFile", toJson pkg.relConfigFile.toString),
     ("lakeOpts", nameMapStrJ lakeOpts),
+    -- The package's place in the workspace, which its configuration can look at (`__name__`): the root's is the same in each.
+    ("place", toJson <| match pkg.keyName with | .num _ 0 => "0" | name => name.toString),
     ("pkg", Json.mkObj [
       ("origName", toJson pkg.origName.toString),
       ("bootstrap", toJson pkg.bootstrap),
@@ -830,7 +856,6 @@ def pkgConfigJ (pkg : Package) (lakeOpts : NameMap String) : Json :=
       ("precompileImports", toJson pkg.precompileImports),
       ("moreGlobalServerArgs", toJson pkg.moreGlobalServerArgs),
       ("hasExtraDepTargets", toJson (!pkg.extraDepTargets.isEmpty)),
-      ("mayNeedLean", toJson mayNeedLean),
       ("hasExternLibs", toJson (!pkg.externLibs.isEmpty)),
       ("hasNativeExeMeta", toJson true),
       ("enableArtifactCache", toJson pkg.enableArtifactCache?),
@@ -920,7 +945,7 @@ with the same workspace configuration while loading the workspace under the shar
 ambient process environment. -/
 unsafe def withNativesSysroot (ws : Workspace) (nativesSysroot : System.FilePath)
     (sdkLibDir? : Option System.FilePath := none) : IO Workspace := do
-  let install ← LeanInstall.get nativesSysroot (collocated := true)
+  let install ← nativesInstall nativesSysroot
   let install := match sdkLibDir? with
     | some dir =>
       if !install.customCc then
@@ -933,17 +958,14 @@ unsafe def withNativesSysroot (ws : Workspace) (nativesSysroot : System.FilePath
     | none => install
   return { ws with lakeEnv := { ws.lakeEnv with lean := install, lake := .ofLean install, noCache := true } }
 
-/-- Lake owns the object and executable traces. When prebuilt `objects` are supplied (direct LLVM),
-the module object facets return them directly without invoking a C compiler; otherwise the C
-sources are checked side outputs of Leap's build, so fetching `cFacet` never invokes a Lean frontend. -/
+/-- Lake owns the executable trace and links prebuilt direct-LLVM objects alongside any external
+targets (`extern_lib`, `moreLinkObjs`, `moreLinkLibs`) without invoking a C compiler on Lean modules. -/
 private structure ExecutableBuild where
   root : String
   file : String
   dir : System.FilePath
-  sources : Array (String × System.FilePath) := #[]
-  objects : Array (String × System.FilePath) := #[]
+  objects : Array (String × System.FilePath)
   checked : Array String
-  jobs : Nat
   checkOnly : Bool
   checker : System.FilePath
   sdkLibDir : Option System.FilePath := none
@@ -952,53 +974,25 @@ private structure ExecutableBuild where
 private def executableWorkspace (ws : Workspace) (cfg : ExecutableBuild)
     (uncheckedObjs : IO.Ref (Std.HashSet System.FilePath)) : IO Workspace := do
   let checked := Std.HashSet.ofArray cfg.checked
-  if !cfg.objects.isEmpty then
-    let objects := Std.HashMap.ofArray cfg.objects
-    let prebuilt (facet : Name) [FamilyOut FacetOut facet System.FilePath] (label : String) :
-        ModuleFacetConfig facet :=
-      mkFacetJobConfig fun mod => do
-        let some file := objects[mod.name.toString]?
-          | error s!"no compiled object for {mod.name}"
-        unless checked.contains mod.name.toString do
-          uncheckedObjs.modify (·.insert file)
-        Job.async do
-          newTrace s!"{mod.name}:{label}"
-          addTrace (← computeTrace file)
-          addLeanTrace
-          return file
-    return ((((((ws.addModuleFacetConfig (prebuilt Lake.Module.oFacet "o"))
-      |>.addModuleFacetConfig (prebuilt Lake.Module.coFacet "c.o"))
-      |>.addModuleFacetConfig (prebuilt Lake.Module.oExportFacet "o.export"))
-      |>.addModuleFacetConfig (prebuilt Lake.Module.coExportFacet "c.o.export"))
-      |>.addModuleFacetConfig (prebuilt Lake.Module.oNoExportFacet "o.noexport"))
-      |>.addModuleFacetConfig (prebuilt Lake.Module.coNoExportFacet "c.o.noexport"))
-  let sources := Std.HashMap.ofArray cfg.sources
-  let c : ModuleFacetConfig Lake.Module.cFacet :=
+  let objects := Std.HashMap.ofArray cfg.objects
+  let prebuilt (facet : Name) [FamilyOut FacetOut facet System.FilePath] (label : String) :
+      ModuleFacetConfig facet :=
     mkFacetJobConfig fun mod => do
-      let some file := sources[mod.name.toString]?
-        | error s!"no checked C source for {mod.name}"
+      let some file := objects[mod.name.toString]?
+        | error s!"no compiled object for {mod.name}"
+      unless checked.contains mod.name.toString do
+        uncheckedObjs.modify (·.insert file)
       Job.async do
-        newTrace s!"{mod.name}:c"
+        newTrace s!"{mod.name}:{label}"
         addTrace (← computeTrace file)
         addLeanTrace
         return file
-  let active ← IO.mkRef (#[] : Array (Job System.FilePath))
-  let compile : ModuleFacetConfig Lake.Module.coExportFacet :=
-    mkFacetJobConfig fun mod => do
-      let jobs ← active.get
-      if jobs.size >= cfg.jobs then
-        let some first := jobs[0]? | error "expected a positive job count"
-        let _ ← first.wait
-        active.set (jobs.extract 1 jobs.size)
-      let pkg := mod.pkg
-      let pkg := { pkg with config := { pkg.config with irDir := cfg.dir / "ir" } }
-      let mod' := {mod with lib := {mod.lib with pkg}}
-      unless checked.contains mod.name.toString do
-        uncheckedObjs.modify (·.insert mod'.coExportFile)
-      let job ← Lake.Module.coExportFacetConfig.run mod'
-      active.modify (·.push job)
-      return job
-  return (ws.addModuleFacetConfig c).addModuleFacetConfig compile
+  return ((((((ws.addModuleFacetConfig (prebuilt Lake.Module.oFacet "o"))
+    |>.addModuleFacetConfig (prebuilt Lake.Module.coFacet "c.o"))
+    |>.addModuleFacetConfig (prebuilt Lake.Module.oExportFacet "o.export"))
+    |>.addModuleFacetConfig (prebuilt Lake.Module.coExportFacet "c.o.export"))
+    |>.addModuleFacetConfig (prebuilt Lake.Module.oNoExportFacet "o.noexport"))
+    |>.addModuleFacetConfig (prebuilt Lake.Module.coNoExportFacet "c.o.noexport"))
 
 /-- Check the actual object inputs, including external targets, before asking
 Lake to link. A refusal is distinct from a compiler or linker failure. -/
@@ -1039,8 +1033,7 @@ unsafe def executable (ws : Workspace) (kit input out : System.FilePath) : IO Un
   let refuse := fun (why : String) => IO.FS.writeFile out (Json.mkObj [("reason", toJson why)]).compress
   if exe.supportInterpreter then return ← refuse "the target requests interpreter support"
   if exe.sharedLean then return ← refuse "the target requires shared Lean libraries"
-  let checkMods := if !cfg.objects.isEmpty then cfg.objects else cfg.sources
-  for (name, _) in checkMods do
+  for (name, _) in cfg.objects do
     let some mod := (if name == cfg.root then some exe.root else ws.findModule? name.toName)
       | return ← refuse s!"cannot resolve the native target for {name}"
     if mod.backend == .llvm then return ← refuse s!"{name} uses the LLVM backend"
@@ -1467,6 +1460,8 @@ unsafe def workspaceMeta (ws : Workspace) (out keep nativesSysroot nativesOut : 
         ("serverOptions", libServerSettingsJ frontend lib),
         ("precompile", toJson lib.precompileModules),
         ("precompileImports", toJson lib.precompileImports),
+        ("precompileLibrary", toJson lib.config.precompileLibrary),
+        ("isPlugin", toJson lib.isPlugin),
         ("allowNonModules", toJson lib.allowNonModules),
         ("requiresModuleSystem", toJson lib.requiresModuleSystem),
         ("hasNatives", toJson (hasNatives lib)),
@@ -1511,6 +1506,7 @@ unsafe def workspaceMeta (ws : Workspace) (out keep nativesSysroot nativesOut : 
     ("elabOnlyTargets", toJson elabOnlyMods),
     ("rootLeanOptions", leanOptionsJ frontend ws.leanOptions),
     ("rootLeanArgs", toJson ws.leanArgs),
+    ("rootPlugins", ← pluginsOfJ ws ws.root ws.root.plugins),
     ("moreGlobalServerArgs", toJson ws.root.moreGlobalServerArgs),
     ("rootServerOptions", leanOptionsJ frontend ws.serverOptions),
     ("pkgConfigs", Json.arr pkgConfigs)

@@ -267,7 +267,7 @@ impl<C: Core> Elab<C> {
                     FieldVal::Source(e) => TraceField::Source(*e),
                     FieldVal::Proj(i) => {
                         let parent = &lifted[*i];
-                        TraceField::Proj(parent.stx.clone(), parent.parent, parent.ident.ident_name().expect("parent field"))
+                        TraceField::Proj(parent.stx.clone(), parent.parent, parent.ident.get_id())
                     }
                     FieldVal::Nested { fields, sources, .. } => {
                         let stx = self.nested_struct_syntax(&field.ident, fields, &[], &Syntax::node(self.k.null, vec![]));
@@ -577,7 +577,7 @@ impl<C: Core> Elab<C> {
     }
 
     fn nested_struct_syntax(&mut self, ident: &Syntax, fields: &[Syntax], sources: &[ExplicitSource], ellipsis: &Syntax) -> Syntax {
-        let name = ident.ident_name().expect("a normalized field name");
+        let name = ident.get_id();
         let projected = sources.iter().map(|source| {
             let mut proj_name = Syntax::ident(name);
             proj_name.1 = source.stx.synth_info();
@@ -640,7 +640,7 @@ impl<C: Core> Elab<C> {
         let stx = parent_field.stx.clone();
         let v = self.elab_ensuring(&stx, Some(pt))?;
         if let Some(proj) = proj {
-            let field = parent_field.ident.ident_name().expect("a parent field");
+            let field = parent_field.ident.get_id();
             self.push_info_leaf(super::info_tree::Info::Field { proj, field, lctx: self.m.lctx(), val: v, stx: parent_field.ident.clone() });
         }
         let v = self.m.instantiate_mvars(v);
@@ -1166,101 +1166,6 @@ impl<C: Core> Elab<C> {
             }
         }
         self.log_at(stx, super::log::Severity::Error, message)
-    }
-}
-
-impl<C: Core> Elab<C> {
-    /// Lean's builtin macros of `structInst`, the latest first: `expandStructInstFields` (each field that is an
-    /// abbreviation or has binders, a type, equations or `private` written `x := v`), else
-    /// `expandStructInstExpectedType` (`{ … : T }` as `({ … } : T)`); `None` when neither applies.
-    pub(in crate::elab) fn struct_inst_macro(&mut self, stx: &Syntax) -> R<Option<Syntax>> {
-        let scope = self.fresh_macro_scope();
-        if let Some(expanded) = self.with_macro_scope(scope, |me| me.expand_struct_inst_fields(stx))? {
-            return Ok(Some(expanded));
-        }
-
-        // Each builtin macro attempt has its own scope, even when it declines.
-        let scope = self.fresh_macro_scope();
-        let ascr = stx.arg(4);
-        if ascr.nargs() == 0 {
-            return Ok(None);
-        }
-        let inner = stx.set_arg(4, Syntax::node(self.k.null, vec![]));
-        let expanded = self.with_macro_scope(scope, |me| me.stx_with_info(stx.synth_info(),
-            r#"(Lean.Parser.Term.typeAscription (Lean.Parser.Term.hygienicLParen "(" (hygieneInfo `[anonymous])) $e ":" (null $t) ")")"#,
-            &[("e", One(inner)), ("t", One(ascr.arg(1)))],
-        ));
-        Ok(Some(expanded))
-    }
-
-    fn expand_struct_inst_fields(&mut self, stx: &Syntax) -> R<Option<Syntax>> {
-        let fields_stx = stx.arg(2);
-        let list = fields_stx.arg(0);
-        let mut changed = false;
-        let mut args = Vec::new();
-        for f in list.args().iter().step_by(2) {
-            let rest = f.arg(1);
-            let expanded = rest.nargs() > 0
-                && rest.arg(0).nargs() == 0
-                && rest.arg(1).nargs() == 0
-                && rest.arg(2).kind() == self.k.struct_inst_field_def
-                && rest.arg(2).arg(1).nargs() == 0;
-            if expanded {
-                args.push(f.clone());
-                continue;
-            }
-            let val = if rest.nargs() == 0 {
-                // An abbreviation `{ x }`.
-                let id = f.arg(0).arg(0);
-                if !id.is_ident() || f.arg(0).arg(1).nargs() > 0 {
-                    return self.with_ref(&f.arg(0), |_| err("unsupported structure instance field abbreviation, expecting identifier"));
-                }
-                id
-            } else {
-                let Some(val) = self.expand_struct_inst_field(f, &rest) else { return Ok(None) };
-                val
-            };
-            let field = self.stx_with_info(f.synth_info(), r#"(Lean.Parser.Term.structInstField $lval
-                (null (null) (null) (Lean.Parser.Term.structInstFieldDef ":=" (null) $v)))"#,
-                &[("lval", One(f.arg(0))), ("v", One(val))]);
-            args.push(field);
-            changed = true;
-        }
-        if changed {
-            let mut comma = Syntax::atom(", ");
-            comma.1 = stx.synth_info();
-            let list = Syntax::sep(self.k.null, args, comma);
-            return Ok(Some(stx.set_arg(2, fields_stx.set_arg(0, list))));
-        }
-        Ok(None)
-    }
-
-    /// Lean's `expandStructInstField`: ascribe the body, apply its visibility, then add the field binders.
-    fn expand_struct_inst_field(&mut self, field: &Syntax, rest: &Syntax) -> Option<Syntax> {
-        let decl = rest.arg(2);
-        let (private, mut val) = if decl.kind() == self.k.struct_inst_field_def {
-            (decl.arg(1).nargs() > 0, decl.arg(2))
-        } else if decl.kind() == self.k.struct_inst_field_eqns {
-            (decl.arg(0).nargs() > 0, self.expand_match_alts_into_match(field, &decl.arg(1), false))
-        } else {
-            return None;
-        };
-        let info = field.synth_info();
-        let ty = rest.arg(1);
-        if ty.nargs() > 0 {
-            val = self.stx_with_info(info, r#"(Lean.Parser.Term.typeAscription
-                (Lean.Parser.Term.hygienicLParen "(" (hygieneInfo `[anonymous])) $v ":" (null $t) ")")"#,
-                &[("v", One(val)), ("t", One(ty.arg(0).arg(1)))]);
-        }
-        if private {
-            val = self.stx_with_info(info, r#"(Lean.Parser.Term.privateDecl "private_decl%" $v)"#, &[("v", One(val))]);
-        }
-        let binders = rest.arg(0);
-        if binders.nargs() > 0 {
-            val = self.stx_with_info(info, r#"(Lean.Parser.Term.fun "fun" (Lean.Parser.Term.basicFun (null $bs*) (null) "=>" $v))"#,
-                &[("bs", Many(binders.args().to_vec())), ("v", One(val))]);
-        }
-        Some(val)
     }
 }
 

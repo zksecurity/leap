@@ -1,0 +1,5 @@
+name = "interface"
+defaultTargets = ["Interface"]
+
+[[lean_lib]]
+name = "Interface"

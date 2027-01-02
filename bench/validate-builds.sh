@@ -45,11 +45,8 @@ file_build() {
   # first-use build's startup faults in what a learned one reads at once.
   local lists=$HOME/.cache/leap/startup-files
   python3 -B "$(dirname "$0")/startup-lists.py" snapshot "$lists" > "$d.lists-before"
-  PEAK=$d.peak SAMPLER=$(dirname "$0")/cgroup-anon-peak.py XDG_RUNTIME_DIR=/run/user/$(id -u) \
-    BENCH_CPUS=$cpus LEAP_TOOLCHAIN=$s/deps/leap/$name LEAP_LEAN_PATH="$(cat "$s/verif-elab/$p-env/lean-path.txt"):$image" \
-    python3 -B "$(dirname "$0")/window.py" --cpus "$cpus" --events instructions:u "$d.window.json" taskset -c "$cpus" /usr/bin/systemd-run --user --scope --slice="$(python3 -B "$(dirname "$0")/caller_slice.py")" -q --collect -p MemoryAccounting=yes bash -c \
-    'python3 -B "$SAMPLER" "/sys/fs/cgroup$(cut -d: -f3- /proc/self/cgroup)/memory.stat" "$PEAK" & sampler=$!
-     "$@"; status=$?; kill $sampler; wait $sampler; exit $status' _ \
+  BENCH_CPUS=$cpus LEAP_TOOLCHAIN=$s/deps/leap/$name LEAP_LEAN_PATH="$(cat "$s/verif-elab/$p-env/lean-path.txt"):$image" \
+    bash "$(dirname "$0")/sampled.sh" "$d.peak" "$cpus" --events instructions:u "$d.window.json" -- \
     "$bin" build "${checkout[$p]}" "$deps" "$s/verif-elab/$p-env/modules" "$s/verif-elab/$p-env/meta" "$s/parse/stock/$p/export.jsonl" \
     "$d" "$@" > "$d.log" 2>&1 || echo "build failed: $p" >> "$d.log"
   python3 -B "$(dirname "$0")/startup-lists.py" snapshot "$lists" > "$d.lists-after"
@@ -100,12 +97,14 @@ files_part() {
     [ "$warm_lanes" -gt 0 ] || [ ! -s "$warm/$p-warm/status.jsonl" ] || warm_lanes=1
     python3 - "$dest/wall.json" "$dest.window.json" "$warm/$p-warm.window.json" \
       "$cold_lanes" "$warm_lanes" "$("$(dirname "$0")/cpu-id.sh")" "${LEAP_BUILD_LANES:-}" \
-      "$(cat "$dest.startup-list")" "$(cat "$warm/$p-warm.startup-list" 2>/dev/null)" <<'PY'
+      "$(cat "$dest.startup-list")" "$(cat "$warm/$p-warm.startup-list" 2>/dev/null)" "$dest/memory.json" "$warm/$p-warm/memory.json" <<'PY'
 import json, os, sys
-path, cold, warm, lanes, warm_lanes, cpu, forced, startup_list, warm_startup_list = sys.argv[1:]
+path, cold, warm, lanes, warm_lanes, cpu, forced, startup_list, warm_startup_list, *memory = sys.argv[1:]
+peak, warm_peak = (json.load(open(m)).get('peakCgroup') if os.path.exists(m) else None for m in memory)
 cold = json.load(open(cold))
 warm = json.load(open(warm)) if os.path.exists(warm) else None
 json.dump({'wall': cold['wallSeconds'], 'warm': warm and warm['wallSeconds'], 'lanes': int(lanes),
+           'peakCgroup': peak, 'warmPeakCgroup': warm_peak,
            'warmLanes': int(warm_lanes) if warm else None, 'forcedLanes': bool(forced),
            'startupList': startup_list, 'warmStartupList': warm_startup_list if warm else None,
            'width': cold['cpus']['count'], 'cpus': cold['cpus']['list'], 'cpu': cpu, 'window': cold, 'warmWindow': warm}, open(path, 'w'))

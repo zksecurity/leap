@@ -279,3 +279,4 @@ IO.Process.Output as IoProcessOutput
 Lean.Meta.Tactic.BVDecide.External.TimedOut as BvTimedOut
 Lean.Meta.Match.AltParamInfo as MatchAltParamInfo
 Lean.Meta.Match.Splitter as MatchSplitter
+Lean.Parser.InputContext as InputContext

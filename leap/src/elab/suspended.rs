@@ -9,8 +9,7 @@ use std::mem::{replace, take};
 pub(super) struct SuspendedDeclaration<C: Core> {
     decl_name: Name,
     decl_short: Name,
-    level_names: Vec<Name>,
-    scope_level_names: Vec<Name>,
+    level_names: super::level_names::LevelNames,
     next_param_idx: u32,
     section_fvars: Vec<(Name, Expr)>,
     decl_doc_lctx: Option<(crate::meta::Ctx, u64)>,
@@ -68,7 +67,6 @@ impl<C: Core> Elab<C> {
             decl_name: replace(&mut self.decl_name, Name::ANON),
             decl_short: replace(&mut self.decl_short, Name::ANON),
             level_names: take(&mut self.level_names),
-            scope_level_names: take(&mut self.scope_level_names),
             next_param_idx: replace(&mut self.next_param_idx, 1),
             section_fvars: take(&mut self.section_fvars),
             decl_doc_lctx: take(&mut self.decl_doc_lctx),
@@ -119,7 +117,6 @@ impl<C: Core> Elab<C> {
         self.decl_name = outer.decl_name;
         self.decl_short = outer.decl_short;
         self.level_names = outer.level_names;
-        self.scope_level_names = outer.scope_level_names;
         self.next_param_idx = outer.next_param_idx;
         self.section_fvars = outer.section_fvars;
         self.decl_doc_lctx = outer.decl_doc_lctx;

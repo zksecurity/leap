@@ -3208,7 +3208,16 @@ fn elab_command_of<C: Core>(rt: &mut Rt<H<C>>, syntax: Ref<'_, lean::Syntax>, cc
     let check_deprecated = crate::elab::DeprecationCheck::of_lean_index(cctx.check_deprecated());
     // The command goes on in the caller's quotation context, from its state's contexts and macro scopes, and the state gets
     // those after it.
-    let module = rt.elab().module;
+    if super::env::in_active_import_root(rt) {
+        let env = csref.with_value(rt, |st| st.env().to_owned());
+        let checked = super::env::Env::of(env.borrow())?;
+        let main_mod = super::syntax::native_name_ref(&mut rt.host, checked.main_module());
+        let is_mod = checked.is_module();
+        let el = rt.elab();
+        el.main_module = Some(main_mod);
+        el.module_file = is_mod;
+    }
+    let module = rt.elab().main_module();
     let (caller, reader) = {
         use crate::elab::hygiene::{enter_command_state, CommandQuotation, Contexts};
         let state = csref.get_owned();
@@ -3232,7 +3241,7 @@ fn elab_command_of<C: Core>(rt: &mut Rt<H<C>>, syntax: Ref<'_, lean::Syntax>, cc
         m.replace_core_budget((now, outer_budget.1));
         outer_budget
     };
-    let outer_indices = state::replace_projection_counters(rt, (0, 0));
+    let outer_indices = state::replace_projection_counters(rt, Default::default());
     let command = std::mem::replace(&mut rt.host.command, false);
     let lean_frames = std::mem::replace(&mut rt.host.lean_frames, 0);
     // The caller's `suppressElabErrors` and `checkDeprecated` (`Command.Context`) are the command's.
@@ -3246,7 +3255,11 @@ fn elab_command_of<C: Core>(rt: &mut Rt<H<C>>, syntax: Ref<'_, lean::Syntax>, cc
     let outer_meta_settings = rt.elab().m.engine().save_command_settings();
     // A declaration can be elaborated inside a tactic via liftCommandElabM.
     // Its reset must not freeze the caller's unfinished frames or consume its holes.
-    let enabled = rt.elab().info.enabled;
+    let enabled = if super::env::in_active_import_root(rt) {
+        csref.with_value(rt, |st| st.info_state().enabled())
+    } else {
+        rt.elab().info.enabled
+    };
     let outer_info = std::mem::take(&mut rt.elab().info);
     rt.elab().info.enabled = enabled;
     let caller_scopes = super::scopes::enter_state(rt, csref);
@@ -3289,7 +3302,7 @@ fn elab_command_of<C: Core>(rt: &mut Rt<H<C>>, syntax: Ref<'_, lean::Syntax>, cc
     })?;
     scopes?;
     messages?;
-    match r? {
+    let out = match r? {
         Ok(Some(report)) => match entry {
             CommandEntry::Command => super::kernel_exception::log(rt, syntax, cctx, csref, &report),
             CommandEntry::Declaration => {
@@ -3299,7 +3312,26 @@ fn elab_command_of<C: Core>(rt: &mut Rt<H<C>>, syntax: Ref<'_, lean::Syntax>, cc
         },
         Ok(None) => Ok(Obj::<IoResult<Any>>::ok(Obj::scalar(0))),
         Err(ex) => ex_result(rt, ex),
+    }?;
+    if rt.elab().owns_command_locals
+        && super::env::in_active_import_root(rt)
+        && super::host_idle_for_reset(rt)
+        && {
+            rt.host.hs.forget_variable_memos();
+            rt.host.hs.sweep_unused_local_entries();
+            rt.host.hs.has_no_open_local_handles(rt.host.elab_ref().m.st_ref())
+        }
+    {
+        super::env::realize::trace_session_reset("between_command_reset");
+        super::messages::freeze(rt);
+        rt.host.sync.end_declaration();
+        rt.host.hs.forget_variable_conversions();
+        rt.host.info_projection = None;
+        rt.host.info_history = Default::default();
+        rt.elab().m.reset_command_variables();
+        rt.elab().bump_reset_generation();
     }
+    Ok(out)
 }
 
 /// The command `stx` elaborated for the Lean caller of `elab_command` (its arguments `a`), in the namespace and
@@ -3312,11 +3344,15 @@ fn forwarded_command<C: Core>(rt: &mut Rt<H<C>>, _syntax: Ref<'_, lean::Syntax>,
     // The command elaborates in the caller's environment: what Lean code added that it no longer sees is gone
     // (`#eval` runs its action after dropping its `_eval`; the engine does not see its constants, `enter_caller`), and
     // the command's epochs descend from that environment's, so that none of them brings it back.
-    let (command_exporting, env_exts) = {
+    let (command_exporting, env_exts, env_header) = {
         let checked = super::env::Env::of(env.borrow())?;
         super::env::select_constants_epoch(rt, checked);
         super::layers::select_environment(rt, checked.epoch(), super::layers::Selection::After(0)).map_err(lean_rt::interp::Trap)?;
-        (checked.exporting(), super::env::State::of(checked.exts()))
+        (
+            checked.exporting(),
+            super::env::State::of(checked.exts()),
+            super::env::in_active_import_root(rt).then(|| super::env::State::of(checked.kernel().field(7))),
+        )
     };
     // In the caller's scopes (`Command.State.scopes`), which Lean code may have changed (`withWeakNamespace`,
     // `withScope`, `modifyScope`, the commands it ran).
@@ -3339,7 +3375,7 @@ fn forwarded_command<C: Core>(rt: &mut Rt<H<C>>, _syntax: Ref<'_, lean::Syntax>,
     let layer = super::layers::enter(rt);
     let r = super::env::with_forwarded_declarations(rt, consts0, |rt| {
         super::overlay::with(rt, env, |rt| {
-            super::env::with_forwarded_extensions(rt, env_exts, |rt| {
+            super::env::with_forwarded_extensions(rt, env_exts, env_header, |rt| {
                 super::options::with_native_from(rt, outer_options, opts, |rt| {
                     let el = rt.elab();
                     // In the caller's environment's scope, public when it `isExporting` (`withExporting`).
@@ -3374,7 +3410,7 @@ fn forwarded_command<C: Core>(rt: &mut Rt<H<C>>, _syntax: Ref<'_, lean::Syntax>,
     });
     rt.elab().info_readers -= 1;
     let layer = super::layers::leave(rt, layer);
-    let (r, states) = r?;
+    let (r, states, header) = r?;
     // The parser state changes as the command returns (`elabCommand`): what it registered is in force for the Lean
     // code's next commands and for the native elaborator's.
     let e = rt.elab();
@@ -3397,7 +3433,7 @@ fn forwarded_command<C: Core>(rt: &mut Rt<H<C>>, _syntax: Ref<'_, lean::Syntax>,
     // that goes back to an earlier environment drops it, as it drops what Lean code adds (`withoutModifyingEnv`, a
     // docstring's examples). Lean code's parser extension takes up the syntax it declared.
     let added: Vec<crate::name::Name> = rt.elab().effects.consts[consts0..].iter().map(|c| c.name).collect();
-    let epoch = super::env::forwarded_effects(rt, before, &added, states, csref)?;
+    let epoch = super::env::forwarded_effects(rt, before, &added, states, header, csref)?;
     if let Some(layer) = layer {
         super::env::bind_record_layer_at(rt, layer, epoch);
     }
@@ -3479,10 +3515,10 @@ fn enter_auto_bound<C: Core>(rt: &mut Rt<H<C>>, tctx: Ref<'_, lean::TermContext>
 /// it changed of them goes back there.
 fn with_term_levels<C: Core, T>(rt: &mut Rt<H<C>>, tsref: Ref<'_, StRef<lean::TermState>>, f: impl FnOnce(&mut Rt<H<C>>) -> T) -> T {
     let names = super::frame::decode_levels(rt, tsref.get_owned().borrow().level_names());
-    let saved = std::mem::replace(&mut rt.elab().level_names, names.clone());
+    let outer = rt.elab().enter_level_names_of_lean(names.clone());
     let result = f(rt);
-    if rt.elab().level_names != names {
-        let current = rt.elab().level_names.clone();
+    if rt.elab().level_names[..] != names[..] {
+        let current = rt.elab().level_names.to_vec();
         let levels = super::frame::encode_levels(rt, &current);
         tsref.modify(rt, |st| {
             let mut st = st.into_mut();
@@ -3490,7 +3526,7 @@ fn with_term_levels<C: Core, T>(rt: &mut Rt<H<C>>, tsref: Ref<'_, StRef<lean::Te
             (st.into_obj(), ())
         }).expect("the term state holds the level names Lean code set");
     }
-    rt.elab().level_names = saved;
+    rt.elab().level_names = outer;
     result
 }
 

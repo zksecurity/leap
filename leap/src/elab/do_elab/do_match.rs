@@ -43,10 +43,8 @@ impl<C: Core> Elab<C> {
                 }
             }
             // The new `match` keeps `generalizing` and the motive, not `(dependent := …)`.
-            let mut args = stx.args().to_vec();
-            args[1] = self.null(vec![]);
-            args[4] = self.null(sep);
-            let s = Syntax::node(stx.kind(), args);
+            let s = stx.set_arg(1, self.null(vec![])).set_arg(4, self.null(sep));
+            let s = Syntax::node(stx.kind(), s.args().to_vec());
             let e = self.with_macro_expansion_info(stx, &s, |me| me.elab_do_elem(ctx, &s, dec, true))?;
             return Ok(self.mk_save_info_annotation(e));
         }

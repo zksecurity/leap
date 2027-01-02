@@ -1,0 +1,1 @@
+- Different unknowns in one error message have different numbers, also those of a pattern that is refused ([#1767](https://github.com/zksecurity/leap/issues/1767)).

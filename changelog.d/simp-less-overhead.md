@@ -1,0 +1,1 @@
+- `simp` and `grind` spend less on bookkeeping: names are compared without making a text of each, and whether a set of simprocs is the default one is found out once.

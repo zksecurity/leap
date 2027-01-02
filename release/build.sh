@@ -6,6 +6,16 @@
 # base every build runs on. The build names no release: release/publish.py gives it its tag when it publishes it, so a
 # build serves whatever tag it is published as.
 #
+# Two-step mode (used when the same job builds the toolchain set before packaging so Cargo compiles `target/measure`
+# once):
+#   release/build.sh --build-cargo SRC CARGO_OUT
+#     Starts from no `target/measure`, runs the exact `cargo build --locked --profile measure -v` build, and writes
+#     CARGO_OUT/cargo-build.log and CARGO_OUT/cargo-state.json (revision, platform, recorded build environment, and
+#     SHA-256 of the three binaries).
+#   release/build.sh --from-cargo CARGO_OUT SRC SET OUT
+#     Verifies the checkout, platform, recorded build environment, and binary SHA-256s against CARGO_OUT/cargo-state.json,
+#     reuses `target/measure` and CARGO_OUT/cargo-build.log, and packages the release into OUT.
+#
 # The tarball's directory leap-COMMIT-PLATFORM/:
 #   bin/leap          symlink to leap-elab (`bin/lean`, `bin/lake` and `bin/leanchecker` likewise); leap-elab dispatches on argv[0],
 #                     finds its release root from its own executable path, and configures ELAN_HOME and LLVM tools
@@ -17,7 +27,7 @@
 #   programs/         pre-built helper program artifacts (`LakeOptions` resolver and `LeapServer` LSP adapter)
 #   bin/leantar       stock's, at the place under `lean --print-prefix` where Mathlib's `lake exe cache` runs it
 #   toolchain/        SET, which the installation links as leap's toolchain set (~/.cache/leap/toolchains/NAME)
-#   sysroot/          the LLVM tools leap compiles native code with (opt, llc, rust-lld and their libLLVM) of SRC's
+#   sysroot/          the LLVM tools leap compiles native code with (opt, llc, llvm-link, rust-lld and their libLLVM) of SRC's
 #                     pinned Rust toolchain, found directly relative to bin/leap-elab
 #   src/lean/         Lean's sources of the toolchain's version, as a stock toolchain has them
 #   LICENSE, NOTICE, LICENSES, third-party/
@@ -55,26 +65,47 @@ sha256_sum() {
     shasum -a 256 "$@"
   fi
 }
-repo=$(real_path "$1")
-set=$(real_path "$2")
-out=$(real_path "$3")
-# The base Lean version (REPO's leap/lean-meta/lean-toolchain) and all patches this release serves
-# (leap/lean-meta/lean-patches.tsv).
-lean_toolchain=$(cat "$repo/leap/lean-meta/lean-toolchain")
-base_lean=${lean_toolchain#leanprover/lean4:v}
-toolchain=leanprover--lean4---v$base_lean
-lean_patches=()
-while IFS= read -r patch; do
-  [ -n "$patch" ] && lean_patches+=("$patch")
-done < <(awk '!/^[[:space:]]*(#|$)/ {print $1}' "$repo/leap/lean-meta/lean-patches.tsv")
-for f in format modules.txt leapmeta-key bin/cadical; do
-  [ -e "$set/$f" ] || { echo "release/build.sh: $set has no $f: not an artifact toolchain set" >&2; exit 1; }
-done
-[ ! -e "$out" ] || { echo "release/build.sh: $out exists" >&2; exit 1; }
+mode=full
+cargo_dir=
+if [ "${1:-}" = "--build-cargo" ]; then
+  mode=build-cargo
+  shift
+  [ "$#" = 2 ] || { echo "usage: release/build.sh --build-cargo SRC CARGO_OUT" >&2; exit 1; }
+  repo=$(real_path "$1")
+  cargo_dir=$(real_path "$2")
+elif [ "${1:-}" = "--from-cargo" ]; then
+  mode=from-cargo
+  shift
+  [ "$#" = 4 ] || { echo "usage: release/build.sh --from-cargo CARGO_OUT SRC SET OUT" >&2; exit 1; }
+  cargo_dir=$(real_path "$1")
+  repo=$(real_path "$2")
+  set=$(real_path "$3")
+  out=$(real_path "$4")
+else
+  [ "$#" = 3 ] || { echo "usage: release/build.sh SRC SET OUT" >&2; exit 1; }
+  repo=$(real_path "$1")
+  set=$(real_path "$2")
+  out=$(real_path "$3")
+fi
 revision=$(git -C "$repo" rev-parse HEAD)
 name=leap-${revision:0:10}-$platform
 [ -z "$(git -C "$repo" status --porcelain --untracked-files=no)" ] || { echo "release/build.sh: the checkout has changes" >&2; exit 1; }
-[ ! -e "$repo/leap/target/measure" ] || { echo "release/build.sh: $repo/leap/target/measure exists: the build's record needs every crate compiled" >&2; exit 1; }
+
+if [ "$mode" != build-cargo ]; then
+  # The base Lean version (REPO's leap/lean-meta/lean-toolchain) and all patches this release serves
+  # (leap/lean-meta/lean-patches.tsv).
+  lean_toolchain=$(cat "$repo/leap/lean-meta/lean-toolchain")
+  base_lean=${lean_toolchain#leanprover/lean4:v}
+  toolchain=leanprover--lean4---v$base_lean
+  lean_patches=()
+  while IFS= read -r patch; do
+    [ -n "$patch" ] && lean_patches+=("$patch")
+  done < <(awk '!/^[[:space:]]*(#|$)/ {print $1}' "$repo/leap/lean-meta/lean-patches.tsv")
+  for f in format modules.txt leapmeta-key bin/cadical; do
+    [ -e "$set/$f" ] || { echo "release/build.sh: $set has no $f: not an artifact toolchain set" >&2; exit 1; }
+  done
+  [ ! -e "$out" ] || { echo "release/build.sh: $out exists" >&2; exit 1; }
+fi
 
 stage=$(mktemp -d)
 trap 'rm -rf -- "$stage"' EXIT
@@ -94,12 +125,63 @@ esac
 # binaries are the same bytes in every build of the commit with the recorded toolchain.
 build_env=(LEAP_COMMIT="${revision:0:10}" ${cpu[@]+"${cpu[@]}"}
   SOURCE_DATE_EPOCH="$(git -C "$repo" log -1 --format=%ct "$revision")")
-env "${build_env[@]}" cargo "${cargo_args[@]}" 2> "$stage/cargo-build.log" || { tail -40 "$stage/cargo-build.log" >&2; exit 1; }
-if [[ $platform = linux-x86_64 ]]; then
-  # A crate identity change invalidates every profile symbol from that crate.
-  python3 -B pgo/metadata.py "$stage/cargo-build.log" "-Cprofile-use=$profile" > "$stage/crates"
-  sed -n '5,8p' pgo/training.txt | diff -u - "$stage/crates" ||
-    { echo "PGO crate identities changed. Run bench/pgo.sh to retrain." >&2; exit 1; }
+cargo_env_re='^(RUSTFLAGS|CARGO_ENCODED_RUSTFLAGS|CARGO_BUILD_RUSTFLAGS|CARGO_BUILD_TARGET|RUSTC|RUSTC_WRAPPER|RUSTC_WORKSPACE_WRAPPER|RUSTC_BOOTSTRAP|RUSTUP_TOOLCHAIN|CARGO_PROFILE_(MEASURE|RELEASE)_[A-Z_]+|CARGO_TARGET_((X86_64|AARCH64)_UNKNOWN_LINUX_GNU|AARCH64_APPLE_DARWIN)_(LINKER|RUSTFLAGS)|CARGO_INCREMENTAL|CC|CXX|AR|CFLAGS|CXXFLAGS|LDFLAGS|SOURCE_DATE_EPOCH|LEAP_COMMIT)$'
+
+if [ "$mode" = from-cargo ]; then
+  [ -f "$cargo_dir/cargo-build.log" ] && [ -f "$cargo_dir/cargo-state.json" ] || {
+    echo "release/build.sh: $cargo_dir lacks cargo-build.log or cargo-state.json" >&2; exit 1
+  }
+  env "${build_env[@]}" python3 - "$cargo_dir/cargo-state.json" "$repo/leap/target/measure" "$revision" "$platform" "$cargo_env_re" <<'VERIFY'
+import hashlib, json, os, re, sys
+from pathlib import Path
+state_path, measure_dir, revision, platform, env_re = sys.argv[1:]
+state = json.loads(Path(state_path).read_text())
+if state.get("revision") != revision:
+    sys.exit(f"release/build.sh: cargo state revision {state.get('revision')!r} != {revision!r}")
+if state.get("platform") != platform:
+    sys.exit(f"release/build.sh: cargo state platform {state.get('platform')!r} != {platform!r}")
+rx = re.compile(env_re)
+want_env = {k: v for k, v in sorted(os.environ.items()) if rx.match(k)}
+if state.get("environment") != want_env:
+    sys.exit(f"release/build.sh: cargo build environment changed: recorded={state.get('environment')} current={want_env}")
+bins = state.get("binaries") or {}
+for b in ("leap-elab", "leap-launch", "leap-unpack"):
+    p = Path(measure_dir, b)
+    if not p.is_file() or p.is_symlink():
+        sys.exit(f"release/build.sh: missing regular binary {p}")
+    actual = hashlib.sha256(p.read_bytes()).hexdigest()
+    if bins.get(b) != actual:
+        sys.exit(f"release/build.sh: {p} SHA-256 changed since --build-cargo ({actual} != {bins.get(b)})")
+VERIFY
+  cp "$cargo_dir/cargo-build.log" "$stage/cargo-build.log"
+else
+  [ ! -e "$repo/leap/target/measure" ] || { echo "release/build.sh: $repo/leap/target/measure exists: the build's record needs every crate compiled" >&2; exit 1; }
+  env "${build_env[@]}" cargo "${cargo_args[@]}" 2> "$stage/cargo-build.log" || { tail -40 "$stage/cargo-build.log" >&2; exit 1; }
+  if [[ $platform = linux-x86_64 ]]; then
+    # A crate identity change invalidates every profile symbol from that crate.
+    python3 -B pgo/metadata.py "$stage/cargo-build.log" "-Cprofile-use=$profile" > "$stage/crates"
+    sed -n '5,8p' pgo/training.txt | diff -u - "$stage/crates" ||
+      { echo "PGO crate identities changed. Run bench/pgo.sh to retrain." >&2; exit 1; }
+  fi
+  if [ "$mode" = build-cargo ]; then
+    [ ! -e "$cargo_dir" ] || { echo "release/build.sh: $cargo_dir exists" >&2; exit 1; }
+    mkdir -p "$cargo_dir"
+    cp "$stage/cargo-build.log" "$cargo_dir/cargo-build.log"
+    env "${build_env[@]}" python3 - "$cargo_dir/cargo-state.json" "$repo/leap/target/measure" "$revision" "$platform" "$cargo_env_re" <<'STATE'
+import hashlib, json, os, re, sys
+from pathlib import Path
+out, measure_dir, revision, platform, env_re = sys.argv[1:]
+rx = re.compile(env_re)
+Path(out).write_text(json.dumps({
+    "revision": revision,
+    "platform": platform,
+    "environment": {k: v for k, v in sorted(os.environ.items()) if rx.match(k)},
+    "binaries": {b: hashlib.sha256(Path(measure_dir, b).read_bytes()).hexdigest()
+                 for b in ("leap-elab", "leap-launch", "leap-unpack")},
+}, indent=1) + "\n")
+STATE
+    exit 0
+  fi
 fi
 root=$stage/$name
 mkdir -p "$root/bin"
@@ -129,12 +211,11 @@ ls "$root/bin/native/"*.so > /dev/null
 host_sysroot=$(cd "$repo/leap" && rustc --print sysroot)
 tools=lib/rustlib/$triple/bin
 mkdir -p "$root/sysroot/$tools"
-cp "$host_sysroot/$tools/opt" "$host_sysroot/$tools/llc" "$host_sysroot/$tools/rust-lld" "$root/sysroot/$tools/"
+cp "$host_sysroot/$tools/opt" "$host_sysroot/$tools/llc" "$host_sysroot/$tools/llvm-link" "$host_sysroot/$tools/rust-lld" "$root/sysroot/$tools/"
 # Each tool finds libLLVM through its RUNPATH/LC_RPATH, relative to itself: copy what they resolve to at the same places.
 # Several RUNPATHs can name identical bytes. GNU tar preserves hard links within the archive.
 libraries=()
 if [ "$os" = Linux ]; then
-  cp "$host_sysroot/$tools/llvm-link" "$root/sysroot/$tools/"
   for tool in opt llc llvm-link rust-lld; do
     resolved=$(ldd "$host_sysroot/$tools/$tool" | awk '/libLLVM/ {print $3}')
     while read -r lib; do
@@ -158,7 +239,7 @@ if [ "$os" = Linux ]; then
     ! grep -q 'not found' <<< "$tool_libs" || { echo "release/build.sh: $tool misses a library" >&2; exit 1; }
   done
 else
-  for tool in opt llc rust-lld; do
+  for tool in opt llc llvm-link rust-lld; do
     resolved=$(otool -L "$host_sysroot/$tools/$tool" | awk '/libLLVM/ {print $1}')
     while read -r entry; do
       [ -n "$entry" ] || continue
@@ -187,6 +268,7 @@ else
   done
   "$root/sysroot/$tools/opt" --version > /dev/null
   "$root/sysroot/$tools/llc" --version > /dev/null
+  "$root/sysroot/$tools/llvm-link" --version > /dev/null
   "$root/sysroot/$tools/rust-lld" -flavor darwin --version > /dev/null
 fi
 
@@ -234,10 +316,10 @@ META
 # The build's record: the binaries as the tarball has them, and what made them.
 (cd "$repo/leap" && rustc -vV > "$stage/rustc-vV" && cargo -V > "$stage/cargo-V" &&
   rustup component list --installed > "$stage/rustup-components")
-env "${build_env[@]}" python3 - "$stage/build.json" "$repo/leap" "$root/bin" "$stage" "$platform" "${cargo_args[@]}" <<'RECORD'
+env "${build_env[@]}" python3 - "$stage/build.json" "$repo/leap" "$root/bin" "$stage" "$platform" "$cargo_env_re" "${cargo_args[@]}" <<'RECORD'
 import hashlib, json, os, re, subprocess, sys, tomllib, zlib
 from pathlib import Path
-out, elab, bin_, stage, platform, *cargo_args = sys.argv[1:]
+out, elab, bin_, stage, platform, env_re, *cargo_args = sys.argv[1:]
 rustc = dict(l.split(': ', 1) for l in Path(stage, 'rustc-vV').read_text().splitlines()[1:] if ': ' in l)
 rustc['version'] = Path(stage, 'rustc-vV').read_text().splitlines()[0]
 # The toolchain's installed components: one present or not changes what the build embeds (rust-src, the paths of the
@@ -249,10 +331,7 @@ profile = {'measure': profiles['measure'], 'release': profiles.get('release', {}
 # The environment's settings of the build, where set, by name: the toolchain and wrappers, codegen flags, the profile and
 # target overrides cargo reads, the C toolchain build scripts use, and the release's own. Nothing else of the environment
 # is recorded (it may hold credentials, such as cargo's registry tokens).
-read = re.compile(r'^(RUSTFLAGS|CARGO_ENCODED_RUSTFLAGS|CARGO_BUILD_RUSTFLAGS|CARGO_BUILD_TARGET|RUSTC|RUSTC_WRAPPER|'
-                  r'RUSTC_WORKSPACE_WRAPPER|RUSTC_BOOTSTRAP|RUSTUP_TOOLCHAIN|CARGO_PROFILE_(MEASURE|RELEASE)_[A-Z_]+|'
-                  r'CARGO_TARGET_((X86_64|AARCH64)_UNKNOWN_LINUX_GNU|AARCH64_APPLE_DARWIN)_(LINKER|RUSTFLAGS)|'
-                  r'CARGO_INCREMENTAL|CC|CXX|AR|CFLAGS|CXXFLAGS|LDFLAGS|SOURCE_DATE_EPOCH|LEAP_COMMIT)$')
+read = re.compile(env_re)
 is_darwin = platform.startswith('darwin-')
 def build_id(path):
     if is_darwin:

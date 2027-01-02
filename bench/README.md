@@ -13,7 +13,7 @@ The workloads leap is tested and measured against, and the harnesses that build,
 - [lean-tests/](lean-tests) ([README](lean-tests/README.md)): Lean's own test suite run through leap, with the accepted deviations from stock (`deviations.tsv`).
 - [random/](random) (`run.py`): files of random declarations about one part of leap each, elaborated by stock Lean and by leap, which have to print the same; the differences that stay are in `accepted.json`.
 - [lsp/](lsp): the language server's session check on a fixture project (`session.py`) and a differential harness against stock's server (`diff.py`).
-- [kernel-arena/](kernel-arena): leap-kernel on the Lean Kernel Arena's Mathlib export (`run.sh`, `export.sh`, pinned by `mathlib.ndjson.sha256`) and A/Bs against main (`ab.sh`, `elab-ab.sh`).
+- [kernel-arena/](kernel-arena): leap-kernel on the Lean Kernel Arena's Mathlib export (`prepare.sh` makes the kernel and the export, `export.sh`'s, pinned by `mathlib.ndjson.sha256`; `run.sh` measures the check) and A/Bs against main (`ab.sh`, `elab-ab.sh`).
 
 ## Measurement
 

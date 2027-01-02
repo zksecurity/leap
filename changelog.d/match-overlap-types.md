@@ -1,0 +1,1 @@
+- Functions by overlapping patterns on a family with dependent parameters are no longer refused with "failed to generate equality theorems" ([#1745](https://github.com/zksecurity/leap/issues/1745)).

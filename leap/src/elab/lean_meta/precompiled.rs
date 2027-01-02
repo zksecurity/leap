@@ -68,7 +68,7 @@ fn load_natives(module: &str) {
     let Some(file) = NATIVES.with(|n| n.borrow().get(module).cloned()) else { return };
     if !NATIVES_LOADED.with(|l| l.borrow_mut().insert(file.clone())) { return; }
     if let Err(error) = lean_rt::capi::load_global_lazy(&file) {
-        panic!("loading the link inputs of {module}'s library ({}): {error}", file.display());
+        crate::build::output::fatal_message(&format!("the libraries that {module}'s library links or loads: {error}"));
     }
     if std::env::var_os("LEAP_NATIVE_REPORT").is_some() {
         eprintln!("[native] {module}'s library's link inputs: {} loaded", file.display());
