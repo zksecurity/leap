@@ -19,7 +19,7 @@ fn atom(s: &str) -> Stx {
 }
 fn mk_ident<H: Host>(h: &mut H, s: &str) -> Stx {
     let n = h.st().names.of(s);
-    Stx::Ident(Info::None, crate::parse::stx::IdentRaw::EMPTY, n, Vec::new())
+    Stx::Ident(Info::None, crate::parse::stx::IdentRaw::NAME, n, Vec::new())
 }
 fn num<H: Host>(h: &mut H, k: u32) -> Stx {
     node(h, "num", vec![atom(&k.to_string())])
@@ -285,7 +285,7 @@ fn unexpander<H: Host>(h: &mut H, kind: Kind, pat: &Stx, qrhs: &Stx, out: &mut O
 fn unexpander_fun<H: Host>(h: &mut H, pat: &Stx, args: Vec<Stx>) -> Syntax {
     let mut q = Q::new(&mut *h);
     let f = q.h.quoted_name("f");
-    let f_id = Stx::Ident(Info::None, crate::parse::stx::IdentRaw::EMPTY, f, Vec::new());
+    let f_id = Stx::Ident(Info::None, crate::parse::stx::IdentRaw::NAME, f, Vec::new());
     // `$f:ident`, its kind named.
     let (nesting, spec) = (null(q.h, vec![]), node(q.h, "antiquotName", vec![atom(":"), atom("ident")]));
     let lhs = node(q.h, "ident.antiquot", vec![atom("$"), nesting, f_id, spec]);
@@ -486,7 +486,7 @@ fn macro_syntax<H: Host>(h: &mut H, stx: &Stx, out: &mut Out) -> R<(Name, Vec<St
         } else {
             // `` `(x) ``.
             let x = h.quoted_name("x");
-            Stx::Ident(Info::None, crate::parse::stx::IdentRaw::EMPTY, x, Vec::new())
+            Stx::Ident(Info::None, crate::parse::stx::IdentRaw::NAME, x, Vec::new())
         };
         let (part, pat) = syntax_and_pat(h, named, &id, &arg(&a, 1))?;
         parts.push(part);

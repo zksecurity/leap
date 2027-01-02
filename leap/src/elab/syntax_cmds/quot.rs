@@ -627,15 +627,10 @@ impl<'a, H: Host> Q<'a, H> {
         let info = Syntax::ident(self.qvars[0]);
         match stx {
             Stx::Ident(source_info, raw, val, own) => {
-                // Original text can be empty, as in an identifier inserted by the hygiene parser.
-                let raw = match raw {
-                    crate::parse::stx::IdentRaw::Text(t) => t.to_string(),
-                    crate::parse::stx::IdentRaw::Span(a, b) if a < b || matches!(source_info, Info::Orig { .. }) => {
-                        self.h.source()[*a as usize..*b as usize].to_string()
-                    }
-                    crate::parse::stx::IdentRaw::Span(..) => {
-                        crate::syntax::default_ident_raw(&self.h.st_ref().names, *val)
-                    }
+                let raw = match raw.text(*source_info) {
+                    crate::parse::stx::IdentText::Text(t) => t.to_string(),
+                    crate::parse::stx::IdentText::Source(a, b) => self.h.source()[a as usize..b as usize].to_string(),
+                    crate::parse::stx::IdentText::Name => crate::syntax::default_ident_raw(&self.h.st_ref().names, *val),
                 };
                 // Without hygiene: no macro scope, and only the identifier's own preresolution.
                 let pres = if self.hygiene() { self.preresolve(*val, own) } else { own.to_vec() };
@@ -838,7 +833,7 @@ impl<'a, H: Host> Q<'a, H> {
                 let replace = |stx: &Stx| {
                     let Stx::Node(info, kind, args) = stx else { unreachable!("antiquotation node") };
                     let mut args = args.to_vec();
-                    args[2] = Stx::Ident(crate::parse::stx::Info::None, crate::parse::stx::IdentRaw::EMPTY, name, Vec::new());
+                    args[2] = Stx::Ident(crate::parse::stx::Info::None, crate::parse::stx::IdentRaw::NAME, name, Vec::new());
                     Stx::Node(*info, *kind, args.into())
                 };
                 return Ok(if kind_is(self.h, stx, "choice") {
