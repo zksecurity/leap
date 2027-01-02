@@ -725,6 +725,10 @@ fn resolve_lean_path_fallback_oleans(
 
 /// `bin/lean --setup <setup.json> [--load-dynlib ...] [--plugin ...] [--stdin] [--json] [-D ...] [file]`.
 pub(super) fn run_lean_with_setup(args: &LeanShimInvocation, lake_env: &[(String, Option<String>)], stdin_src: Option<&StdinSource>, cwd: &Path) -> i32 {
+    if let Err(e) = crate::elab::lean_meta::prepare_script_cache() {
+        eprintln!("error: {e}");
+        return 1;
+    }
     if !args.plugins.is_empty() {
         eprintln!(
             "error: `--plugin` ({}) is not supported by leap (leap compiles precompiled Lean modules against its own runtime)",

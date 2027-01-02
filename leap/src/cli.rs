@@ -16657,7 +16657,7 @@ pub(crate) fn try_toolchain_set() -> Result<PathBuf, String> {
         }
     }
     let active_name = toolchain_name();
-    let tc_root = crate::elab::lean_meta::cache_dir().join("toolchains");
+    let tc_root = crate::elab::lean_meta::trusted_cache_dir().join("toolchains");
     let base = tc_root.join(&active_name);
     if base.join("modules.txt").is_file() {
         let set = std::fs::canonicalize(&base).map_err(|e| format!("{}: {e}", base.display()))?;

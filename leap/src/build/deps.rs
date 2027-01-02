@@ -635,9 +635,8 @@ impl SetText {
     /// fallback `set-indices/` directory is read from the read-only home cache (`trusted_cache_dir`), never the run cache.
     fn indexed_modules(&self, dir: &Path) -> Option<Vec<Module>> {
         let (toolchain, hash, n) = (crate::artifact::toolchain(), self.hash(), self.manifest.lines().count());
-        let local = crate::elab::lean_meta::is_trusted_dir(dir)
-            .then(|| try_read_set_index(&dir.join(SET_INDEX), &toolchain, &hash, n))
-            .flatten();
+        let local = crate::elab::lean_meta::trusted_dir(dir)
+            .and_then(|trusted| try_read_set_index(&trusted.join(SET_INDEX), &toolchain, &hash, n));
         let index = local.or_else(|| try_read_set_index(&cache_index_path(&hash), &toolchain, &hash, n))?;
         let store = dir.join("artifacts");
         let present = |m: Option<&SetIndexEntry>| m.is_none_or(|m| crate::artifact::path(&store, &m.hash).is_file());
@@ -985,9 +984,9 @@ impl DependencySet {
         if format.trim() != crate::artifact::hex(&toolchain) || manifest.trim().is_empty() {
             return Default::default();
         }
-        if crate::elab::lean_meta::is_trusted_dir(dir) {
+        if let Some(trusted) = crate::elab::lean_meta::trusted_dir(dir) {
             let manifest_hash = *blake3::hash(manifest.as_bytes()).as_bytes();
-            return try_read_stand_in_sidecar(&dir.join(STAND_IN_MODULES), &manifest_hash, manifest)
+            return try_read_stand_in_sidecar(&trusted.join(STAND_IN_MODULES), &manifest_hash, manifest)
                 .unwrap_or_default();
         }
         let tc_len = Layers::read(dir).map_or(0, |l| l.toolchain);
@@ -1333,7 +1332,7 @@ impl DependencySet {
         let head_bytes = std::fs::read(head).unwrap_or_else(|e| panic!("{}: {e}", head.display()));
         let bp_bytes = std::fs::read(base.dir.join(BUILTIN_PARSER)).expect("the base's builtin parser state");
         let lossy_text = format_lossy_modules(base, &[]);
-        let dir_trusted = crate::elab::lean_meta::is_trusted_dir(dir);
+        let dir_trusted = crate::elab::lean_meta::trusts_run_cache();
         // Fast path when manifest, metadata, index header, and artifacts are already up to date:
         // `write`/`update` links artifacts before updating `modules.txt`, so we avoid scanning
         // `artifacts/` and deserializing/re-serializing `set-index.bin` on unchanged builds.
@@ -1508,7 +1507,7 @@ impl DependencySet {
         waiting: &[String],
         head: &Path,
     ) -> bool {
-        if !crate::elab::lean_meta::is_trusted_dir(dir)
+        if !crate::elab::lean_meta::trusts_run_cache()
             || dir == base_dir
             || !Self::is_complete(dir)
             || !Self::is_complete(base_dir)
@@ -2007,13 +2006,11 @@ const WS_SET_META_FILE: &str = "ws-meta.bin";
 const WS_SET_META_MAGIC: &[u8; 8] = b"LWSM0002";
 
 impl WsSetMeta {
-    /// Read raw `ws-meta.bin` bytes only when `dir` is trusted (`lean_meta::is_trusted_dir`), so isolated runs
-    /// never accept project-writable interface digests or workspace-prefix metadata.
+    /// Read raw `ws-meta.bin` bytes only when `dir` is trusted (`lean_meta::trusted_dir`), opening from the canonical
+    /// read-only path so isolated runs never accept project-writable interface digests or workspace-prefix metadata.
     pub(crate) fn read_raw(dir: &Path) -> Option<Vec<u8>> {
-        if !crate::elab::lean_meta::is_trusted_dir(dir) {
-            return None;
-        }
-        std::fs::read(dir.join(WS_SET_META_FILE)).ok()
+        let trusted = crate::elab::lean_meta::trusted_dir(dir)?;
+        std::fs::read(trusted.join(WS_SET_META_FILE)).ok()
     }
 
     pub(crate) fn decode_raw(bytes: &[u8]) -> Option<Self> {

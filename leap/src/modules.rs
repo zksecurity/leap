@@ -2168,7 +2168,8 @@ impl Modules {
 
     /// Dependency visibility cached inside the build's binary- and input-keyed snapshot lease.
     pub(crate) fn load_cached(dir: &Path, names: &mut Names, env: &Env) -> Modules {
-        Self::cached(&dir.join(VISIBILITY_CACHE), dir, names, env)
+        let path = dir.join(VISIBILITY_CACHE);
+        Self::cached(&path, Some(&path), dir, names, env)
     }
 
     /// Whether `bytes` are a visibility cache ([`VISIBILITY_CACHE`]) this binary reads, of a snapshot of the modules
@@ -2196,11 +2197,18 @@ impl Modules {
             h.update(f.file_name().as_encoded_bytes());
             h.update(&lean_rt::region::file_identity(&m));
         }
-        let cache = crate::elab::lean_meta::startup_cache(&h.finalize());
-        Self::cached(&cache.join("module-visibility.bin"), dir, names, env)
+        let key = h.finalize();
+        let dir_name = lean_rt::native::hex(&key.as_bytes()[..16]);
+        let read_path = crate::elab::lean_meta::trusted_cache_dir()
+            .join("startup")
+            .join(&dir_name)
+            .join("module-visibility.bin");
+        let write_path = crate::elab::lean_meta::trusts_run_cache()
+            .then(|| crate::elab::lean_meta::startup_cache(&key).join("module-visibility.bin"));
+        Self::cached(&read_path, write_path.as_deref(), dir, names, env)
     }
-    fn cached(path: &Path, dir: &Path, names: &mut Names, env: &Env) -> Modules {
-        match std::fs::read(path) {
+    fn cached(read_path: &Path, write_path: Option<&Path>, dir: &Path, names: &mut Names, env: &Env) -> Modules {
+        match std::fs::read(read_path) {
             Ok(bytes) => {
                 let flat = decode_flat_modules(&bytes).expect("dependency module visibility");
                 flat.added_names.restore(names);
@@ -2239,7 +2247,7 @@ impl Modules {
                     &modules.adopted_bits,
                 );
                 // Without it the next process reads the modules again, as when a pruning process removed the directory meanwhile.
-                if !crate::build::output::skip_cache_writes() {
+                if let Some(path) = write_path && !crate::build::output::skip_cache_writes() {
                     match crate::env::replace(path, &flat_bytes) {
                         Err(e) if e.kind() != std::io::ErrorKind::NotFound => crate::build::output::cache_failure(path, e),
                         _ => {}
@@ -2247,7 +2255,7 @@ impl Modules {
                 }
                 modules
             }
-            Err(e) => panic!("{}: {e}", path.display()),
+            Err(e) => panic!("{}: {e}", read_path.display()),
         }
     }
     /// Dependency axiom views are made only as the modules read them.
