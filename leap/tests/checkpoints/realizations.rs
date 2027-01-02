@@ -669,6 +669,51 @@ run_cmd do
     assert_eq!(run("0"), run("2"));
 }
 
+/// Native elaboration for Lean code runs under that code's cancel token and its switch for info trees, and so does the Lean code it calls:
+/// where stock notices that the token is set, so does leap.
+#[test]
+fn lean_codes_cancel_token_and_info_switch_hold_in_native_elaboration() {
+    let project = fixture(&[
+        ("Aeneas", include_str!("../fixtures/caller_context_defs.lean")),
+        ("AeneasMeta", include_str!("../fixtures/caller_context.lean")),
+    ]);
+    let out = project.0.join("out");
+    let stderr = run_build(&project, &out, "AeneasMeta", &[]);
+    assert_eq!(statuses(&out, &stderr), ["Aeneas", "AeneasMeta"], "{stderr}");
+    let messages = std::fs::read_to_string(out.join("AeneasMeta.messages")).unwrap();
+    assert_eq!(messages, include_str!("../fixtures/caller_context.messages"));
+}
+
+/// A command that declares a name in several environments, each made from the same one, leaves the constant of the one it ends in.
+#[test]
+fn a_command_keeps_the_constant_of_the_environment_it_ends_in() {
+    check_project(&[("Aeneas", include_str!("../fixtures/declared_on_branches.lean"))]);
+}
+
+/// The files `NAME_defs` and `NAME` of the fixtures, as modules of a project: leap's messages for the second are stock's.
+fn check_messages(defs: &str, file: &str, messages: &str) {
+    let project = fixture_failing(&[("Aeneas", defs), ("AeneasMeta", file)]);
+    let out = project.0.join("out");
+    let stderr = run_build(&project, &out, "AeneasMeta", &[]);
+    assert_eq!(statuses(&out, &stderr)[0], "Aeneas", "{stderr}");
+    assert_eq!(std::fs::read_to_string(out.join("AeneasMeta.messages")).unwrap(), messages);
+}
+
+/// Lean code finds the metavariables of its own terms declared where leap's elaborator calls its continuations (`elabToSyntax`), also those
+/// that the term at hand doesn't mention, such as a `do` block's result type in the `else` branch once the other branch determined it.
+#[test]
+fn continuations_know_the_metavariables_of_their_terms() {
+    check_messages(include_str!("../fixtures/terms_in_closures_defs.lean"), include_str!("../fixtures/terms_in_closures.lean"),
+        include_str!("../fixtures/terms_in_closures.messages"));
+}
+
+/// Lean code sees the tactic blocks and postponed terms that leap's elaborator has pending, and leap doesn't run one that it takes away.
+#[test]
+fn lean_code_has_the_pending_work_of_its_terms() {
+    check_messages(include_str!("../fixtures/pending_for_lean_defs.lean"), include_str!("../fixtures/pending_for_lean.lean"),
+        include_str!("../fixtures/pending_for_lean.messages"));
+}
+
 /// An initialized reference can hold expressions from a native lookup.
 /// After an owner update the next proof must read those same Lean terms.
 #[test]
@@ -3077,49 +3122,4 @@ fn induction_principle_records_by_asking_declaration() {
     assert_eq!(statuses(&out, &stderr), files.map(|(name, _)| name), "{stderr}");
     // The seven asynchronous theorems of the producer, and those of the consumer.
     assert_eq!(stderr.matches("proof reader: completed=7 resumed=0 ").count(), 2, "{stderr}");
-}
-
-/// Native elaboration for Lean code runs under that code's cancel token and its switch for info trees, and so does the Lean code it calls:
-/// where stock notices that the token is set, so does leap.
-#[test]
-fn lean_codes_cancel_token_and_info_switch_hold_in_native_elaboration() {
-    let project = fixture(&[
-        ("Aeneas", include_str!("../fixtures/caller_context_defs.lean")),
-        ("AeneasMeta", include_str!("../fixtures/caller_context.lean")),
-    ]);
-    let out = project.0.join("out");
-    let stderr = run_build(&project, &out, "AeneasMeta", &[]);
-    assert_eq!(statuses(&out, &stderr), ["Aeneas", "AeneasMeta"], "{stderr}");
-    let messages = std::fs::read_to_string(out.join("AeneasMeta.messages")).unwrap();
-    assert_eq!(messages, include_str!("../fixtures/caller_context.messages"));
-}
-
-/// A command that declares a name in several environments, each made from the same one, leaves the constant of the one it ends in.
-#[test]
-fn a_command_keeps_the_constant_of_the_environment_it_ends_in() {
-    check_project(&[("Aeneas", include_str!("../fixtures/declared_on_branches.lean"))]);
-}
-
-/// The files `NAME_defs` and `NAME` of the fixtures, as modules of a project: leap's messages for the second are stock's.
-fn check_messages(defs: &str, file: &str, messages: &str) {
-    let project = fixture_failing(&[("Aeneas", defs), ("AeneasMeta", file)]);
-    let out = project.0.join("out");
-    let stderr = run_build(&project, &out, "AeneasMeta", &[]);
-    assert_eq!(statuses(&out, &stderr)[0], "Aeneas", "{stderr}");
-    assert_eq!(std::fs::read_to_string(out.join("AeneasMeta.messages")).unwrap(), messages);
-}
-
-/// Lean code finds the metavariables of its own terms declared where leap's elaborator calls its continuations (`elabToSyntax`), also those
-/// that the term at hand doesn't mention, such as a `do` block's result type in the `else` branch once the other branch determined it.
-#[test]
-fn continuations_know_the_metavariables_of_their_terms() {
-    check_messages(include_str!("../fixtures/terms_in_closures_defs.lean"), include_str!("../fixtures/terms_in_closures.lean"),
-        include_str!("../fixtures/terms_in_closures.messages"));
-}
-
-/// Lean code sees the tactic blocks and postponed terms that leap's elaborator has pending, and leap doesn't run one that it takes away.
-#[test]
-fn lean_code_has_the_pending_work_of_its_terms() {
-    check_messages(include_str!("../fixtures/pending_for_lean_defs.lean"), include_str!("../fixtures/pending_for_lean.lean"),
-        include_str!("../fixtures/pending_for_lean.messages"));
 }
