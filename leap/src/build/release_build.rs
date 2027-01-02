@@ -45,26 +45,54 @@ pub(crate) fn may_ask(dir: &Path) -> bool {
 
 impl ReleaseBuild {
     /// Make the package's build directory from its archive, unless there is one: another process's, or one that the package's build made.
-    pub(crate) fn fetch(&self) -> Result<(), String> {
+    /// Whether it did.
+    pub(crate) fn fetch(&self) -> Result<bool, String> {
         let url = self.url.as_ref().map_err(Clone::clone)?;
-        let at = |path: &Path, e: io::Error| format!("{}: {e}", path.display());
-        let parent = self.build_dir.parent().ok_or("its build directory has no parent")?;
+        let (parent, staging) = self.staging()?;
         fs::create_dir_all(parent).map_err(|e| at(parent, e))?;
-        let lock = parent.join("leap-release-build.lock");
-        let _lock = lock_exclusive_path(&lock, false).map_err(|e| at(&lock, e))?;
-        if self.build_dir.symlink_metadata().is_ok() { return Ok(()); }
+        let _lock = self.lock()?;
+        if self.build_dir.symlink_metadata().is_ok() { return Ok(false); }
         // Of a process that was killed.
-        let staging = parent.join("leap-release-build");
-        if let Ok(left) = staging.symlink_metadata() {
-            if left.is_dir() { fs::remove_dir_all(&staging) } else { fs::remove_file(&staging) }.map_err(|e| at(&staging, e))?;
-        }
+        remove(&staging)?;
         let made = self.stage(url, &staging).and_then(|content| match leap_sys::fs::rename_if_new(&content, &self.build_dir) {
+            Ok(()) => Ok(true),
             // A build directory that stock Lake made meanwhile, which knows nothing of the lock, is its own.
-            Ok(()) | Err(libc::EEXIST | libc::ENOTEMPTY) => Ok(()),
+            Err(libc::EEXIST | libc::ENOTEMPTY) => Ok(false),
             Err(e) => Err(at(&self.build_dir, io::Error::from_raw_os_error(e))),
         });
         let _ = fs::remove_dir_all(&staging);
         made
+    }
+
+    /// The build directory's parent, and where a build is unpacked or set aside there.
+    fn staging(&self) -> Result<(&Path, PathBuf), String> {
+        let parent = self.build_dir.parent().ok_or("its build directory has no parent")?;
+        Ok((parent, parent.join("leap-release-build")))
+    }
+
+    fn lock(&self) -> Result<super::cache::ExclusiveLock, String> {
+        let lock = self.staging()?.0.join("leap-release-build.lock");
+        lock_exclusive_path(&lock, false).map_err(|e| at(&lock, e))
+    }
+
+    /// Take the build directory that [`ReleaseBuild::fetch`] made away, until [`ReleaseBuild::put_back`]. Whether it is there.
+    pub(crate) fn set_aside(&self) -> Result<bool, String> {
+        let (_, staging) = self.staging()?;
+        let _lock = self.lock()?;
+        remove(&staging)?;
+        match fs::rename(&self.build_dir, &staging) {
+            Ok(()) => Ok(true),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(at(&self.build_dir, e)),
+        }
+    }
+
+    /// Give the build directory what it lacks of the one that was set aside.
+    pub(crate) fn put_back(&self) -> Result<(), String> {
+        let (_, staging) = self.staging()?;
+        let _lock = self.lock()?;
+        add_missing(&staging, &self.build_dir)?;
+        remove(&staging)
     }
 
     /// The archive's content, unpacked under `staging`.
@@ -89,6 +117,33 @@ impl ReleaseBuild {
         if !status.success() { return Err(format!("{url}: gzip: {status}")); }
         Ok(content)
     }
+}
+
+fn at(path: &Path, e: io::Error) -> String { format!("{}: {e}", path.display()) }
+
+/// Remove what is at `path`, if anything is.
+fn remove(path: &Path) -> Result<(), String> {
+    let removed = match path.symlink_metadata() {
+        Ok(left) if left.is_dir() => fs::remove_dir_all(path),
+        Ok(_) => fs::remove_file(path),
+        Err(_) => Ok(()),
+    };
+    removed.map_err(|e| at(path, e))
+}
+
+/// Move the files below the directory `from` that `to` lacks there.
+fn add_missing(from: &Path, to: &Path) -> Result<(), String> {
+    fs::create_dir_all(to).map_err(|e| at(to, e))?;
+    for entry in fs::read_dir(from).map_err(|e| at(from, e))? {
+        let entry = entry.map_err(|e| at(from, e))?;
+        let (from, to) = (entry.path(), to.join(entry.file_name()));
+        match leap_sys::fs::rename_if_new(&from, &to) {
+            Ok(()) => {}
+            Err(libc::EEXIST | libc::ENOTEMPTY) => if from.is_dir() && to.is_dir() { add_missing(&from, &to)?; },
+            Err(e) => return Err(at(&to, io::Error::from_raw_os_error(e))),
+        }
+    }
+    Ok(())
 }
 
 /// Whether `url` is of an HTTP server of this machine's own: nothing but a port between its address and the path.
@@ -374,14 +429,28 @@ mod tests {
         // What a killed process left goes, whatever it is.
         fs::create_dir(dir.0.join(".lake")).unwrap();
         fs::write(dir.0.join(".lake/leap-release-build"), "").unwrap();
-        package(&dir, Ok(url.clone())).fetch().unwrap();
+        assert_eq!(package(&dir, Ok(url.clone())).fetch(), Ok(true));
         server.join().unwrap();
         assert_eq!(fs::read(dir.0.join(".lake/build/lib/lean/A.olean")).unwrap(), b"olean");
         assert_eq!(left(&dir), ["build", "leap-release-build.lock"]);
         // One that is there stays, and nothing is asked for.
         fs::write(dir.0.join(".lake/build/mine"), "").unwrap();
-        package(&dir, Ok(url)).fetch().unwrap();
+        assert_eq!(package(&dir, Ok(url.clone())).fetch(), Ok(false));
         assert!(dir.0.join(".lake/build/mine").exists());
+        // Set aside, it gives back what the build that was made meanwhile lacks, and no more.
+        let build = package(&dir, Ok(url));
+        fs::create_dir(dir.0.join(".lake/build/ffi")).unwrap();
+        fs::write(dir.0.join(".lake/build/ffi/released.o"), "released").unwrap();
+        assert_eq!((build.set_aside(), build.build_dir.exists()), (Ok(true), false));
+        fs::create_dir_all(dir.0.join(".lake/build/ffi")).unwrap();
+        for (file, content) in [("ffi/made.o", "made"), ("mine", "made")] { fs::write(dir.0.join(".lake/build").join(file), content).unwrap(); }
+        build.put_back().unwrap();
+        for (file, content) in [("ffi/made.o", "made"), ("mine", "made"), ("ffi/released.o", "released"), ("lib/lean/A.olean", "olean")] {
+            assert_eq!(fs::read_to_string(dir.0.join(".lake/build").join(file)).unwrap(), content, "{file}");
+        }
+        assert_eq!(left(&dir), ["build", "leap-release-build.lock"]);
+        fs::remove_dir_all(dir.0.join(".lake/build")).unwrap();
+        assert_eq!(build.set_aside(), Ok(false));
 
         let link = gzip(&archive(&[("lib", tar::EntryType::Symlink, "/etc", 0o777, b"")]));
         for (name, answer) in [("missing", ("404 Not Found", Vec::new())), ("no-gzip", ("200 OK", b"<html>".to_vec())), ("cut-gzip", ("200 OK", whole[..whole.len() - 9].to_vec())), ("link", ("200 OK", link))] {

@@ -4289,6 +4289,8 @@ struct Workspace {
     /// Native build outputs produced inline by the last plan's resolver run, kept in memory so concurrent builds
     /// cannot clobber a shared `natives-built.json`.
     inline_natives: std::cell::RefCell<Option<Vec<BuiltNative>>>,
+    /// The release builds that this command made build directories of ([`Workspace::fetch_release_builds`]).
+    release_builds: std::cell::RefCell<Vec<crate::build::release_build::ReleaseBuild>>,
     inline_custom_targets: std::cell::RefCell<Option<Vec<crate::build::plan::CustomTarget>>>,
     inline_stock: std::cell::RefCell<Option<rustc_hash::FxHashMap<String, PathBuf>>>,
     /// In-flight background `plan_cache::store_bytes` thread, joined before refreshing the entry or exiting.
@@ -4393,6 +4395,7 @@ impl Workspace {
             cached_plan: std::cell::Cell::new(false),
             plan_entry: Default::default(),
             inline_natives: Default::default(),
+            release_builds: Default::default(),
             inline_custom_targets: Default::default(),
             inline_stock: Default::default(),
             plan_store: Default::default(),
@@ -4418,6 +4421,7 @@ impl Workspace {
             cached_plan: Default::default(),
             plan_entry: Default::default(),
             inline_natives: Default::default(),
+            release_builds: Default::default(),
             inline_custom_targets: Default::default(),
             inline_stock: Default::default(),
             plan_store: Default::default(),
@@ -5339,7 +5343,7 @@ impl Workspace {
                         if let Some(mut pipe) = stdin.take() {
                             // What Lake builds or checks for a library can use what the library needs, which leap builds after the plan, and
                             // the release builds of its packages, which a build fetches before it asks Lake for anything.
-                            let is_ready = plan.needs.is_empty() && self.without_builds(plan, cfg).is_empty();
+                            let is_ready = plan.needs.is_empty() && self.without_builds(plan, &plan_modules(plan), cfg).is_empty();
                             let builds_natives = !cfg.olean_only && !plan.natives.is_empty() && is_ready;
                             let (avail_natives, verified_natives) = if builds_natives {
                                 if cfg.reconfigure {
@@ -5925,7 +5929,7 @@ impl Workspace {
         // Stock's builds are taken as they are: no job runs, and stock has built what they need.
         let is_built_here = over.is_none() && self.runs_jobs() && !cfg.olean_only;
         if is_built_here {
-            self.fetch_release_builds(plan, cfg);
+            self.fetch_release_builds(plan, modules, cfg);
             if self.build_needs(plan, modules, cfg) { return true; }
         }
         let link_exes = matches!(leaves, Leaves::Programs | Leaves::Needed);
@@ -7803,29 +7807,35 @@ impl Workspace {
         (matched, verified)
     }
 
-    /// The dependency packages of `plan` that a build of Lake's may fetch a release build of first ([`crate::build::release_build`]): that
-    /// can ask for it, have no build, and have modules in the plan that the user's cache lacks. None in a command that downloads nothing.
-    fn without_builds<'p>(&self, plan: &'p Plan, cfg: BuildCfg) -> Vec<&'p crate::build::plan::WorkspacePkg> {
+    /// The dependency packages that a build of Lake's of the modules `modules` of `plan` may fetch a release build of first
+    /// ([`crate::build::release_build`]): that can ask for it, have no build, and have modules below `modules` that the user's cache lacks.
+    /// None in a command that downloads nothing.
+    fn without_builds<'p>(&self, plan: &'p Plan, modules: &[String], cfg: BuildCfg) -> Vec<&'p crate::build::plan::WorkspacePkg> {
         if cfg.no_cache || cfg.no_olean || cfg.olean_only || !self.runs_jobs() { return Vec::new(); }
         let mut packages: Vec<&crate::build::plan::WorkspacePkg> = plan.workspace.packages.iter()
             .filter(|p| p.dir != self.dir && !Path::new(&p.lean_lib_dir).exists() && crate::build::release_build::may_ask(&p.dir)).collect();
         if packages.is_empty() { return packages; }
-        let (natives, verified) = self.available_natives(plan);
+        let below = transitive_module_closure(plan, modules);
+        let dependencies: Vec<&crate::build::plan::Module> = plan.dependencies_unordered().into_iter().filter(|m| below.contains(m.name.as_str())).collect();
+        let owners = plan.workspace.owners(dependencies.iter().map(|m| (m.name.as_str(), Some(m.file.as_path()))));
+        let asked: Vec<(&str, &Path)> = dependencies.iter().zip(owners)
+            .filter_map(|(m, owner)| Some((m.name.as_str(), plan.workspace.packages[owner?].dir.as_path())))
+            .filter(|(_, dir)| packages.iter().any(|p| p.dir == *dir)).collect();
+        if asked.is_empty() { return Vec::new(); }
+        let (natives, verified) = self.available_natives_inner(plan, true);
         // The native parts that are not linked yet are most often none.
         let native_keys = optimistic_native_fingerprints(plan, &natives, &verified, true);
+        if self.dependency_set(plan, &native_keys, cfg.no_olean, true).is_some() { return Vec::new(); }
         let hits = self.dependency_hits(&crate::build::user_cache::UserCache::open(), plan, &native_keys, cfg.no_olean);
         let cached: rustc_hash::FxHashSet<&str> = hits.iter().map(|(m, ..)| m.as_str()).collect();
-        let lacking = plan.dependencies_unordered().into_iter().filter(|m| !cached.contains(m.name.as_str())).map(|m| (m.name.as_str(), Some(m.file.as_path())));
-        let owners: rustc_hash::FxHashSet<usize> = plan.workspace.owners(lacking).into_iter().flatten().collect();
-        let lacking: Vec<&Path> = owners.into_iter().map(|k| plan.workspace.packages[k].dir.as_path()).collect();
-        packages.retain(|p| lacking.contains(&p.dir.as_path()));
+        packages.retain(|p| asked.iter().any(|(m, dir)| p.dir == *dir && !cached.contains(m)));
         packages
     }
 
-    /// Fetch the release builds of the packages in `plan` that ask for it, as stock Lake does before it builds anything of them. A package
-    /// whose release has none, or none that can be used, is built from source.
-    fn fetch_release_builds(&self, plan: &Plan, cfg: BuildCfg) {
-        let packages = self.without_builds(plan, cfg);
+    /// Fetch the release builds of the packages below the modules `modules` of `plan` that ask for it, as stock Lake does before it builds
+    /// anything of them. A package whose release has none, or none that can be used, is built from source.
+    fn fetch_release_builds(&self, plan: &Plan, modules: &[String], cfg: BuildCfg) {
+        let packages = self.without_builds(plan, modules, cfg);
         if packages.is_empty() { return; }
         let out = self.state.join(format!("release-builds-{}.json", leap_sys::fs::unique_name()));
         let _out_guard = TempPath::new(out.clone());
@@ -7843,12 +7853,16 @@ impl Workspace {
         if builds.is_empty() { return; }
         let names: Vec<&str> = builds.iter().map(|b| b.name.as_str()).collect();
         log_progress(cfg, &format!("Downloading the release builds of {}...", names.join(", ")));
-        let fetched: Vec<Result<(), String>> = std::thread::scope(|scope| {
+        let fetched: Vec<Result<bool, String>> = std::thread::scope(|scope| {
             let threads: Vec<_> = builds.iter().map(|b| scope.spawn(|| b.fetch())).collect();
             threads.into_iter().map(|t| t.join().expect("a download")).collect()
         });
-        for (build, fetched) in builds.iter().zip(fetched) {
-            if let Err(why) = fetched { log_warn(cfg, &format!("warning: {} is built from source, without its release build: {why}", build.name)); }
+        for (build, fetched) in builds.into_iter().zip(fetched) {
+            match fetched {
+                Ok(true) => self.release_builds.borrow_mut().push(build),
+                Ok(false) => {}
+                Err(why) => log_warn(cfg, &format!("warning: {} is built from source, without its release build: {why}", build.name)),
+            }
         }
     }
 
@@ -8057,6 +8071,7 @@ impl Workspace {
         base_env.push(("LEAP_NATIVES_CHILD_PATH", search));
         base_env.push(("LEAP_NATIVES_CHILD_NO_CACHE", "1".into()));
         base_env.push(("LEAP_NATIVES_CHILD_TOOLCHAIN", self.base.display().to_string()));
+        let mut set_aside: Vec<crate::build::release_build::ReleaseBuild> = Vec::new();
         let (code, observed, output, standalone_cfg_dir) = loop {
             for f in [
                 &built,
@@ -8108,8 +8123,17 @@ impl Workspace {
                 standalone = None;
                 continue;
             }
+            // A release build can say that a job is done which left something outside the build directory too, as the libraries that
+            // lean-cvc5 downloads. Stock Lake runs such a job while it downloads the archive. Here it runs again without the release builds,
+            // which then give what is still missing.
+            if code != 0 && set_aside.is_empty() {
+                set_aside = self.release_builds.take();
+                set_aside.retain(|build| build.set_aside().unwrap_or_else(|e| fail(&e)));
+                if !set_aside.is_empty() { continue; }
+            }
             break (code, observed, output, standalone_cfg_dir);
         };
+        for build in &set_aside { build.put_back().unwrap_or_else(|e| fail(&e)); }
         drop(_built_env_start_guard);
         drop(_built_env_start_tmp_guard);
         if code == 0 {
@@ -16792,7 +16816,7 @@ fn lsp_open_workspace(dir: &Path, base: &Path) -> Result<Workspace, String> {
     crate::elab::lean_meta::in_run(&dir)
         .and_then(|()| std::fs::create_dir_all(&state).map_err(|e| format!("{}: {e}", state.display())))?;
     Ok(Workspace {
-        dir, prefix, base: base.to_owned(), state, cached_plan: std::cell::Cell::new(false), plan_entry: Default::default(), inline_natives: Default::default(), inline_custom_targets: Default::default(), inline_stock: Default::default(), plan_store: Default::default(), pack_prewarm: Default::default(), work: Default::default(), headers: Default::default(), own_set: Default::default(), sources: Default::default(), may_wait: Default::default(), only_cached: Default::default(), unreachable: Default::default(), not_brought: Default::default(), built_over: Default::default(), needed: Default::default(), plans_apart: Default::default(), fetches_ahead: Default::default(), ahead: Default::default(), _query_scope: plan_cache::QueryScope::enter(),
+        dir, prefix, base: base.to_owned(), state, cached_plan: std::cell::Cell::new(false), plan_entry: Default::default(), inline_natives: Default::default(), release_builds: Default::default(), inline_custom_targets: Default::default(), inline_stock: Default::default(), plan_store: Default::default(), pack_prewarm: Default::default(), work: Default::default(), headers: Default::default(), own_set: Default::default(), sources: Default::default(), may_wait: Default::default(), only_cached: Default::default(), unreachable: Default::default(), not_brought: Default::default(), built_over: Default::default(), needed: Default::default(), plans_apart: Default::default(), fetches_ahead: Default::default(), ahead: Default::default(), _query_scope: plan_cache::QueryScope::enter(),
     })
 }
 
@@ -19727,6 +19751,7 @@ package dep
             prefix: tmp.path().join("prefix"),
             cached_plan: std::cell::Cell::new(false),
             inline_natives: std::cell::RefCell::new(None),
+            release_builds: Default::default(),
             inline_custom_targets: std::cell::RefCell::new(None),
             inline_stock: std::cell::RefCell::new(None),
             plan_entry: std::cell::RefCell::new(None),
@@ -22723,6 +22748,7 @@ package dep
             prefix: tmp.path().join("prefix"),
             cached_plan: std::cell::Cell::new(false),
             inline_natives: std::cell::RefCell::new(None),
+            release_builds: Default::default(),
             inline_custom_targets: std::cell::RefCell::new(None),
             inline_stock: std::cell::RefCell::new(None),
             plan_entry: std::cell::RefCell::new(None),
@@ -23537,6 +23563,7 @@ package dep
             cached_plan: std::cell::Cell::new(false),
             plan_entry: Default::default(),
             inline_natives: Default::default(),
+            release_builds: Default::default(),
             inline_custom_targets: Default::default(),
             inline_stock: Default::default(),
             plan_store: Default::default(),
