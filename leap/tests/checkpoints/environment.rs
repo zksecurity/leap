@@ -2441,9 +2441,14 @@ fn a_modules_c_functions_are_of_the_libraries_that_lake_loads_for_it() {
     let setup = |more: &[&str]| run_fixture_command(Command::new(&leap).args(["setup-file", "Program.lean"]).args(more).current_dir(&bare).env("HOME", &leap_home)
         .env("ELAN_HOME", &elan).env("LAKE_NO_CACHE", "1").env("LAKE_ARTIFACT_CACHE", "false").env_remove("LEAN_PATH").env_remove("LEAP_LEAN_PATH").env_remove("LEAP_BUILD_CACHE"));
     assert_eq!(setup(&["--no-build"]).status.code(), Some(3));
-    let out = setup(&[]);
-    let named: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&out.stderr)));
-    assert!(named["dynlibs"].as_array().is_some_and(|d| d.len() == 1 && d[0].as_str().is_some_and(|f| f.ends_with("/libc3.so"))), "{named}");
+    // Nor where another library is built, and it finds them once they are.
+    build(&bare, &leap, &["D"]);
+    assert_eq!(setup(&["--no-build"]).status.code(), Some(3));
+    for more in [&[][..], &["--no-build"]] {
+        let out = setup(more);
+        let named: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{more:?}: {e}: {}", String::from_utf8_lossy(&out.stderr)));
+        assert!(named["dynlibs"].as_array().is_some_and(|d| d.len() == 1 && d[0].as_str().is_some_and(|f| f.ends_with("/libc3.so"))), "{more:?}: {named}");
+    }
     // Lake takes a result for up to date as long as the library that links the C code is the same file: stock builds all anew.
     let again = |change: &dyn Fn(&std::path::Path), lines: &[&str]| {
         for dir in [&ours, &stocks] { change(dir); }
