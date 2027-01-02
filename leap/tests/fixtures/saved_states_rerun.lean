@@ -119,3 +119,13 @@ run_meta do
   m.mvarId!.setType type
   discard <| isDefEq (mkNatLit 0) (mkNatLit 1)
   unless (← inferType m) == type do throwError "another type"
+
+-- After going back, a term of a metavariable that is no longer declared has no type.
+run_meta do
+  let base ← getMCtx
+  let f ← mkFreshExprMVar (← mkArrow (mkConst ``Nat) (mkConst ``Nat))
+  let app := mkApp f (mkNatLit 0)
+  unless (← inferType app) == mkConst ``Nat do throwError "another type"
+  setMCtx base
+  let accepted ← try discard <| inferType app; pure true catch _ => pure false
+  if accepted then throwError "it still has one"

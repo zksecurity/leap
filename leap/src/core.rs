@@ -597,13 +597,15 @@ pub trait Core: 'static {
     /// Mark metavariable `m` undeclared (`Meta::undeclare_mvar`).
     fn undeclare_mvar(&mut self, m: u32, name: Name);
     /// `Meta::set_lean_decl`.
-    fn set_lean_decl(&mut self, m: u32, num_scope_args: u32, index: u32);
+    fn set_lean_decl(&mut self, m: u32, user_name: Name, num_scope_args: u32, index: u32);
     /// `Meta::lean_mvar_made`.
     fn lean_mvar_made(&mut self, m: u32, name: Name);
     /// `Meta::lean_lmvar_made`.
     fn lean_lmvar_made(&mut self, m: u32);
     /// `Meta::set_user_name_holder`.
     fn set_user_name_holder(&mut self, name: Name, m: Option<u32>);
+    /// `Meta::undeclare_lean_mvar`.
+    fn undeclare_lean_mvar(&mut self, m: u32, name: Name);
     /// `Meta::redeclare_lean_mvar`.
     fn redeclare_lean_mvar(&mut self, m: u32, d: crate::meta::MVarDecl);
     /// Declare universe metavariable `m` anew at `depth` (`Meta::redeclare_lmvar`).
@@ -2121,8 +2123,8 @@ impl Core for Meta {
     fn undeclare_mvar(&mut self, m: u32, name: Name) {
         Meta::undeclare_mvar(self, m, name)
     }
-    fn set_lean_decl(&mut self, m: u32, num_scope_args: u32, index: u32) {
-        Meta::set_lean_decl(self, m, num_scope_args, index)
+    fn set_lean_decl(&mut self, m: u32, user_name: Name, num_scope_args: u32, index: u32) {
+        Meta::set_lean_decl(self, m, user_name, num_scope_args, index)
     }
     fn lean_mvar_made(&mut self, m: u32, name: Name) {
         Meta::lean_mvar_made(self, m, name)
@@ -2132,6 +2134,9 @@ impl Core for Meta {
     }
     fn set_user_name_holder(&mut self, name: Name, m: Option<u32>) {
         Meta::set_user_name_holder(self, name, m)
+    }
+    fn undeclare_lean_mvar(&mut self, m: u32, name: Name) {
+        Meta::undeclare_lean_mvar(self, m, name)
     }
     fn redeclare_lean_mvar(&mut self, m: u32, d: crate::meta::MVarDecl) {
         Meta::redeclare_lean_mvar(self, m, d)

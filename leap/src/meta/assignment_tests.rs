@@ -1157,3 +1157,29 @@ fn pass2_writes_back_pending_and_resolves_on_next_call() {
     assert_eq!(m.assignment(keep_pending), Some(m.st.app(f, hole)));
     assert_eq!(m.instantiate_mvars(keep_call), keep_call);
 }
+
+/// What was found out while a metavariable of Lean's was declared doesn't hold after going back to before it, also with
+/// path compressions in between, and what was known before it still holds after it.
+#[test]
+fn answers_about_a_retired_lean_metavariable_go_with_it() {
+    let (mut m, _, _, _) = setup();
+    let prop = m.st.prop();
+    let hole = m.new_mvar(prop, MKind::Natural);
+    let E::MVar(hole) = m.st.get(hole) else { unreachable!() };
+    m.assign(hole, prop);
+    m.reassign_pub(hole, prop);
+    let before = m.save();
+    let arrow = m.st.pi(Name::ANON, BI::Default, prop, prop);
+    let known = m.state_id();
+    let f = m.new_mvar(arrow, MKind::Natural);
+    let E::MVar(i) = m.st.get(f) else { unreachable!() };
+    let name = m.st.names.of("f");
+    m.lean_mvar_made(i, name);
+    assert_eq!(m.state_id(), known);
+    let falsity = m.new_mvar(prop, MKind::Natural);
+    let app = m.st.app(f, falsity);
+    assert_eq!(m.infer(app).unwrap(), prop);
+    m.restore(before);
+    assert!(m.state_id() != known && !m.mdecl(i).declared());
+    assert!(m.infer(app).is_err());
+}

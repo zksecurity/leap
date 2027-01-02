@@ -4237,24 +4237,38 @@ impl Meta {
         let d = MVarDecl { ty, lctx, kind, depth, user_name, ..self.mvars[m as usize].clone() };
         self.redeclare_mvar_decl(m, d);
     }
-    /// Declare metavariable `m` as `d`, the declaration that Lean code made of its name.
+    /// Declare metavariable `m` as `d`, the declaration that Lean code made of its name. The user-name table is Lean's own
+    /// (`set_user_name_holder`).
     pub fn redeclare_lean_mvar(&mut self, m: u32, d: MVarDecl) {
-        if self.mvars[m as usize] != d { self.redeclare_mvar_decl(m, d); }
+        if self.mvars[m as usize] != d { self.replace_mvar_decl(m, d); }
     }
-    /// Give `m`, which was just made for a declaration of Lean's, that one's `numScopeArgs` and index.
-    pub fn set_lean_decl(&mut self, m: u32, num_scope_args: u32, index: u32) {
+    /// `redeclare_lean_mvar` of `m`, whose declaration Lean's context no longer has.
+    pub fn undeclare_lean_mvar(&mut self, m: u32, name: Name) {
+        let d = self.undeclared(m, name);
+        self.replace_mvar_decl(m, d);
+    }
+    /// Give `m`, which was just made for a declaration of Lean's, what that one has besides its type, context and kind.
+    pub fn set_lean_decl(&mut self, m: u32, user_name: Name, num_scope_args: u32, index: u32) {
         let d = &mut self.mvars[m as usize];
-        (d.num_scope_args, d.index) = (num_scope_args, index);
+        (d.user_name, d.num_scope_args, d.index) = (user_name, num_scope_args, index);
     }
     /// `m` was just made for a name of Lean's, `name`: going back to before undeclares it, as its name goes on meaning it.
-    /// No term mentioned it yet, so the state's answers stay.
     pub fn lean_mvar_made(&mut self, m: u32, name: Name) {
         let before = self.undeclared(m, name);
-        self.push_trail(Undo::Redeclare(m, Box::new(before)), false);
+        self.push_made(Undo::Redeclare(m, Box::new(before)));
     }
     /// `lean_mvar_made` of universe metavariable `m`.
     pub fn lean_lmvar_made(&mut self, m: u32) {
-        self.push_trail(Undo::LRedeclare(m, u32::MAX, NO_INDEX), false);
+        self.push_made(Undo::LRedeclare(m, u32::MAX, NO_INDEX));
+    }
+    /// The entry of a metavariable that was just made. No term mentioned it yet, so what is known of the state before it
+    /// holds after it. What is found from here on can mention it, and doesn't hold before: that state gets another ID.
+    fn push_made(&mut self, undo: Undo) {
+        let state = self.state_id();
+        self.next_state_id += 1;
+        for id in self.state_ids.iter_mut().rev().take_while(|id| **id == state) { *id = self.next_state_id; }
+        self.trail.push(undo);
+        self.state_ids.push(state);
     }
     /// The user-name table's entry of `name`: metavariable `m`, or none.
     pub fn set_user_name_holder(&mut self, name: Name, m: Option<u32>) {
@@ -4279,7 +4293,7 @@ impl Meta {
     }
     fn redeclare_mvar_decl(&mut self, m: u32, d: MVarDecl) {
         let (lctx, user_name) = (d.lctx, d.user_name);
-        let old = std::mem::replace(&mut self.mvars[m as usize], d);
+        let old = self.mvars[m as usize].clone();
         if old.user_name != user_name || old.declared() != (lctx != UNDECLARED) {
             if old.declared() && !old.user_name.is_anon() {
                 self.user_names.remove(&old.user_name);
@@ -4288,6 +4302,10 @@ impl Meta {
                 self.user_names.insert(user_name, m);
             }
         }
+        self.replace_mvar_decl(m, d);
+    }
+    fn replace_mvar_decl(&mut self, m: u32, d: MVarDecl) {
+        let old = std::mem::replace(&mut self.mvars[m as usize], d);
         self.push_trail(Undo::Redeclare(m, Box::new(old)), true);
         self.assign_epoch += 1;
         self.massign_epoch[m as usize] = self.assign_epoch;
