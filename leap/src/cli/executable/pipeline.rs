@@ -29,6 +29,7 @@ use std::sync::{Arc, Condvar, Mutex, RwLock, mpsc};
 struct PipeTask {
     name: String,
     exe_name: ExeName,
+    runtime_only_mask: Option<u8>,
     o_path: PathBuf,
     meta_path: PathBuf,
     world_path: PathBuf,
@@ -197,9 +198,14 @@ impl DirectLlvmPipeline {
         let file = ws.exe_path(exe);
         let dir = program_dir(ws, &file);
         let ir_dir = dir.join("ir");
-        let obj_dir = objects_dir(ws);
+        let obj_dir = objects_dir(ws, false);
+        let rt_obj_dir = objects_dir(ws, true);
+        let rt_masks = programs.runtime_only_masks.get(&exe.root);
         let _ = std::fs::create_dir_all(&ir_dir);
         let _ = std::fs::create_dir_all(&obj_dir);
+        if rt_masks.is_some_and(|m| !m.is_empty()) {
+            let _ = std::fs::create_dir_all(&rt_obj_dir);
+        }
 
         let compiler_id = lean_native::exe_build::exe_compiler_id();
 
@@ -207,7 +213,9 @@ impl DirectLlvmPipeline {
         let mut idx_by_name: FxHashMap<String, usize> = FxHashMap::default();
         idx_by_name.reserve(needed.len());
         for (i, (name, flags)) in needed.into_iter().zip(mod_flags).enumerate() {
-            let o_path = module_llvm_o_path(&ir_dir, &obj_dir, &exe.root, &name);
+            let runtime_only_mask = rt_masks.and_then(|m| m.get(&name).copied());
+            let use_obj_dir = if runtime_only_mask.is_some() { &rt_obj_dir } else { &obj_dir };
+            let o_path = module_llvm_o_path(&ir_dir, use_obj_dir, &exe.root, &name);
             let meta_path = o_path.with_extension("o.meta");
             let world_path = o_path.with_extension("o.world");
             idx_by_name.insert(name.clone(), i);
@@ -215,6 +223,7 @@ impl DirectLlvmPipeline {
             tasks.push(PipeTask {
                 name,
                 exe_name,
+                runtime_only_mask,
                 o_path,
                 meta_path,
                 world_path,
@@ -642,9 +651,12 @@ fn run_coordinator(
                     break;
                 }
                 let cand = waiting[i];
+                let t = &shared.tasks[cand];
+                let skip_meta = t.runtime_only_mask.is_some();
                 let ready = arrived[cand].as_ref().is_some_and(|a| {
                     a.probed.direct.iter().all(|imp| {
-                        base_modules.contains(imp.module.as_str())
+                        (skip_meta && imp.meta)
+                            || base_modules.contains(imp.module.as_str())
                             || idx_by_name
                                 .get(imp.module.as_str())
                                 .is_some_and(|&dep| finalized[dep])
@@ -654,13 +666,13 @@ fn run_coordinator(
                     i += 1;
                     continue;
                 }
-                let t = &shared.tasks[cand];
                 let Ok(iwh) = compute_import_world_hash(
                     &base_key,
                     &t.name,
                     &arrived[cand].as_ref().expect("arrived").probed.direct,
                     &mod_world_hash,
                     &base_modules,
+                    skip_meta,
                 ) else {
                     waiting.swap_remove(i);
                     arrived[cand] = None;
@@ -679,6 +691,9 @@ fn run_coordinator(
 
                 let mut closure = ModSet::default();
                 for imp in &arr.probed.direct {
+                    if skip_meta && imp.meta {
+                        continue;
+                    }
                     if let Some(&dep) = idx_by_name.get(imp.module.as_str()) {
                         closure.insert(dep as u32);
                         closure.union_with(&import_closures[dep]);
@@ -753,6 +768,7 @@ fn run_coordinator(
                     &content_hash,
                     &iwh,
                     false,
+                    t.runtime_only_mask,
                     &t.flags,
                 );
                 let prev_meta = if let Ok(bytes) = std::fs::read(&t.meta_path)
@@ -1005,6 +1021,7 @@ fn run_worker(shared: Arc<PipeShared>) {
                                 &direct,
                                 uses_lean,
                                 &closure,
+                                t.runtime_only_mask,
                                 &pw.world,
                                 &shared.compiler_id,
                                 &shared.abi_sha256,

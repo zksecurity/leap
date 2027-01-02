@@ -48,9 +48,7 @@ const LOADERS: &[&str] = &[
     "lean_main",
 ];
 
-const CORE_STD: u8 = 1 << 0;
-const CORE_LEAN: u8 = 1 << 1;
-const CORE_LAKE: u8 = 1 << 2;
+use lean_native::exe_meta::{CORE_LAKE, CORE_LEAN, CORE_STD};
 
 #[derive(serde::Deserialize)]
 struct Inputs {
@@ -467,15 +465,25 @@ fn propagate_initializers(
             rt_initializers.entry(m.header.module.clone()).or_insert(r);
         }
     }
+    let mut mod_is_module: rustc_hash::FxHashSet<&str> = rustc_hash::FxHashSet::default();
     for m in &plan.modules {
+        if m.module {
+            mod_is_module.insert(m.name.as_str());
+        }
         let mut init_all = None;
         let mut init_rt = None;
         for imp in &m.imports {
             if init_all.is_none() {
                 init_all = all_initializers.get(&imp.module).cloned();
             }
-            if !imp.is_meta && init_rt.is_none() {
-                init_rt = rt_initializers.get(&imp.module).cloned();
+            if (!m.module || !imp.is_meta) && init_rt.is_none() {
+                let imp_is_mod = mod_is_module.contains(imp.module.as_str())
+                    || !plan.modules.iter().any(|pm| pm.name == imp.module);
+                init_rt = if m.module && imp_is_mod {
+                    rt_initializers.get(&imp.module).cloned()
+                } else {
+                    all_initializers.get(&imp.module).cloned()
+                };
             }
         }
         if let Some(r) = init_all {
@@ -488,32 +496,45 @@ fn propagate_initializers(
 }
 
 /// Workspace modules reachable from `root` at run time (matching `EmitC.emitInitFn`:
-/// a `module` root runs `runtime_initialize`, which skips `meta` imports of `module` files).
-fn runtime_workspace_closure<'a>(plan: &'a Plan, root: &str) -> rustc_hash::FxHashSet<&'a str> {
+/// a `module` root runs `runtime_initialize`, which skips `meta` imports of `module` files,
+/// while entering any non-`module` file calls `initialize` and pulls all transitive phases below it).
+/// Maps each reachable workspace module name to `needs_all_phase` (`false` when it is a `module`
+/// only initialized via `runtime_initialize`, `true` when entered via `initialize` / non-`module`).
+fn runtime_workspace_closure<'a>(plan: &'a Plan, root: &str) -> FxHashMap<&'a str, bool> {
     let by_name: FxHashMap<&str, &crate::build::plan::Module> = plan
         .modules
         .iter()
         .map(|m| (m.name.as_str(), m))
         .collect();
-    let mut seen = rustc_hash::FxHashSet::default();
-    let mut stack = Vec::new();
+    let mut phases: FxHashMap<&'a str, bool> = FxHashMap::default();
+    let mut stack: Vec<(&crate::build::plan::Module, bool)> = Vec::new();
     if let Some(&m) = by_name.get(root) {
-        seen.insert(m.name.as_str());
-        stack.push(m);
+        let all = !m.module;
+        phases.insert(m.name.as_str(), all);
+        stack.push((m, all));
     }
-    while let Some(m) = stack.pop() {
+    while let Some((m, all)) = stack.pop() {
         for imp in &m.imports {
-            if m.module && imp.is_meta {
+            if !all && m.module && imp.is_meta {
                 continue;
             }
-            if let Some(&dep) = by_name.get(imp.module.as_str())
-                && seen.insert(dep.name.as_str())
-            {
-                stack.push(dep);
+            if let Some(&dep) = by_name.get(imp.module.as_str()) {
+                let dep_all = all || !dep.module;
+                match phases.get_mut(dep.name.as_str()) {
+                    Some(existing) if *existing || !dep_all => {}
+                    Some(existing) => {
+                        *existing = true;
+                        stack.push((dep, true));
+                    }
+                    None => {
+                        phases.insert(dep.name.as_str(), dep_all);
+                        stack.push((dep, dep_all));
+                    }
+                }
             }
         }
     }
-    seen
+    phases
 }
 
 fn base_namespace_bit(name: &str) -> u8 {
@@ -533,6 +554,33 @@ struct BaseCache {
     build_id: String,
     base_key: Hash,
     core_mask: Vec<(String, u8)>,
+    rt_core_mask: Vec<(String, u8)>,
+}
+
+fn compute_base_core_masks(
+    loaded: &crate::build::deps::DependencySet,
+) -> (FxHashMap<String, u8>, FxHashMap<String, u8>) {
+    let mut core_mask: FxHashMap<String, u8> = FxHashMap::default();
+    let mut rt_core_mask: FxHashMap<String, u8> = FxHashMap::default();
+    for m in &loaded.modules {
+        let base_bit = base_namespace_bit(&m.header.module);
+        let mut all = base_bit;
+        let mut rt = base_bit;
+        for imp in &m.header.direct {
+            let imp_bit = base_namespace_bit(&imp.module);
+            all |= core_mask.get(&imp.module).copied().unwrap_or(imp_bit);
+            if !imp.meta {
+                rt |= rt_core_mask.get(&imp.module).copied().unwrap_or(imp_bit);
+            }
+        }
+        if all != 0 {
+            core_mask.insert(m.header.module.clone(), all);
+        }
+        if rt != 0 {
+            rt_core_mask.insert(m.header.module.clone(), rt);
+        }
+    }
+    (core_mask, rt_core_mask)
 }
 
 fn is_executable_file(path: &Path) -> bool {
@@ -556,10 +604,11 @@ pub(super) fn compute_obj_inputs_hash(
     content_hash: &Hash,
     import_world_hash: &Hash,
     needs_lake: bool,
+    runtime_only_core_mask: Option<u8>,
     flags: &lean_native::exe_build::ExeCompileFlags,
 ) -> Hash {
     let mut oh = blake3::Hasher::new();
-    oh.update(b"direct-llvm-obj-v3\0");
+    oh.update(b"direct-llvm-obj-v4\0");
     oh.update(env!("LEAP_BUILD_ID").as_bytes()).update(b"\0");
     oh.update(compiler_id);
     oh.update(base_key);
@@ -567,6 +616,10 @@ pub(super) fn compute_obj_inputs_hash(
     oh.update(content_hash);
     oh.update(import_world_hash);
     oh.update(&[u8::from(needs_lake)]);
+    match runtime_only_core_mask {
+        None => oh.update(&[0u8]),
+        Some(mask) => oh.update(&[1u8, mask]),
+    };
     flags.hash_into(&mut oh);
     oh.finalize().into()
 }
@@ -742,11 +795,17 @@ pub(super) fn compute_import_world_hash(
     direct: &[crate::artifact::DirectImport],
     mod_world_hash: &FxHashMap<&str, Hash>,
     base_modules: &rustc_hash::FxHashSet<&str>,
+    skip_meta: bool,
 ) -> Result<Hash, String> {
     let mut ih = blake3::Hasher::new();
     ih.update(base_key);
-    ih.update(&(direct.len() as u64).to_le_bytes());
+    ih.update(&[u8::from(skip_meta)]);
+    let count = direct.iter().filter(|imp| !(skip_meta && imp.meta)).count();
+    ih.update(&(count as u64).to_le_bytes());
     for imp in direct {
+        if skip_meta && imp.meta {
+            continue;
+        }
         ih.update(&(imp.module.len() as u64).to_le_bytes())
             .update(imp.module.as_bytes());
         ih.update(&[u8::from(imp.meta), u8::from(imp.public), u8::from(imp.all)]);
@@ -854,6 +913,10 @@ pub(super) struct Programs {
     closures: FxHashMap<String, Vec<String>>,
     // Modules whose code can run at run time (non-`meta` closure for a `module` root, full link set for a legacy root).
     checked: FxHashMap<String, rustc_hash::FxHashSet<String>>,
+    // For pruned `module` executables, each `module` in `closures[root]` that is only entered in
+    // `InitPhase::Runtime`, mapped to its own runtime `core_mask` so runtime-only objects omit
+    // comptime-only declarations and `meta_initialize` cleanly across all linkers.
+    runtime_only_masks: FxHashMap<String, FxHashMap<String, u8>>,
     core_masks: FxHashMap<String, u8>,
     native_specs: FxHashMap<String, Option<NativeCompileSpec>>,
     sources: FxHashMap<String, (PathBuf, blake3::Hash, Option<FileStamp>)>,
@@ -873,15 +936,15 @@ pub(super) fn program_dir(ws: &Workspace, file: &Path) -> PathBuf {
     program_dir_in(&ws.state, file)
 }
 
-fn objects_dir_in(ws_state: &Path) -> PathBuf {
+fn objects_dir_in(ws_state: &Path, runtime_only: bool) -> PathBuf {
     ws_state
         .join("executables")
         .join(lean_rt::patches::active().version)
-        .join("objects")
+        .join(if runtime_only { "objects-rt" } else { "objects" })
 }
 
-fn objects_dir(ws: &Workspace) -> PathBuf {
-    objects_dir_in(&ws.state)
+fn objects_dir(ws: &Workspace, runtime_only: bool) -> PathBuf {
+    objects_dir_in(&ws.state, runtime_only)
 }
 
 pub(crate) struct DirectLinkPaths {
@@ -899,23 +962,12 @@ pub(crate) enum DirectLinkErr {
 /// fresh user cache do not deserialize `ws.base`'s `set-index.bin`.
 pub(crate) fn bundle_base_core_mask(ws_base: &Path, base_key: &Hash, out: &Path) -> Result<(), String> {
     let loaded = super::load_set(ws_base);
-    let mut core_mask: FxHashMap<String, u8> = FxHashMap::default();
-    for m in &loaded.modules {
-        let mut mask = base_namespace_bit(&m.header.module);
-        for imp in &m.header.direct {
-            mask |= core_mask
-                .get(&imp.module)
-                .copied()
-                .unwrap_or_else(|| base_namespace_bit(&imp.module));
-        }
-        if mask != 0 {
-            core_mask.insert(m.header.module.clone(), mask);
-        }
-    }
+    let (core_mask, rt_core_mask) = compute_base_core_masks(&loaded);
     let bytes = serde_json::to_vec(&BaseCache {
         build_id: env!("LEAP_BUILD_ID").to_owned(),
         base_key: *base_key,
         core_mask: core_mask.into_iter().collect(),
+        rt_core_mask: rt_core_mask.into_iter().collect(),
     })
     .map_err(|e| format!("serializing exe-base-mask.json: {e}"))?;
     let path = out.join("exe-base-mask.json");
@@ -946,6 +998,7 @@ impl Programs {
             symbols: BTreeMap::new(),
             closures: FxHashMap::default(),
             checked: FxHashMap::default(),
+            runtime_only_masks: FxHashMap::default(),
             core_masks: FxHashMap::default(),
             native_specs: FxHashMap::default(),
             sources: FxHashMap::default(),
@@ -958,11 +1011,31 @@ impl Programs {
             return this;
         }
         let mut roots: Vec<String> = Vec::with_capacity(exes.len());
-        let mut seen_roots = rustc_hash::FxHashSet::default();
+        let mut root_allows_meta_prune: FxHashMap<&str, bool> = FxHashMap::default();
         for exe in exes {
-            if seen_roots.insert(exe.root.as_str()) {
-                roots.push(exe.root.clone());
-            }
+            let allows = exe.link.as_ref().is_some_and(|l| {
+                let mut user_link_args = Vec::with_capacity(
+                    l.exe_only_link_args.len() + l.weak_link_args.len() + l.link_args.len(),
+                );
+                user_link_args.extend(l.exe_only_link_args.iter().cloned());
+                user_link_args.extend(l.weak_link_args.iter().cloned());
+                user_link_args.extend(l.link_args.iter().cloned());
+                let has_raw_link_objects = check_link_args(&user_link_args, Some(&ws.dir))
+                    .map_or(true, |objs| !objs.is_empty());
+                !l.support_interpreter
+                    && !l.shared_lean
+                    && !l.has_extern_libs
+                    && !l.root_native.has_link_inputs
+                    && !l.root_native.pkg_bootstrap
+                    && !has_raw_link_objects
+            });
+            root_allows_meta_prune
+                .entry(exe.root.as_str())
+                .and_modify(|v| *v &= allows)
+                .or_insert_with(|| {
+                    roots.push(exe.root.clone());
+                    allows
+                });
         }
         let mut active: Vec<(String, rustc_hash::FxHashSet<&str>)> = Vec::with_capacity(roots.len());
         for root in roots {
@@ -988,48 +1061,61 @@ impl Programs {
             hex(&base)
         ));
         let mut base_set = None;
-        let read_mask_cache = |path: &Path| -> Option<FxHashMap<String, u8>> {
-            let bytes = std::fs::read(path).ok()?;
-            let cached: BaseCache = serde_json::from_slice(&bytes).ok()?;
-            (cached.build_id == env!("LEAP_BUILD_ID") && cached.base_key == base)
-                .then(|| cached.core_mask.into_iter().collect())
-        };
-        let mut core_mask = if let Some(mask) = bundled_mask_path.as_deref().and_then(read_mask_cache) {
-            mask
-        } else if let Some(mask) = read_mask_cache(&base_cache_path) {
-            mask
-        } else {
-            let loaded = super::load_set(&ws.base);
-            let mut core_mask: FxHashMap<String, u8> = FxHashMap::default();
-            for m in &loaded.modules {
-                let mut mask = base_namespace_bit(&m.header.module);
-                for imp in &m.header.direct {
-                    mask |= core_mask
-                        .get(&imp.module)
-                        .copied()
-                        .unwrap_or_else(|| base_namespace_bit(&imp.module));
+        let read_mask_cache =
+            |path: &Path| -> Option<(FxHashMap<String, u8>, FxHashMap<String, u8>)> {
+                let bytes = std::fs::read(path).ok()?;
+                let cached: BaseCache = serde_json::from_slice(&bytes).ok()?;
+                (cached.build_id == env!("LEAP_BUILD_ID") && cached.base_key == base).then(|| {
+                    (
+                        cached.core_mask.into_iter().collect(),
+                        cached.rt_core_mask.into_iter().collect(),
+                    )
+                })
+            };
+        let (mut core_mask, mut rt_core_mask) =
+            if let Some(masks) = bundled_mask_path.as_deref().and_then(read_mask_cache) {
+                masks
+            } else if let Some(masks) = read_mask_cache(&base_cache_path) {
+                masks
+            } else {
+                let loaded = super::load_set(&ws.base);
+                let (core_mask, rt_core_mask) = compute_base_core_masks(&loaded);
+                if let Ok(bytes) = serde_json::to_vec(&BaseCache {
+                    build_id: env!("LEAP_BUILD_ID").to_owned(),
+                    base_key: base,
+                    core_mask: core_mask.iter().map(|(k, &v)| (k.clone(), v)).collect(),
+                    rt_core_mask: rt_core_mask.iter().map(|(k, &v)| (k.clone(), v)).collect(),
+                }) {
+                    let _ = super::write_atomic(&base_cache_path, &bytes);
                 }
-                if mask != 0 {
-                    core_mask.insert(m.header.module.clone(), mask);
-                }
-            }
-            if let Ok(bytes) = serde_json::to_vec(&BaseCache {
-                build_id: env!("LEAP_BUILD_ID").to_owned(),
-                base_key: base,
-                core_mask: core_mask.iter().map(|(k, &v)| (k.clone(), v)).collect(),
-            }) {
-                let _ = super::write_atomic(&base_cache_path, &bytes);
-            }
-            base_set = Some(loaded);
-            core_mask
-        };
+                base_set = Some(loaded);
+                (core_mask, rt_core_mask)
+            };
+        let is_module_root: FxHashMap<&str, bool> = plan
+            .modules
+            .iter()
+            .map(|m| (m.name.as_str(), m.module))
+            .collect();
         for m in &plan.modules {
-            let mut mask = 0u8;
+            let mut all = 0u8;
+            let mut rt = 0u8;
             for imp in &m.imports {
-                mask |= core_mask.get(&imp.module).copied().unwrap_or_else(|| base_namespace_bit(&imp.module));
+                let imp_bit = base_namespace_bit(&imp.module);
+                all |= core_mask.get(&imp.module).copied().unwrap_or(imp_bit);
+                if !m.module || !imp.is_meta {
+                    let imp_is_mod = is_module_root.get(imp.module.as_str()).copied().unwrap_or(true);
+                    rt |= if m.module && imp_is_mod {
+                        rt_core_mask.get(&imp.module).copied().unwrap_or(imp_bit)
+                    } else {
+                        core_mask.get(&imp.module).copied().unwrap_or(imp_bit)
+                    };
+                }
             }
-            if mask != 0 {
-                core_mask.insert(m.name.clone(), mask);
+            if all != 0 {
+                core_mask.insert(m.name.clone(), all);
+            }
+            if rt != 0 {
+                rt_core_mask.insert(m.name.clone(), rt);
             }
         }
         let obtained = match kit::obtain(&base, cfg.no_cache || check) {
@@ -1058,15 +1144,10 @@ impl Programs {
         propagate_initializers(ws, plan, &mut base_set, &mut all_initializers, &mut rt_initializers);
         drop(base_set);
 
-        let is_module_root: FxHashMap<&str, bool> = plan
-            .modules
-            .iter()
-            .map(|m| (m.name.as_str(), m.module))
-            .collect();
         let mut selected = rustc_hash::FxHashSet::default();
         for (root, needed) in active {
-            let runtime_only = is_module_root.get(root.as_str()).copied().unwrap_or(false);
-            let initializers = if runtime_only {
+            let root_is_module = is_module_root.get(root.as_str()).copied().unwrap_or(false);
+            let initializers = if root_is_module {
                 &rt_initializers
             } else {
                 &all_initializers
@@ -1075,25 +1156,67 @@ impl Programs {
                 this.refused.insert(root, reason.clone());
                 continue;
             }
-            let checked_mods: rustc_hash::FxHashSet<String> = if runtime_only {
-                runtime_workspace_closure(plan, &root)
-                    .into_iter()
+            // Keep all modules whenever Lake links external targets (`extern_lib`, `moreLinkObjs`,
+            // `moreLinkLibs`, `pkg_bootstrap`), interpreter support, or shared Lean libs are in use.
+            let has_link_inputs = plan.modules.iter().any(|m| {
+                needed.contains(m.name.as_str())
+                    && m.native
+                        .as_ref()
+                        .is_some_and(|s| s.has_link_inputs || s.pkg_bootstrap)
+            });
+            let prune_meta = root_is_module
+                && root_allows_meta_prune.get(root.as_str()).copied().unwrap_or(false)
+                && !has_link_inputs;
+            let (link_set, checked_mods, rt_only_map, root_core_mask): (
+                rustc_hash::FxHashSet<&str>,
+                rustc_hash::FxHashSet<String>,
+                Option<FxHashMap<String, u8>>,
+                u8,
+            ) = if prune_meta {
+                let phases = runtime_workspace_closure(plan, &root);
+                let set: rustc_hash::FxHashSet<&str> = phases.keys().copied().collect();
+                let checked_set: rustc_hash::FxHashSet<String> =
+                    set.iter().map(|&n| n.to_owned()).collect();
+                let mut rt_map: FxHashMap<String, u8> = FxHashMap::default();
+                for (&mname, &needs_all) in &phases {
+                    if !needs_all {
+                        rt_map.insert(
+                            mname.to_owned(),
+                            rt_core_mask.get(mname).copied().unwrap_or(0),
+                        );
+                    }
+                }
+                (
+                    set,
+                    checked_set,
+                    Some(rt_map),
+                    rt_core_mask.get(&root).copied().unwrap_or(0),
+                )
+            } else if root_is_module {
+                let checked_set: rustc_hash::FxHashSet<String> = runtime_workspace_closure(plan, &root)
+                    .into_keys()
                     .map(str::to_owned)
-                    .collect()
+                    .collect();
+                (needed, checked_set, None, core_mask.get(&root).copied().unwrap_or(0))
             } else {
-                needed.iter().map(|&n| n.to_owned()).collect()
+                let checked_set: rustc_hash::FxHashSet<String> =
+                    needed.iter().map(|&n| n.to_owned()).collect();
+                (needed, checked_set, None, core_mask.get(&root).copied().unwrap_or(0))
             };
-            selected.extend(needed.iter().copied());
+            selected.extend(link_set.iter().copied());
             // Match Lake's `recComputeModuleLinkInfo` order: root first, then transitive imports
             // in topological order.
-            let mut ordered = Vec::with_capacity(needed.len());
+            let mut ordered = Vec::with_capacity(link_set.len());
             ordered.push(root.clone());
             for m in &plan.modules {
-                if m.name != root && needed.contains(m.name.as_str()) {
+                if m.name != root && link_set.contains(m.name.as_str()) {
                     ordered.push(m.name.clone());
                 }
             }
-            this.core_masks.insert(root.clone(), core_mask.get(&root).copied().unwrap_or(0));
+            this.core_masks.insert(root.clone(), root_core_mask);
+            if let Some(rt_map) = rt_only_map {
+                this.runtime_only_masks.insert(root.clone(), rt_map);
+            }
             this.checked.insert(root.clone(), checked_mods);
             this.closures.insert(root, ordered);
         }
@@ -1588,11 +1711,19 @@ impl Programs {
         };
 
         let ir_dir = dir.join("ir");
-        let obj_dir = objects_dir_in(ws_state);
+        let obj_dir = objects_dir_in(ws_state, false);
+        let rt_obj_dir = objects_dir_in(ws_state, true);
+        let rt_masks = self.runtime_only_masks.get(&exe.root);
+        let has_rt_only = rt_masks.is_some_and(|m| !m.is_empty());
         for d in [&ir_dir, &obj_dir] {
             if let Err(e) = std::fs::create_dir_all(d) {
                 return Err(DirectLinkErr::Fatal(format!("{}: {e}", d.display())));
             }
+        }
+        if has_rt_only
+            && let Err(e) = std::fs::create_dir_all(&rt_obj_dir)
+        {
+            return Err(DirectLinkErr::Fatal(format!("{}: {e}", rt_obj_dir.display())));
         }
         let jobs = cfg
             .jobs
@@ -1602,6 +1733,7 @@ impl Programs {
         struct LlvmTask<'a> {
             name: &'a str,
             is_checked: bool,
+            runtime_only_mask: Option<u8>,
             art_hash: Hash,
             content_hash: Option<Hash>,
             art_path: PathBuf,
@@ -1617,12 +1749,15 @@ impl Programs {
 
         let mut tasks: Vec<LlvmTask<'_>> = Vec::with_capacity(mod_artifacts.len());
         for ((name, art_hash, art_path), flags) in mod_artifacts.into_iter().zip(mod_flags) {
-            let o_path = module_llvm_o_path(&ir_dir, &obj_dir, &exe.root, name);
+            let runtime_only_mask = rt_masks.and_then(|m| m.get(name).copied());
+            let use_obj_dir = if runtime_only_mask.is_some() { &rt_obj_dir } else { &obj_dir };
+            let o_path = module_llvm_o_path(&ir_dir, use_obj_dir, &exe.root, name);
             let meta_path = o_path.with_extension("o.meta");
             let world_path = o_path.with_extension("o.world");
             tasks.push(LlvmTask {
                 name,
                 is_checked: checked.contains(name),
+                runtime_only_mask,
                 art_hash,
                 content_hash: None,
                 art_path,
@@ -1712,9 +1847,13 @@ impl Programs {
                 .expect("probed")
                 .map_err(|e| DirectLinkErr::Fatal(format!("building {}: {e}", file.display())))?;
             tasks[idx].content_hash = p.content_hash;
+            let skip_meta = tasks[idx].runtime_only_mask.is_some();
             let mut closure = lean_native::exe_meta::ModSet::default();
             let mut lvl = 0usize;
             for imp in &p.direct {
+                if skip_meta && imp.meta {
+                    continue;
+                }
                 if let Some(&dep) = task_idx_by_name.get(imp.module.as_str()) {
                     closure.insert(dep as u32);
                     closure.union_with(&import_closures[dep]);
@@ -1890,6 +2029,7 @@ impl Programs {
                     &direct_imports[idx],
                     &mod_world_hash,
                     &base_modules,
+                    tasks[idx].runtime_only_mask.is_some(),
                 )
                 .map_err(|e| DirectLinkErr::Fatal(format!("building {}: {e}", file.display())))?;
                 wave_iwh.push(iwh);
@@ -2012,6 +2152,7 @@ impl Programs {
                     &content_hash,
                     &import_world_hash,
                     needs_lake,
+                    t.runtime_only_mask,
                     &t.flags,
                 );
 
@@ -2414,6 +2555,7 @@ impl Programs {
                                         &direct_ref[idx],
                                         uses_lean_ref[idx],
                                         &closures_ref[idx],
+                                        t.runtime_only_mask,
                                         world_ref,
                                         compiler_id_ref,
                                         abi_sha,
@@ -3097,14 +3239,90 @@ mod tests {
             meta: false,
         };
 
-        let ok_base = compute_import_world_hash(&base_key, "Main", &[imp("Init.Prelude")], &mod_hashes, &base_modules)
+        let ok_base = compute_import_world_hash(&base_key, "Main", &[imp("Init.Prelude")], &mod_hashes, &base_modules, false)
             .expect("base-set import should succeed");
-        let ok_dep = compute_import_world_hash(&base_key, "Main", &[imp("Dep")], &mod_hashes, &base_modules)
+        let ok_dep = compute_import_world_hash(&base_key, "Main", &[imp("Dep")], &mod_hashes, &base_modules, false)
             .expect("known workspace import should succeed");
         assert_ne!(ok_base, ok_dep);
 
-        let err = compute_import_world_hash(&base_key, "Main", &[imp("OutOfOrder")], &mod_hashes, &base_modules)
+        let meta_imp = crate::artifact::DirectImport {
+            module: "PrunedMeta".into(),
+            public: false,
+            all: false,
+            meta: true,
+        };
+        let ok_skip = compute_import_world_hash(
+            &base_key,
+            "Main",
+            &[imp("Dep"), meta_imp],
+            &mod_hashes,
+            &base_modules,
+            true,
+        )
+        .expect("pruned meta import should be skipped when skip_meta is true");
+        assert_ne!(ok_skip, ok_dep);
+
+        let err = compute_import_world_hash(&base_key, "Main", &[imp("OutOfOrder")], &mod_hashes, &base_modules, false)
             .expect_err("unknown or out-of-order import must fail");
         assert!(err.contains("OutOfOrder"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn runtime_workspace_closure_tracks_module_and_legacy_phase_transitions() {
+        use crate::build::plan::Plan;
+        let mk_mod = |name: &str, module: bool, imports: &[(&str, bool)]| {
+            let imps: Vec<serde_json::Value> = imports
+                .iter()
+                .map(|&(m, is_meta)| {
+                    serde_json::json!({
+                        "module": m,
+                        "importAll": false,
+                        "isExported": true,
+                        "isMeta": is_meta,
+                    })
+                })
+                .collect();
+            serde_json::json!({
+                "name": name,
+                "file": format!("{name}.lean"),
+                "package": "pkg",
+                "module": module,
+                "imports": imps,
+                "settings": {},
+                "precompile": false,
+            })
+        };
+        let plan: Plan = serde_json::from_value(serde_json::json!({
+            "root": "pkg",
+            "targets": [],
+            "modules": [
+                mk_mod("MetaOnly", true, &[]),
+                mk_mod("MetaViaLegacy", true, &[]),
+                mk_mod("ModViaLegacy", true, &[("MetaViaLegacy", true)]),
+                mk_mod("Legacy", false, &[("ModViaLegacy", false)]),
+                mk_mod("ModRt", true, &[("MetaOnly", true)]),
+                mk_mod("MainMod", true, &[("ModRt", false), ("MetaOnly", true)]),
+                mk_mod("MainWithLegacy", true, &[("Legacy", false), ("MetaOnly", true)]),
+            ],
+            "env": [],
+            "natives": [],
+            "leanVersion": "4.37.0",
+        }))
+        .expect("plan json");
+
+        // Pure `module` chain skips `MetaOnly` and marks every reached module runtime-only (`false`).
+        let pure_rt = runtime_workspace_closure(&plan, "MainMod");
+        assert_eq!(pure_rt.get("MainMod"), Some(&false));
+        assert_eq!(pure_rt.get("ModRt"), Some(&false));
+        assert!(!pure_rt.contains_key("MetaOnly"));
+
+        // Entering a non-`module` file (`Legacy`) transitions to `All`, pulling `MetaViaLegacy`
+        // through `ModViaLegacy`'s `meta import`, while `MainWithLegacy`'s own `meta import MetaOnly` stays pruned.
+        let via_legacy = runtime_workspace_closure(&plan, "MainWithLegacy");
+        assert_eq!(via_legacy.get("MainWithLegacy"), Some(&false));
+        assert_eq!(via_legacy.get("Legacy"), Some(&true));
+        assert_eq!(via_legacy.get("ModViaLegacy"), Some(&true));
+        assert_eq!(via_legacy.get("MetaViaLegacy"), Some(&true));
+        assert!(!via_legacy.contains_key("MetaOnly"));
     }
 }

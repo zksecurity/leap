@@ -1,0 +1,1 @@
+- Native executables whose root uses `module` no longer compile or link `meta`-only imports or unused Lean compiler archives, reducing link time and binary size.

@@ -341,9 +341,8 @@ LEAN
 )
 
 # A module root with a workspace meta import (even one calling Lean.importModules)
-# compiles and links natively even with -rdynamic (which retains comptime/legacy
-# initializers as GC roots, requiring MetaHelper.o to be linked while skipping its
-# runtime-loader refusal because runtime_initialize skips meta imports).
+# omits the meta-only module and `libLean.a` cleanly, even with -rdynamic (runtime-only
+# object emission omits `meta_initialize` and `initialize`, leaving no dead references).
 mkdir "$work/meta_ws"
 cp lean-toolchain "$work/meta_ws/"
 (
@@ -373,6 +372,146 @@ LEAN
   build meta_ws_exe
   if launcher; then echo 'expected native code for module root with workspace meta import' >&2; exit 1; fi
   test "$("$file")" = meta-ws-ok
+  test ! -f ".lake/leap/executables/$LEAP_TEST_PATCH/objects/MetaHelper.llvm.o"
+  test ! -f ".lake/leap/executables/$LEAP_TEST_PATCH/objects-rt/MetaHelper.llvm.o"
+  rsp=$(find ".lake/leap/executables/$LEAP_TEST_PATCH" -name program.rsp | head -n 1)
+  test -n "$rsp"
+  if grep -qE 'MetaHelper|-lLean|-lleancpp' "$rsp"; then
+    echo "unexpected meta-only object or libLean in module exe rsp:" >&2
+    cat "$rsp" >&2
+    exit 1
+  fi
+)
+
+# Verify runtime-only pruning on module executables matches stock across:
+# 1. runtime vs `meta` `initialize` blocks (including in meta-only modules),
+# 2. `extern_lib` in a package whose module is only `meta import`ed,
+# 3. `supportInterpreter = true` on a `module` root.
+mkdir "$work/module_meta_semantics"
+cp lean-toolchain "$work/module_meta_semantics/"
+(
+  cd "$work/module_meta_semantics"
+  mkdir -p csrc
+  cat >csrc/meta_c.c <<'C'
+#include <stdint.h>
+uint64_t leap_meta_ext_val(void) { return 77; }
+C
+  cat >lakefile.lean <<'LEAN'
+import Lake
+open Lake DSL
+
+package module_meta_semantics
+
+lean_lib MetaOnly
+lean_lib DepRt
+
+extern_lib libmeta_c pkg := do
+  let oFile := pkg.buildDir / "c" / "meta_c.o"
+  let srcJob ← inputTextFile <| pkg.dir / "csrc" / "meta_c.c"
+  let buildO ← buildO oFile srcJob #["-fPIC"]
+  buildStaticLib (pkg.staticLibDir / nameToStaticLib "meta_c") #[buildO]
+
+lean_exe init_exe where
+  root := `MainInit
+
+lean_exe interp_exe where
+  root := `MainInterp
+  supportInterpreter := true
+LEAN
+  cat >MetaOnly.lean <<'LEAN'
+module
+public meta import Lean
+initialize IO.println "meta-only-init"
+elab "meta_tag" : term => return Lean.mkStrLit "macro-ok"
+LEAN
+  cat >DepRt.lean <<'LEAN'
+module
+public meta import MetaOnly
+public meta import Lean
+initialize IO.println "rt-dep-init"
+meta initialize IO.println "meta-dep-init"
+public def depMsg : String := "dep-ok"
+LEAN
+  cat >MainInit.lean <<'LEAN'
+module
+import DepRt
+public meta import MetaOnly
+initialize IO.println "main-rt-init"
+meta initialize IO.println "main-meta-init"
+@[extern "leap_meta_ext_val"]
+opaque metaExtVal : Unit → UInt64
+public def main : IO Unit :=
+  IO.println s!"{depMsg}:{meta_tag}:{metaExtVal ()}"
+LEAN
+  cat >MainInterp.lean <<'LEAN'
+module
+import DepRt
+public meta import MetaOnly
+public def main : IO Unit :=
+  IO.println s!"interp:{depMsg}:{meta_tag}"
+LEAN
+  build init_exe
+  file=.lake/build/bin/init_exe
+  if launcher; then echo 'expected native init_exe (via Lake extern_lib link)' >&2; exit 1; fi
+  test "$("$file")" = "$(printf 'rt-dep-init\nmain-rt-init\ndep-ok:macro-ok:77')"
+
+  build interp_exe >interp.log 2>&1 || { cat interp.log; exit 1; }
+  file=.lake/build/bin/interp_exe
+  test "$("$file")" = "$(printf 'rt-dep-init\ninterp:dep-ok:macro-ok')"
+)
+
+# Pure-Lean module executable (no extern_lib) with runtime + meta `initialize` blocks:
+# prunes MetaOnly and libLean.a while preserving exact initializer semantics.
+mkdir "$work/module_init_pruned"
+cp lean-toolchain "$work/module_init_pruned/"
+(
+  cd "$work/module_init_pruned"
+  cat >lakefile.toml <<'TOML'
+name = "module_init_pruned"
+[[lean_lib]]
+name = "MetaOnly"
+[[lean_lib]]
+name = "DepRt"
+[[lean_exe]]
+name = "pruned_exe"
+root = "Main"
+TOML
+  cat >MetaOnly.lean <<'LEAN'
+module
+public meta import Lean
+initialize IO.println "meta-only-init"
+elab "meta_tag" : term => return Lean.mkStrLit "macro-ok"
+LEAN
+  cat >DepRt.lean <<'LEAN'
+module
+public meta import MetaOnly
+public meta import Lean
+initialize IO.println "rt-dep-init"
+meta initialize IO.println "meta-dep-init"
+public def depMsg : String := "dep-ok"
+LEAN
+  cat >Main.lean <<'LEAN'
+module
+import DepRt
+public meta import MetaOnly
+initialize IO.println "main-rt-init"
+meta initialize IO.println "main-meta-init"
+public def main : IO Unit :=
+  IO.println s!"{depMsg}:{meta_tag}"
+LEAN
+  build pruned_exe
+  file=.lake/build/bin/pruned_exe
+  if launcher; then echo 'expected native pruned_exe' >&2; exit 1; fi
+  test "$("$file")" = "$(printf 'rt-dep-init\nmain-rt-init\ndep-ok:macro-ok')"
+  test ! -f ".lake/leap/executables/$LEAP_TEST_PATCH/objects/MetaOnly.llvm.o"
+  test ! -f ".lake/leap/executables/$LEAP_TEST_PATCH/objects-rt/MetaOnly.llvm.o"
+  rsp=$(find ".lake/leap/executables/$LEAP_TEST_PATCH" -name program.rsp | head -n 1)
+  test -n "$rsp"
+  if grep -qE 'MetaOnly|-lLean|-lleancpp' "$rsp"; then
+    echo "unexpected meta-only object or libLean in pruned_exe rsp:" >&2
+    cat "$rsp" >&2
+    exit 1
+  fi
 )
 
 # A legacy (non-module) root importing a workspace module file with a workspace meta import
@@ -500,14 +639,14 @@ LEAN
   if launcher; then echo 'expected native mod_exe' >&2; exit 1; fi
   test "$("$file")" = mod-ok
   meta_o=".lake/leap/executables/$LEAP_TEST_PATCH/objects/MetaLoader.llvm.o"
-  test -f "$meta_o"
-  meta_stamp=$(file_stamp "$meta_o")
+  meta_rt_o=".lake/leap/executables/$LEAP_TEST_PATCH/objects-rt/MetaLoader.llvm.o"
+  test ! -f "$meta_o"
+  test ! -f "$meta_rt_o"
   build leg_exe >leg_loader.log 2>&1 || { cat leg_loader.log; exit 1; }
   grep -F 'may load modules at run time' leg_loader.log
   file=.lake/build/bin/leg_exe
   launcher
   test "$("$file")" = shared-meta-loader
-  test "$(file_stamp "$meta_o")" = "$meta_stamp"
 )
 
 # A module file with `meta import Lean` compiles natively without runtime Lean imports.
