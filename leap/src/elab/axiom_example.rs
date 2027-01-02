@@ -231,7 +231,10 @@ impl<C: Core> Elab<C> {
         self.command.extern_decls = extern_decls;
         self.effects = effects;
         self.restore_syntax(syntax);
-        self.end_proof_exports();
+        // The exported forms that its requests changed, and those of commands that its tactics ran.
+        let exports: Vec<_> = self.realized_undo.iter().skip(realized_undo).rev().filter_map(|undo| Some((undo.name, undo.export?.0))).collect();
+        for (n, before) in exports { self.m.set_const_export(n, before); }
+        self.proof_exports.clear();
         self.command.async_realized = realized;
         self.command.mod_uses = mod_uses;
         self.branch_realized = branch_realized;
