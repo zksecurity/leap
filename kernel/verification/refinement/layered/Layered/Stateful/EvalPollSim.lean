@@ -346,19 +346,17 @@ theorem outEqModToken_probe_spines_loop_inl (b₁ b₂ : Bool) (e₁ e₂ : nbe.
 
 theorem outEqModToken_probe_spines_loop_inr
     {r₁ r₂ : core.result.Result Bool nbe.Fail} {en₁ en₂ : nbe.Engine}
-    {it₁ it₂ : core.ops.range.Range Usize}
-    {bk₁ bk₂ : core.ops.range.Range Usize → core.ops.range.Range Usize}
     (h : OutEqModToken Engine.probe_spines_loop.index
-      (.inr (r₁, en₁, it₁, bk₁)) (.inr (r₂, en₂, it₂, bk₂))) :
+      (.inr (r₁, en₁)) (.inr (r₂, en₂))) :
     EngineEqModToken en₁ en₂ :=
-  h.2.1
+  h.2
 
 /-- Chained recorded-mode invariant for M3 / non-`OnDemand` checker invocations:
 established by `Checker.{with_safety, new, continuing}` (`nbe.rs:1941-1952`) and preserved
-across consecutive calls so `aborted = false` holds at every step. Separate from `OnDemand`
+across consecutive calls so `aborted = none` holds at every step. Separate from `OnDemand`
 worker retries. -/
 def RecordedModeOK (en : nbe.Engine) : Prop :=
-  en.aborted = false ∧ en.native = .Recorded ∧ en.wanted = none ∧ en.probe = none
+  en.aborted = none ∧ en.native = .Recorded ∧ en.wanted = none ∧ en.probe = none
 
 /-- Basic step frame preserved on both acceptance and cancellation. Distinct from
 `EnginePhysRunPost`, `CkStep`, `StoreInv`, re-entry names backing, and the outer stage
@@ -618,7 +616,7 @@ def EngineFalsePollPost {α : Type} (en en' : nbe.Engine) (res : α)
 
 /-- Helper predicate for a true-poll cancellation postcondition on an internal `nbe.Engine` member. -/
 def EngineTruePollPost {α : Type} (en en' : nbe.Engine) (res : core.result.Result α nbe.Fail) : Prop :=
-  res = .Err () ∧ en'.aborted = false ∧ en'.budget.reached = some .Cancelled ∧
+  res = .Err () ∧ en'.aborted = none ∧ en'.budget.reached = some .Cancelled ∧
     (RecordedModeOK en → RecordedModeOK en') ∧
     EvalTransferWF en' ∧ EngineStepFrame en en'
 
@@ -642,7 +640,7 @@ def EngineEvalFalsePollSimSpec : Prop :=
 def EngineEvalTruePollRefusalSpec : Prop :=
   ∀ {own : Option InputId} {used : Cursor pureSignature}
     {en en' : nbe.Engine} {env1 : nbe.EnvId} {e : U32} {res : core.result.Result nbe.V nbe.Fail},
-    EvalTransferWF en → en.aborted = false →
+    EvalTransferWF en → en.aborted = none →
     AllReplies (LegalReply pureClosures own) used →
     (Leap.Host.Twin.Body.Kernel.nbe.Engine.eval en env1 e).eval
       (Leap.Host.Twin.Body.Kernel.nbe.Engine.eval en env1 e).entry used = .ok ((res, en'), []) →
@@ -661,7 +659,7 @@ def EngineWhnfFalsePollSimSpec : Prop :=
 def EngineWhnfTruePollRefusalSpec : Prop :=
   ∀ {own : Option InputId} {used : Cursor pureSignature}
     {en en' : nbe.Engine} {v : nbe.V} {res : core.result.Result nbe.V nbe.Fail},
-    EvalTransferWF en → en.aborted = false →
+    EvalTransferWF en → en.aborted = none →
     AllReplies (LegalReply pureClosures own) used →
     (Leap.Host.Twin.Body.Kernel.nbe.Engine.whnf en v).eval
       (Leap.Host.Twin.Body.Kernel.nbe.Engine.whnf en v).entry used = .ok ((res, en'), []) →
@@ -680,7 +678,7 @@ def EngineQuoteFalsePollSimSpec : Prop :=
 def EngineQuoteTruePollRefusalSpec : Prop :=
   ∀ {own : Option InputId} {used : Cursor pureSignature}
     {en en' : nbe.Engine} {v : nbe.V} {res : core.result.Result U32 nbe.Fail},
-    EvalTransferWF en → en.aborted = false →
+    EvalTransferWF en → en.aborted = none →
     AllReplies (LegalReply pureClosures own) used →
     (Leap.Host.Twin.Body.Kernel.nbe.Engine.quote en v).eval
       (Leap.Host.Twin.Body.Kernel.nbe.Engine.quote en v).entry used = .ok ((res, en'), []) →

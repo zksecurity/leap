@@ -19,6 +19,8 @@ open Layered.Terms Layered.Check Layered.Session Layered.Sim Layered.Check.Modul
 
 namespace Layered.Stateful
 
+variable {lease : StoreLease}
+
 private theorem tryPushInline_nonstr {s : scope_backend.Storage} {node : expr_ast.Node}
     {leaf : Bool} {out : Option (Option U32) × scope_backend.Storage}
     (other : ∀ str, node ≠ .Str str)
@@ -624,7 +626,7 @@ private theorem bind_loop0_abstractEdit {self : check.Checker} {e : env.Environm
     {fps : std.collections.hash.map.HashMap U64 Unit rustc_hash.FxBuildHasher alloc.alloc.Global}
     {keys : std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global}
     {closures : std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global} {spineSearch : nbe.SpineSearch} {retry : Option (nbe.V × nbe.V × U32)}
-    {o2 : Option U32} {b4 : Bool}
+    {o2 : Option U32} {b4 : Option nbe.ProbeAbort}
     {o3 : Option nbe.Failure} {o4 : Option inductive.Gadgets} {lambda : Bool}
     {first last first1 last1 lo : U32} :
     ∀ {iter : core.iter.adapters.rev.Rev (core.ops.range.Range U32)} {t : term.Terms} {body : U32}
@@ -669,7 +671,7 @@ private theorem bind_loop1_abstractEdit {self : check.Checker} {e : env.Environm
     {fps : std.collections.hash.map.HashMap U64 Unit rustc_hash.FxBuildHasher alloc.alloc.Global}
     {keys : std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global}
     {closures : std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global} {spineSearch : nbe.SpineSearch} {retry : Option (nbe.V × nbe.V × U32)}
-    {o2 : Option U32} {b4 : Bool}
+    {o2 : Option U32} {b4 : Option nbe.ProbeAbort}
     {o3 : Option nbe.Failure} {lambda : Bool} :
     ∀ {iter : core.iter.adapters.rev.Rev (core.slice.iter.Iter U32)} {t : term.Terms} {body : U32}
       {out : term.Terms × U32},
@@ -781,10 +783,10 @@ theorem nested_bind_storage_frame {nst : inductive.Nested} {s s' : parse.Input}
 
 theorem nested_bind_packed_frame {nst : inductive.Nested} {s s' : parse.Input}
     {rows : U32 → Option env.Decl} {e value : U32} {lambda : Bool}
-    (phys : RepStoreCore s rows)
+    (phys : RepStoreCoreAt lease s rows)
     (bounds : NestedTermsWF nst s.t) (body : e.val < termLen s.t.scope)
     (run : inductive.Nested.bind nst s e lambda = .ok (value, s')) :
-    RepStoreCore s' rows ∧ ArenasExtend s s' ∧ BlockPackedFrame s s' ∧
+    RepStoreCoreAt lease s' rows ∧ ArenasExtend s s' ∧ BlockPackedFrame s s' ∧
       value.val < termLen s'.t.scope := by
   obtain ⟨shape, terms, pre, kept, bases, utf8, names, bounded⟩ :=
     nested_bind_storage_frame phys.terms bounds body run
@@ -839,10 +841,10 @@ theorem terms_subst_storage_frame {t t' : term.Terms} {body arg value : U32}
     exact (terms_subst_phys_frame phys bounded bodyIn argIn call).2.1
 
 private theorem termsSubstOneCore {s : parse.Input} {t' : term.Terms} {body arg value : U32}
-    {rows : U32 → Option env.Decl} (core : RepStoreCore s rows)
+    {rows : U32 → Option env.Decl} (core : RepStoreCoreAt lease s rows)
     (bodyIn : body.val < termLen s.t.scope) (argIn : arg.val < termLen s.t.scope)
     (call : term.Terms.subst s.t body arg = .ok (value, t')) :
-    ArenasExtend s { s with t := t' } ∧ RepStoreCore { s with t := t' } rows ∧
+    ArenasExtend s { s with t := t' } ∧ RepStoreCoreAt lease { s with t := t' } rows ∧
       BlockPackedFrame s { s with t := t' } ∧ value.val < termLen t'.scope := by
   obtain ⟨terms, pre, kept, bases, utf8, names, bound⟩ :=
     terms_subst_storage_frame core.terms bodyIn argIn call
@@ -856,9 +858,9 @@ private abbrev InstantiateParamsOut :=
 private theorem instantiateParamsLoopCore (rows : U32 → Option env.Decl) :
     ∀ (it : core.slice.iter.Iter U32) (s : parse.Input) (e : U32) (out : InstantiateParamsOut),
       inductive.Nested.instantiate_params_loop it s e = .ok out →
-      RepStoreCore s rows → e.val < termLen s.t.scope →
+      RepStoreCoreAt lease s rows → e.val < termLen s.t.scope →
       (∀ arg ∈ sliceRest it, arg.val < termLen s.t.scope) →
-      ArenasExtend s out.2 ∧ RepStoreCore out.2 rows ∧ BlockPackedFrame s out.2 ∧
+      ArenasExtend s out.2 ∧ RepStoreCoreAt lease out.2 rows ∧ BlockPackedFrame s out.2 ∧
         ∀ value, out.1 = .Ok value → value.val < termLen out.2.t.scope := by
   partial_induct inductive.Nested.instantiate_params_loop
   intro loop ih it s e out call phys eIn argsIn
@@ -891,10 +893,10 @@ private theorem instantiateParamsLoopCore (rows : U32 → Option env.Decl) :
 
 theorem nested_instantiate_params_core {self : inductive.Nested} {s s' : parse.Input} {e : U32}
     {params : Slice U32} {r : core.result.Result U32 (error_ast.Error error.Diagnostic)}
-    {rows : U32 → Option env.Decl} (core : RepStoreCore s rows) (eIn : e.val < termLen s.t.scope)
+    {rows : U32 → Option env.Decl} (core : RepStoreCoreAt lease s rows) (eIn : e.val < termLen s.t.scope)
     (paramsIn : ∀ arg ∈ params.val, arg.val < termLen s.t.scope)
     (call : inductive.Nested.instantiate_params self s e params = .ok (r, s')) :
-    ArenasExtend s s' ∧ RepStoreCore s' rows ∧ BlockPackedFrame s s' ∧
+    ArenasExtend s s' ∧ RepStoreCoreAt lease s' rows ∧ BlockPackedFrame s s' ∧
       ∀ value, r = .Ok value → value.val < termLen s'.t.scope := by
   unfold inductive.Nested.instantiate_params at call
   obtain ⟨it, iter, call⟩ := bind_eq_ok call
@@ -904,9 +906,9 @@ theorem nested_instantiate_params_core {self : inductive.Nested} {s s' : parse.I
 
 private theorem terms_level_store_core {s : parse.Input} {t' : term.Terms}
     {rows : U32 → Option env.Decl} {u : level_ast.Univ} {l : U32}
-    (phys : RepStoreCore s rows) (names : UnivNamesIn (arenaLen s.env.names) u)
+    (phys : RepStoreCoreAt lease s rows) (names : UnivNamesIn (arenaLen s.env.names) u)
     (call : term.Terms.level s.t u = .ok (l, t')) :
-    ArenasExtend s { s with t := t' } ∧ RepStoreCore { s with t := t' } rows ∧
+    ArenasExtend s { s with t := t' } ∧ RepStoreCoreAt lease { s with t := t' } rows ∧
       BlockPackedFrame s { s with t := t' } := by
   obtain ⟨terms, names', pre, _⟩ := terms_level_phys_frame phys.terms phys.termNames names call
   obtain ⟨scope, backing⟩ := terms_level_backing call
@@ -944,26 +946,26 @@ private theorem terms_level_store_core {s : parse.Input} {t' : term.Terms}
       (arenaLen_le_of_extends phys.terms.levels.mem terms.levels.mem grow.2.2.2.1) le_rfl rfl base
 
 private def CopyGrowth (a b : term.Terms) : Prop :=
-  ∀ s : parse.Input, s.t = a → ∀ rows, RepStoreCore s rows →
-    ArenasExtend s { s with t := b } ∧ RepStoreCore { s with t := b } rows ∧
+  ∀ (lease : StoreLease) (s : parse.Input), s.t = a → ∀ rows, RepStoreCoreAt lease s rows →
+    ArenasExtend s { s with t := b } ∧ RepStoreCoreAt lease { s with t := b } rows ∧
       BlockPackedFrame s { s with t := b }
 
 private theorem CopyGrowth.refl (a : term.Terms) : CopyGrowth a a := by
-  intro s eq rows phys
+  intro lease s eq rows phys
   cases eq
   exact ⟨ArenasExtend.refl _, phys, BlockPackedFrame.refl _⟩
 
 private theorem CopyGrowth.trans {a b c : term.Terms} (ab : CopyGrowth a b)
     (bc : CopyGrowth b c) : CopyGrowth a c := by
-  intro s eq rows phys
-  obtain ⟨grow, core, kept⟩ := ab s eq rows phys
-  obtain ⟨grow', core', kept'⟩ := bc { s with t := b } rfl rows core
+  intro lease s eq rows phys
+  obtain ⟨grow, core, kept⟩ := ab lease s eq rows phys
+  obtain ⟨grow', core', kept'⟩ := bc lease { s with t := b } rfl rows core
   exact ⟨grow.trans grow', core', kept.trans kept'⟩
 
 private theorem copyLevelWrite {t t' : term.Terms} {node : level_ast.Univ} {l : U32}
     (call : term.Terms.level t node = .ok (l, t'))
     (names : ∀ bound, UnivNamesIn bound node) : CopyGrowth t t' := by
-  intro s eq rows phys
+  intro lease s eq rows phys
   exact terms_level_store_core phys (names _) (eq.symm ▸ call)
 
 private theorem copySuccWrite {t t' : term.Terms} {a l : U32}
@@ -1199,7 +1201,7 @@ private theorem copyArgsGrowth {e c c' : U32} {empty empty' : Bool}
   copyLevelArgsGrowth _ _ _ _ _ _ _ _ _ _ _ _ call
 
 private theorem copyConstNameIn {s : parse.Input} {rows : U32 → Option env.Decl} {e c : U32}
-    {empty : Bool} (phys : RepStoreCore s rows)
+    {empty : Bool} (phys : RepStoreCoreAt lease s rows)
     (read : scope_backend.Storage.view_node s.t.scope e = .ok (.Const c empty)) :
     c.val < arenaLen s.env.names := by
   have inside : e.val < termLen s.t.scope := by
@@ -1228,7 +1230,7 @@ private theorem copyExprGrowth :
     obtain ⟨stage, select, run⟩ := bind_eq_ok run
     have beforeNode : match stage with
         | .inr reused => CopyGrowth t reused.2.1
-        | .inl built => CopyGrowth t built.1 ∧ ∀ s rows, s.t = t → RepStoreCore s rows →
+        | .inl built => CopyGrowth t built.1 ∧ ∀ {lease : StoreLease} s rows, s.t = t → RepStoreCoreAt lease s rows →
             NodeNamesIn (arenaLen s.env.names) built.2.2.2 := by
       cases view with
       | «Sort» level =>
@@ -1265,7 +1267,7 @@ private theorem copyExprGrowth :
         obtain ⟨⟨_, _, _, _⟩, arg, select⟩ := bind_eq_ok select
         cases Result.ok_injective select
         refine ⟨ih _ _ _ _ _ arg, ?_⟩
-        intro s rows eq phys
+        intro lease s rows eq phys
         rw [← eq] at read
         exact phys.termNames.nodes e.val (.Proj n i a) (view_node_spec phys.terms.store.terms.store.packed phys.terms.store.terms.store.extra read)
       | _ =>
@@ -1284,8 +1286,8 @@ private theorem copyExprGrowth :
       · obtain ⟨⟨value, after⟩, build, run⟩ := bind_eq_ok run
         obtain ⟨_, _, run⟩ := bind_eq_ok run
         cases Result.ok_injective run
-        intro s eq rows phys
-        obtain ⟨grow, core, kept⟩ := before s eq rows phys
+        intro lease s eq rows phys
+        obtain ⟨grow, core, kept⟩ := before lease s eq rows phys
         obtain ⟨grown, post, frame, _⟩ := terms_node_store_core core (names s rows eq phys) build
         exact ⟨grow.trans grown, post, kept.trans frame⟩
 
@@ -1301,12 +1303,12 @@ private theorem copyLevelsGrowth {t t' : term.Terms} {e : U32} {ps ls : Slice U3
 /-- Level copying preserves the common store and packed backing, including on refusal. -/
 theorem nested_copy_levels_store_core {s : parse.Input} {t' : term.Terms} {e : U32}
     {rows : U32 → Option env.Decl} {ps ls : Slice U32} {verdict}
-    (phys : RepStoreCore s rows) (eIn : e.val < termLen s.t.scope)
+    (phys : RepStoreCoreAt lease s rows) (eIn : e.val < termLen s.t.scope)
     (lsIn : ∀ l ∈ ls.val, l.val < arenaLen s.t.u.levels)
     (call : inductive.copy_levels s.t e ps ls = .ok (verdict, t')) :
-    ArenasExtend s { s with t := t' } ∧ RepStoreCore { s with t := t' } rows ∧
+    ArenasExtend s { s with t := t' } ∧ RepStoreCoreAt lease { s with t := t' } rows ∧
       BlockPackedFrame s { s with t := t' } ∧ ∀ value, verdict = .Ok value → value.val < termLen t'.scope := by
-  obtain ⟨grow, core, kept⟩ := copyLevelsGrowth call s rfl rows phys
+  obtain ⟨grow, core, kept⟩ := copyLevelsGrowth call lease s rfl rows phys
   refine ⟨grow, core, kept, ?_⟩
   intro value same
   cases same
@@ -1318,9 +1320,9 @@ theorem nested_copy_levels_store_core {s : parse.Input} {t' : term.Terms} {e : U
   exact rawTermDenotes_lt core.terms.store.terms.store read
 
 private theorem nestedRootStoreCore {s : parse.Input} {ev : env.Environment} {resultName : U32}
-    {rows : U32 → Option env.Decl} (phys : RepStoreCore s rows)
+    {rows : U32 → Option env.Decl} (phys : RepStoreCoreAt lease s rows)
     (call : env.Environment.name s.env (toStr "_nested") = .ok (resultName, ev)) :
-    ArenasExtend s { s with env := ev } ∧ RepStoreCore { s with env := ev } rows ∧
+    ArenasExtend s { s with env := ev } ∧ RepStoreCoreAt lease { s with env := ev } rows ∧
       BlockPackedFrame s { s with env := ev } ∧ resultName.val < arenaLen ev.names := by
   let text := toStr "_nested"
   have encoded : StdModel.strOfString "_nested" = .ok text :=
@@ -1359,10 +1361,10 @@ private theorem nestedRootStoreCore {s : parse.Input} {ev : env.Environment} {re
     exact ⟨grow, core, kept, nameIn⟩
 
 private theorem appendAfterStoreCore {s : parse.Input} {ev : env.Environment} {n resultName : U32} {suffix : Str}
-    {rows : U32 → Option env.Decl} (phys : RepStoreCore s rows)
+    {rows : U32 → Option env.Decl} (phys : RepStoreCoreAt lease s rows)
     (utf : ∃ str, strToUTF8? suffix = some str)
     (call : env.Environment.append_after s.env n suffix = .ok (resultName, ev)) :
-    ArenasExtend s { s with env := ev } ∧ RepStoreCore { s with env := ev } rows ∧
+    ArenasExtend s { s with env := ev } ∧ RepStoreCoreAt lease { s with env := ev } rows ∧
       BlockPackedFrame s { s with env := ev } ∧ resultName.val < arenaLen ev.names := by
   unfold env.Environment.append_after at call
   iterate 2 obtain ⟨_, _, call⟩ := bind_eq_ok call
@@ -1376,7 +1378,7 @@ private theorem appendAfterStoreCore {s : parse.Input} {ev : env.Environment} {n
   have baseIn : base.val < arenaLen s.env.names := by
     rw [phys.keys.tables.2.2.1]
     exact phys.keys.tables.2.1.some_lt cell
-  have update : ArenasExtend s { s with env := mid } ∧ RepStoreCore { s with env := mid } rows ∧
+  have update : ArenasExtend s { s with env := mid } ∧ RepStoreCoreAt lease { s with env := mid } rows ∧
       BlockPackedFrame s { s with env := mid } ∧ value.val < arenaLen mid.names := by
     cases key with
     | Root | Num =>
@@ -1416,8 +1418,8 @@ private theorem appendAfterStoreCore {s : parse.Input} {ev : env.Environment} {n
 /-- Preserve packed name storage across rejected candidates until the allocator finds a fresh name. -/
 theorem auxiliaryNameLoopStoreCore (rows : U32 → Option env.Decl) (j : U32) :
     ∀ (nst : inductive.Nested) (s : parse.Input) (out : inductive.Nested × parse.Input × U32),
-      inductive.Nested.auxiliary_name_loop nst s j = .ok out → RepStoreCore s rows →
-      ArenasExtend s out.2.1 ∧ RepStoreCore out.2.1 rows ∧ BlockPackedFrame s out.2.1 ∧
+      inductive.Nested.auxiliary_name_loop nst s j = .ok out → RepStoreCoreAt lease s rows →
+      ArenasExtend s out.2.1 ∧ RepStoreCoreAt lease out.2.1 rows ∧ BlockPackedFrame s out.2.1 ∧
         out.2.2.val < arenaLen out.2.1.env.names := by
   partial_induct inductive.Nested.auxiliary_name_loop
   intro loop ih nst s out call phys

@@ -34,17 +34,11 @@ const UNFOLD_STEP_NAMES: [&str; 2] = [
     "Lean.Meta.Sym.unfoldReducibleStep._boxed",
 ];
 
-const IDENTITY_POST_NAMES: [&str; 10] = [
+const IDENTITY_POST_NAMES: [&str; 4] = [
     "Lean.Meta.Sym.unfoldReducible._lam_0",
     "Lean.Meta.Sym.unfoldReducible._lam_0._boxed",
     "Lean.Meta.transform._at_.Lean.Meta.Sym.unfoldReducible.spec_0._lam_0",
     "Lean.Meta.transform._at_.Lean.Meta.Sym.unfoldReducible.spec_0._lam_0._boxed",
-    "Lean.Meta.transform._lam_0",
-    "Lean.Meta.transform._lam_0._boxed",
-    "Lean.Meta.transform._lam_1",
-    "Lean.Meta.transform._lam_1._boxed",
-    "Lean.Meta.transformWithCache._lam_1",
-    "Lean.Meta.transformWithCache._lam_1._boxed",
 ];
 
 impl Visit {

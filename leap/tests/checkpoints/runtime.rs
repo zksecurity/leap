@@ -1746,16 +1746,20 @@ def main : IO Unit :=
         "env lean --run in p_newest expected {script_want:?}, got:\n{out}\n{err}");
 
     // A child `leap` spawned from inside a base-patch Lean process (`IO.Process`) targeting the newest-patch
-    // project must resolve its own `lean-toolchain` and never inherit the parent's patch identity.
+    // project has the version that `ELAN_TOOLCHAIN` names, the parent's, as with elan; without it, that of the project's `lean-toolchain`.
     let child_src = format!(
-        "def main : IO Unit := do\n  let out ← IO.Process.output {{ cmd := {:?}, args := #[\"-d\", {:?}, \"--version\"] }}\n  IO.println out.stdout\n",
+        "def main : IO Unit := do\n  for env in [#[], #[(\"ELAN_TOOLCHAIN\", (none : Option String))]] do\n    \
+            let out ← IO.Process.output {{ cmd := {:?}, args := #[\"-d\", {:?}, \"--version\"], env }}\n    IO.println s!\"CHILD {{env.size}}: {{out.stdout}}\"\n",
         leap.display().to_string(),
         p_newest.display().to_string(),
     );
     fs::write(p_base.join("Child.lean"), child_src).unwrap();
     let (ok, out, err) = run_in(&p_base, &["env", "lean", "--run", "Child.lean"]);
-    assert!(ok && out.contains(&format!("Lean {}", newest.version)),
-        "child leap spawned from base-patch Lean should report Lean {}, got:\n{out}\n{err}", newest.version);
+    let child = |given: usize| out.split("CHILD ").find(|part| part.starts_with(&format!("{given}: "))).unwrap_or_default();
+    for (given, patch) in [(0, base), (1, newest)] {
+        assert!(ok && child(given).contains(&format!("Lean {}", patch.version)),
+            "child leap spawned from base-patch Lean should report Lean {} ({given} variables given), got:\n{out}\n{err}", patch.version);
+    }
 
     // Language server (`leap serve`) in `p_newest` elaborates open documents under the newest patch.
     use std::io::{BufRead, BufReader, Read, Write};
@@ -3616,4 +3620,75 @@ fn single_file_defers_unused_olean_mappings() {
         ir_counts.0,
         ir_counts.1,
     );
+
+    // With the bundled native library present (as in CI and releases), a warm check of a tiny file
+    // must map zero IR sections end-to-end and stay under a tight artifact file-open ceiling.
+    let has_native_so = bin.parent().is_some_and(|p| {
+        fs::read_dir(p.join("native"))
+            .is_ok_and(|mut it| it.any(|e| e.ok().is_some_and(|e| e.path().extension().and_then(|s| s.to_str()) == Some("so"))))
+    });
+    if has_native_so {
+        let _ = fs::remove_dir_all(&out_dir);
+        fs::create_dir_all(&out_dir).unwrap();
+        fs::write(&file, "theorem tiny_rfl : 1 + 1 = 2 := rfl\n").unwrap();
+        let native_check = run_fixture_command(
+            Command::new(bin)
+                .args(["build", "--plan"])
+                .arg(&plan)
+                .arg(&tc)
+                .arg(&out_dir)
+                .arg("Tiny")
+                .current_dir(root)
+                .env("HOME", &leap_home)
+                .env("ELAN_HOME", &elan)
+                .env("LEAP_TOOLCHAIN", &tc)
+                .env("LEAP_NO_REGION_PACK", "1")
+                .env("LEAP_LOG_STARTUP", "1")
+                .env_remove("LEAP_NATIVE")
+                .env_remove("LEAN_PATH")
+                .env_remove("LEAP_LEAN_PATH")
+                .env_remove("LEAP_BUILD_CACHE")
+                .env_remove("LEAP_RUN_CACHE_DIR"),
+        );
+        let native_stderr = String::from_utf8_lossy(&native_check.stderr);
+        assert!(
+            native_check.status.success(),
+            "native tiny check failed:\nstdout:\n{}\nstderr:\n{native_stderr}",
+            String::from_utf8_lossy(&native_check.stdout),
+        );
+        assert!(
+            native_stderr.contains("0 olean mapped, 0 ir mapped)"),
+            "expected 0 olean and 0 ir mapped during native load_images, got stderr:\n{native_stderr}",
+        );
+        assert!(
+            native_stderr.lines().any(|l| l.trim().starts_with("meta.load_rt:") && l.contains("(0 ir mapped, 0 artifact opens)")),
+            "expected 0 ir mapped and 0 artifact opens during native meta.load_rt, got stderr:\n{native_stderr}",
+        );
+        assert!(
+            native_stderr.lines().any(|l| l.trim().starts_with("meta.host_fns_and_resolve_calls:") && l.contains("(0 ir mapped)")),
+            "expected 0 ir mapped during native host_fns_and_resolve_calls, got stderr:\n{native_stderr}",
+        );
+        let native_ir = native_stderr
+            .lines()
+            .find_map(|line| {
+                let rest = line.trim().strip_prefix("meta.ir_mapped: ")?;
+                let pair = rest.strip_suffix(" modules")?;
+                let (m, n) = pair.split_once('/')?;
+                Some((m.parse::<usize>().ok()?, n.parse::<usize>().ok()?))
+            })
+            .unwrap_or_else(|| panic!("missing meta.ir_mapped in native stderr:\n{native_stderr}"));
+        assert_eq!(
+            native_ir.0, 0,
+            "expected 0 IR files mapped on warm native tiny check, got {}/{}:\n{native_stderr}",
+            native_ir.0, native_ir.1,
+        );
+        let native_opens = native_stderr
+            .lines()
+            .find_map(|line| line.trim().strip_prefix("meta.artifact_opens: ")?.parse::<usize>().ok())
+            .unwrap_or_else(|| panic!("missing meta.artifact_opens in native stderr:\n{native_stderr}"));
+        assert!(
+            native_opens <= 250,
+            "expected <=250 artifact file opens on warm native tiny check, got {native_opens}:\n{native_stderr}",
+        );
+    }
 }

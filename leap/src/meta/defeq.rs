@@ -171,16 +171,59 @@ impl Verdict {
     }
 }
 
-/// A comparison can read a metavariable through a local let value without either term mentioning it.
-/// Reuse those answers within the same metavariable state and local context.
+/// The answers inside the running outermost `isDefEq`, each for the metavariable state and the local context it was
+/// found in, so that the same question has the same answer.
+///
+/// The other caches forget them: a comparison can read a metavariable through a local let value without either term
+/// mentioning it (the entries' flag), and Lean empties its cache on each `isDefEq`, which comparing a structure with a
+/// constructor application calls for each field (`eta_struct`). Where the fields are made of several fields of another
+/// such structure, and so on, the same few comparisons would be made again at each level, a number exponential in
+/// the levels.
+///
+/// Not every answer is kept so long. One that used an answer found elsewhere needn't be this state's, and one that ran
+/// instance searches depends on more, as on how many searches are nested at most. Those that read a let value are in
+/// `of_call`, which each `isDefEq` empties.
 #[derive(Default)]
 pub struct LocalDefEqCache {
-    values: FxHashMap<(DefEqKey, super::Ctx, u32, u32), (u64, Verdict)>,
+    values: FxHashMap<(DefEqKey, super::Ctx, u32, u32), LocalAnswer>,
+    of_call: FxHashMap<(DefEqKey, super::Ctx, u32, u32), LocalAnswer>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct LocalAnswer {
+    state: u64,
+    verdict: Verdict,
+    /// Its `whnf_let_mvar` and `defeq_elsewhere`.
+    let_mvar: bool,
+    elsewhere: bool,
+}
+
+/// Where an answer was found: the metavariable state, the local context and the depths.
+pub type Found = (u64, super::Ctx, u32, u32);
+
+/// An answer in Lean's caches, which serve the whole of one `isDefEq`. `found` is none for one that changed the state
+/// or used an answer found elsewhere itself.
+#[derive(Clone, Debug)]
+pub struct Answer {
+    verdict: Verdict,
+    found: Option<Found>,
+}
+
+impl LocalDefEqCache {
+    fn get(&self, key: &(DefEqKey, super::Ctx, u32, u32), state: u64) -> Option<LocalAnswer> {
+        [&self.values, &self.of_call].into_iter().find_map(|answers| answers.get(key).filter(|a| a.state == state)).cloned()
+    }
 }
 
 impl super::inst::Caches {
     pub(super) fn clear_defeq_per_call(&mut self) {
         crate::shared::clear_map(&mut self.defeq_local.values);
+        self.clear_defeq_nested();
+    }
+
+    /// What an `isDefEq` inside another one forgets.
+    fn clear_defeq_nested(&mut self) {
+        crate::shared::clear_map(&mut self.defeq_local.of_call);
         let c = &mut self.defeq;
         if c.is_empty() {
             return;
@@ -194,7 +237,7 @@ impl super::inst::Caches {
 pub struct DefEqState {
     /// Lean's `defEqTrans`: results of problems with metavariables (or under a custom unfolding predicate), keyed by
     /// the terms as instantiated when the result was found; emptied by every `checkpointDefEq`.
-    pub transient: FxHashMap<DefEqKey, Verdict>,
+    pub transient: FxHashMap<DefEqKey, Answer>,
     pub fun_info: FxHashMap<(Expr, u32), FunInfo>,
     /// Metavariable-free terms whose free variables all belong to an immutable local context.
     pub(super) assignment_scopes: super::ctx::Membership,
@@ -239,8 +282,10 @@ impl Meta {
         // Lean's `isExprDefEq` resets the permanent cache on every call: a result without metavariables in `t` and
         // `s` can still depend on metavariables in their free variables' types. Closed problems keep theirs. The call
         // can switch to the caches of another setting, which have an earlier call's results.
-        self.caches.clear_defeq_per_call();
-        for (caches, _) in self.config_stash.iter_mut().flatten() { caches.clear_defeq_per_call(); }
+        let nested = self.defeq_depth > 0;
+        for caches in std::iter::once(&mut *self.caches).chain(self.config_stash.iter_mut().flatten().map(|(caches, _)| &mut **caches)) {
+            if nested { caches.clear_defeq_nested(); } else { caches.clear_defeq_per_call(); }
+        }
         let context = self.defeq_context.replace(super::DefEqContext { lhs: t, rhs: s, local: self.lctx });
         let result = self.checkpoint_defeq(true, |m| m.defeq(t, s));
         self.defeq_context = context;
@@ -674,20 +719,24 @@ impl Meta {
         self.sync_reducibility();
         let state = self.state_id();
         if self.can_unfold_custom.is_none()
-            && let Some(&(cached_state, ref r, let_mvar)) = self.caches.binding.get(&key)
+            && let Some(&(cached_state, ref r, let_mvar, elsewhere)) = self.caches.binding.get(&key)
             && cached_state == state
         {
             let r = r.clone();
             self.whnf_let_mvar |= let_mvar;
+            self.defeq_elsewhere |= elsewhere;
             return Ok(self.reuse(&r));
         }
         let np = self.postponed.len();
         let outer = std::mem::replace(&mut self.whnf_let_mvar, false);
+        let outer_elsewhere = std::mem::replace(&mut self.defeq_elsewhere, false);
         let saved = self.lctx;
         let (r, deps) = self.with_own_deps(|m| m.defeq_binding_go(a, b, saved, &mut Vec::new(), &mut Vec::new()));
         self.lctx = saved;
         let let_mvar = self.whnf_let_mvar;
         self.whnf_let_mvar |= outer;
+        let elsewhere = self.defeq_elsewhere;
+        self.defeq_elsewhere |= outer_elsewhere;
         if self.can_unfold_custom.is_none()
             && self.state_id() == state
             && self.postponed.len() == np
@@ -696,7 +745,7 @@ impl Meta {
             // The key has the local instances, and not the `synthPending` depth and limit the searches ran at.
             && !deps.has_searches()
         {
-            self.caches.binding.insert(key, (state, Verdict::new(r, deps), let_mvar));
+            self.caches.binding.insert(key, (state, Verdict::new(r, deps), let_mvar, elsewhere));
         }
         r
     }
@@ -1866,19 +1915,22 @@ impl Meta {
             }
         }
         // A closed comparison that ran instance searches is among the call's own: they read the local instances.
-        let cached = if closed { self.caches.defeq_closed.get(&key).or_else(|| self.caches.defeq.get(&key)) } else if perm { self.caches.defeq.get(&key) } else { self.dq.transient.get(&key) };
-        if let Some(r) = cached.cloned() {
+        if closed && let Some(r) = self.caches.defeq_closed.get(&key).cloned() {
             return Ok(self.reuse(&r));
         }
         let state = self.state_id();
+        let here = (state, self.lctx, self.depth, self.level_assign_depth);
+        if let Some(r) = if perm { self.caches.defeq.get(&key) } else { self.dq.transient.get(&key) }.cloned() {
+            self.defeq_elsewhere |= r.found != Some(here);
+            return Ok(self.reuse(&r.verdict));
+        }
         let local_key = (key, self.lctx, self.depth, self.level_assign_depth);
         if self.can_unfold_custom.is_none()
-            && let Some((cached_state, r)) = self.caches.defeq_local.values.get(&local_key)
-            && *cached_state == state
+            && let Some(r) = self.caches.defeq_local.get(&local_key, state)
         {
-            let r = r.clone();
-            self.whnf_let_mvar = true;
-            return Ok(self.reuse(&r));
+            self.whnf_let_mvar |= r.let_mvar;
+            self.defeq_elsewhere |= r.elsewhere;
+            return Ok(self.reuse(&r.verdict));
         }
         let np = self.postponed.len();
         if self.trace_defeq {
@@ -1886,10 +1938,13 @@ impl Meta {
         }
         self.defeq_depth += 1;
         let outer = std::mem::replace(&mut self.whnf_let_mvar, false);
+        let outer_elsewhere = std::mem::replace(&mut self.defeq_elsewhere, false);
         let (r, deps) = self.with_own_deps(|m| m.expensive(t, s));
         // Unfolding a local let can reveal metavariables whose assignments leave the cache key unchanged.
         let let_mvar = self.whnf_let_mvar;
         self.whnf_let_mvar |= outer;
+        let elsewhere = self.defeq_elsewhere;
+        self.defeq_elsewhere |= outer_elsewhere;
         self.defeq_depth -= 1;
         if self.trace_defeq {
             eprintln!("{:w$}=> {:?}", "", r, w = self.defeq_depth);
@@ -1897,20 +1952,29 @@ impl Meta {
         let r = r?;
         if np == self.postponed.len() && self.reduction_complete() {
             let verdict = Verdict::new(r, deps);
-            if let_mvar {
-                if self.can_unfold_custom.is_none() && self.state_id() == state {
-                    self.caches.defeq_local.values.insert(local_key, (state, verdict));
+            let same_state = self.state_id() == state;
+            if self.can_unfold_custom.is_none() && same_state {
+                // Diagnostics and traces have what Lean's calls do. The outermost answer has nobody to ask for it again.
+                let keep = self.defeq_depth > 0 && !elsewhere && verdict.searches.is_none() && !self.opts.diagnostics
+                    && !self.trace_enabled(super::trace::Class::IsDefEq);
+                if keep || let_mvar {
+                    let local = &mut self.caches.defeq_local;
+                    let answers = if keep { &mut local.values } else { &mut local.of_call };
+                    answers.insert(local_key, LocalAnswer { state, verdict: verdict.clone(), let_mvar, elsewhere });
                 }
+            }
+            let found = (same_state && !elsewhere).then_some(here);
+            if let_mvar {
             } else if closed && verdict.searches.is_none() {
                 self.caches.defeq_closed.insert(key, verdict);
             } else if perm {
-                self.caches.defeq.insert(key, verdict);
+                self.caches.defeq.insert(key, Answer { verdict, found });
             } else {
                 // Keyed by the terms with the assignments made meanwhile instantiated, so that the key stays valid
                 // when they are undone (Lean's `cacheResult`).
                 let (t, s) = (self.instantiate_mvars(t), self.instantiate_mvars(s));
                 let key = self.defeq_key(t, s);
-                self.dq.transient.insert(key, verdict);
+                self.dq.transient.insert(key, Answer { verdict, found });
             }
         }
         Ok(r)
@@ -3277,18 +3341,131 @@ mod tests {
 
         m.assign(id, zero);
         assert!(m.defeq(lhs, rhs).unwrap());
-        assert!(!m.caches.defeq_local.values.is_empty());
+        assert!(!m.caches.defeq_local.of_call.is_empty());
         m.whnf_let_mvar = false;
         assert!(m.defeq(lhs, rhs).unwrap());
         assert!(m.whnf_let_mvar);
 
         m.unification_hints_changed();
-        assert!(m.caches.defeq_local.values.is_empty());
+        assert!(m.caches.defeq_local.of_call.is_empty());
         assert!(m.defeq(lhs, rhs).unwrap());
 
         m.restore(saved);
         m.assign(id, one);
         assert!(!m.defeq(lhs, rhs).unwrap());
+    }
+
+    #[test]
+    fn answers_survive_nested_calls_in_the_same_state_alone() {
+        let mut m = Meta::new(Store::empty(), Env::new(Vec::new()), Default::default());
+        let nat = m.st.cnst(m.k.nat, &[]);
+        let one = m.st.lv.succ(Level(0));
+        let sort = m.st.sort(one);
+        m.env.push(Const { name: m.k.nat, lparams: Vec::new(), ty: sort, kind: Kind::Axiom, unsafe_: false });
+        let f = m.n("f");
+        let ty = m.st.pi(Name::ANON, BI::Default, nat, nat);
+        m.env.push(Const { name: f, lparams: Vec::new(), ty, kind: Kind::Axiom, unsafe_: false });
+        let f = m.st.cnst(f, &[]);
+        let other = m.new_mvar(nat, MKind::Natural);
+        let E::MVar(other) = m.st.get(other) else { unreachable!() };
+        let (x, y) = (m.push_local(Name::ANON, nat, None, BI::Default, false), m.push_local(Name::ANON, nat, None, BI::Default, false));
+        let (lhs, rhs, zero) = (m.st.app(f, x), m.st.app(f, y), m.st.nat_lit(0));
+        let key = (m.defeq_key(lhs, rhs), m.lctx, m.depth, m.level_assign_depth);
+        let steps = |m: &mut Meta| {
+            let before = crate::units::by_path()[crate::units::Path::Defeq as usize];
+            assert!(!m.defeq(lhs, rhs).unwrap());
+            crate::units::by_path()[crate::units::Path::Defeq as usize] - before
+        };
+
+        // The outermost answer isn't kept. Inside another comparison it is, past the calls for the fields of a structure.
+        assert!(steps(&mut m) > 1);
+        assert!(!m.caches.defeq_local.values.contains_key(&key));
+        m.defeq_depth = 1;
+        m.caches.defeq.clear();
+        assert!(steps(&mut m) > 1);
+        assert!(m.is_def_eq(nat, nat).unwrap());
+        assert!(m.caches.defeq.is_empty() && m.caches.defeq_local.values.contains_key(&key));
+        assert_eq!(steps(&mut m), 1);
+        assert!(!m.whnf_let_mvar);
+
+        // Another state finds it out again, and the same one doesn't.
+        let saved = m.save();
+        m.assign(other, zero);
+        assert!(steps(&mut m) > 1);
+        m.restore(saved);
+        m.caches.defeq.clear();
+        assert!(steps(&mut m) > 1, "the other state's answer took its place");
+        m.caches.defeq.clear();
+        assert_eq!(steps(&mut m), 1);
+
+        // The next outermost call begins without it.
+        m.defeq_depth = 0;
+        assert!(m.is_def_eq(nat, nat).unwrap());
+        assert!(m.caches.defeq_local.values.is_empty());
+    }
+
+    #[test]
+    fn answers_from_another_state_are_the_running_calls_alone() {
+        let mut m = Meta::new(Store::empty(), Env::new(Vec::new()), Default::default());
+        let one = m.st.lv.one();
+        let sort = m.st.sort(one);
+        m.env.push(Const { name: m.k.nat, lparams: Vec::new(), ty: sort, kind: Kind::Axiom, unsafe_: false });
+        let nat = m.st.cnst(m.k.nat, &[]);
+        let level = m.new_lmvar();
+        let sort = m.st.sort(level);
+        let mut local = |m: &mut Meta, ty| m.push_local(Name::ANON, ty, None, BI::Default, false);
+        let p = local(&mut m, sort);
+        let (x, y) = (local(&mut m, p), local(&mut m, p));
+        let ty = m.st.pi(Name::ANON, BI::Default, p, nat);
+        let f = local(&mut m, ty);
+        let ty = m.st.pi(Name::ANON, BI::Default, nat, nat);
+        let g = local(&mut m, ty);
+        let (fx, fy) = (m.st.app(f, x), m.st.app(f, y));
+        let (gfx, gfy) = (m.st.app(g, fx), m.st.app(g, fy));
+        assert!(!m.fun_info(f, 1).unwrap()[0].is_prop);
+        m.defeq_depth = 1;
+
+        // While `p` is a proposition, its proofs are equal.
+        let saved = m.save();
+        let state = m.state_id();
+        m.lassign_set(0, Level(0));
+        assert!(m.defeq(fx, fy).unwrap());
+        m.restore(saved);
+        assert_eq!(m.state_id(), state);
+
+        // The running call still has that answer, as Lean's, and whatever follows from it. The next call has neither.
+        assert!(m.defeq(gfx, gfy).unwrap());
+        assert!(m.defeq_elsewhere);
+        assert!(!m.is_def_eq(gfx, gfy).unwrap());
+    }
+
+    #[test]
+    fn answers_that_searched_instances_are_the_running_calls_alone() {
+        let mut m = Meta::new(Store::empty(), Env::new(Vec::new()), Default::default());
+        let one = m.st.lv.one();
+        let sort = m.st.sort(one);
+        let class = m.n("Class");
+        m.env.push(Const { name: class, lparams: Vec::new(), ty: sort, kind: Kind::Axiom, unsafe_: false });
+        m.info.classes.insert(class, crate::info::ClassInfo::default());
+        let class = m.st.cnst(class, &[]);
+        let f = m.n("f");
+        let ty = m.st.pi(Name::ANON, BI::Inst, class, class);
+        m.env.push(Const { name: f, lparams: Vec::new(), ty, kind: Kind::Axiom, unsafe_: false });
+        let f = m.st.cnst(f, &[]);
+        let local = m.push_local(Name::ANON, class, None, BI::Inst, false);
+        let instance = m.new_mvar(class, MKind::Natural);
+        let E::MVar(id) = m.st.get(instance) else { unreachable!() };
+        (m.depth, m.level_assign_depth, m.defeq_depth) = (1, 1, 1);
+        let (lhs, rhs) = (m.st.app(f, instance), m.st.app(f, local));
+
+        // Within as many nested searches as there may be, the instance isn't looked for. With one fewer it is found.
+        m.synth.pending_depth = m.opts.max_synth_pending_depth + 1;
+        let state = m.state_id();
+        assert!(!m.is_def_eq(lhs, rhs).unwrap());
+        assert!(!m.is_assigned(id) && m.state_id() == state);
+        m.synth.pending_depth = m.opts.max_synth_pending_depth;
+        assert!(m.is_def_eq(lhs, rhs).unwrap());
+        assert!(m.is_assigned(id));
     }
 
     #[test]
@@ -3331,7 +3508,8 @@ mod tests {
         assert!(m.assign_epoch > epoch_before);
         assert_eq!(m.state_id(), state_before);
         let key = (m.defeq_key(lhs, rhs), m.lctx, m.depth, m.level_assign_depth);
-        assert_eq!(m.caches.defeq_local.values.get(&key), Some(&(state_before, Verdict { equal: false, hints: true, searches: None })));
+        let verdict = Verdict { equal: false, hints: true, searches: None };
+        assert_eq!(m.caches.defeq_local.of_call.get(&key), Some(&LocalAnswer { state: state_before, verdict, let_mvar: true, elsewhere: false }));
 
         // Rolling back past `id := zero` and assigning `id := one` must NOT reuse the old state_id.
         m.restore(saved);

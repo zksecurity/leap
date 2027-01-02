@@ -1,3 +1,4 @@
+import Model.ProofParts
 import Layered.Nbe.Probe
 import Layered.Nbe.Physical.Contracts
 import Layered.Nbe.Physical.PureHelpers
@@ -9,7 +10,7 @@ import Layered.Nbe.Physical.InvBatchE
 /-!
 # Batch E (2/4): Signatures, Proof Irrelevance, and Spine Conversion (`Signatures.lean`)
 
-Proves step preservation on `Proof.Core` for the 10 signature, proof-irrelevance, and spine
+Proves step preservation on `Proof.Core` for the 12 signature, proof-irrelevance, and spine
 conversion components:
 - `nbe.Engine.telescope_signature.closure.call_once` (`TelescopeSignatureClosureSpec`),
 - `nbe.Engine.telescope_signature` (`TelescopeSignatureSpec`),
@@ -19,6 +20,8 @@ conversion components:
 - `nbe.Engine.proof_irrelevant` (`ProofIrrelevantSpec`),
 - `nbe.Engine.conv_spines_loop` (`ConvSpinesLoopSpec`),
 - `nbe.Engine.conv_spines` (`ConvSpinesSpec`),
+- `nbe.Engine.scoped_spines` (`ConvSpinesSpec`),
+- `nbe.Engine.retry_argument` (`ConvTypesSpec`),
 - `nbe.Engine.probe_spines_loop` (`ProbeSpinesLoopSpec`),
 - `nbe.Engine.probe_spines` (`ConvSpinesSpec`).
 -/
@@ -549,7 +552,7 @@ theorem declared_signature_step {W : World} {fs : Proof.Core.Functions}
     cases r1 with
     | Err e1 =>
       obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-      exact ⟨G3, hp13, (by receipt)⟩
+      exact ⟨G3, hp13, hctPost⟩
     | Ok val1 =>
       obtain ⟨T, hTR, hTCl, hG3v, hctEv⟩ := hctPost
       obtain ⟨G4, hp4, htelePost⟩ := ih.telescope_signature hp3.inv hTR (hTCl _)
@@ -557,7 +560,7 @@ theorem declared_signature_step {W : World} {fs : Proof.Core.Functions}
       have hp14 := hp13.trans hp4
       refine ⟨G4, hp14, ?_⟩
       cases r with
-      | Err _ => receipt
+      | Err _ => exact htelePost
       | Ok sig =>
         intro j hj hbit
         obtain ⟨_, hteleEv⟩ := htelePost j hj hbit
@@ -597,7 +600,7 @@ theorem signature_step {W : World} {fs : Proof.Core.Functions}
       have hpIns := Inv.setSignature hp1.inv hhm hdsPost habsSound
       exact ⟨G1, hp1.trans hpIns, hdsPost, habsSound⟩
     | Err e1 =>
-      change (if self1.aborted = true then _ else _) = ok (r, en') at h
+      change (if core.option.Option.is_some self1.aborted = true then _ else _) = ok (r, en') at h
       split at h
       · obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
         exact ⟨G1, hp1, (by receipt)⟩
@@ -1138,6 +1141,77 @@ theorem conv_spines_step {W : World} {fs : Proof.Core.Functions}
     · obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
       exact ⟨G, EnginePost.refl hinv, fun hc => by cases hc⟩
 
+/-- A scoped child that returns its result keeps its evidence. A local refusal
+can only return an undecided comparison. -/
+theorem scoped_spines_step {W : World} {fs : Proof.Core.Functions}
+    (ih : CoreContract W fs) :
+    ConvSpinesSpec W (Proof.Core.scoped_spines (Proof.Core.body fs)) := by
+  intro G Δ en en' x y hx hy xs ys r hinv hxR hyR hxB hyB hxA hyA h
+  rw [Proof.Core.scoped_spines.eq_body] at h
+  core_opaque dsimp only [Proof.Core.scoped_spines.body] at h
+  obtain ⟨_, _, h⟩ := bind_eq_ok h
+  obtain ⟨child, _, h⟩ := bind_eq_ok h
+  split at h
+  · obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
+    exact ⟨G, EnginePost.refl hinv, fun h => by cases h⟩
+  have start := hinv.withProbe (some child)
+  obtain ⟨⟨res, out⟩, call, h⟩ := bind_eq_ok h
+  obtain ⟨G', post, evidence⟩ := ih.conv_spines start.inv hxR hyR hxB hyB hxA hyA call
+  have base := start.trans post
+  obtain ⟨_, _, h⟩ := bind_eq_ok h
+  obtain ⟨_, _, h⟩ := bind_eq_ok h
+  obtain ⟨_, _, h⟩ := bind_eq_ok h
+  obtain ⟨remaining, _, h⟩ := bind_eq_ok h
+  obtain ⟨failed, _, h⟩ := bind_eq_ok h
+  have keep : ∀ ab, ok (res, { out with probe := some remaining, aborted := ab }) = ok (r, en') →
+      ∃ G', EnginePost W G Δ en en' G' ∧
+        match (generalizing := false) r with
+        | .Err f => FailureIn W G' Δ en' f
+        | .Ok b => b = true → Evidence W G'.locals ((G.handles.val x).join (G.handles.val y)) (.spines hx xs ys) := by
+    intro ab result
+    obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective result)
+    exact ⟨G', base.trans (post.inv.withProbeAborted (some remaining) ab), by cases res <;> exact evidence⟩
+  split at h
+  · obtain ⟨⟨ab, refused⟩, _, h⟩ := bind_eq_ok h
+    change (if refused = true then _ else _) = _ at h
+    split at h
+    · change (if core.option.Option.is_none out.wanted = true then _ else _) = _ at h
+      split at h
+      · obtain ⟨_, _, h⟩ := bind_eq_ok h
+        split at h
+        · exact keep ab h
+        · obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
+          have cleared := post.inv.withProbeAborted (some remaining) none
+          exact ⟨G', (base.trans cleared).trans (EnginePost.of_failure cleared.inv), fun h => by cases h⟩
+      · exact keep ab h
+    · exact keep ab h
+  · exact keep out.aborted h
+
+theorem Inv.setSearchProbe {W G Δ} {en : nbe.Engine} (inv : Inv W G Δ en)
+    (mode : nbe.SpineSearch) (probe : Option U32) (ab : Option nbe.ProbeAbort) :
+    EnginePost W G Δ en { en with spine_search := mode, probe := probe, aborted := ab } G :=
+  inv.of_control rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl inv.trialEvals
+
+/-- Only the recursive conversion supplies positive evidence for a retry. -/
+theorem retry_argument_step {W : World} {fs : Proof.Core.Functions}
+    (ih : CoreContract W fs) :
+    ConvTypesSpec W (Proof.Core.retry_argument (Proof.Core.body fs)) := by
+  intro G Δ en en' x y ax ay r hinv hxR hyR hxB hyB hxA hyA h
+  rw [Proof.Core.retry_argument.eq_body] at h
+  core_opaque dsimp only [Proof.Core.retry_argument.body] at h
+  have mark := hinv.setDiverged
+  have start := mark.trans (mark.inv.setSearchProbe .Scoped (some nbe.PROBE_BUDGET) en.aborted)
+  obtain ⟨⟨res, out⟩, call, h⟩ := bind_eq_ok h
+  obtain ⟨G', post, evidence⟩ := ih.conv start.inv (hxR.mono start.ext) (hyR.mono start.ext)
+    hxB hyB hxA hyA call
+  have reset := (start.trans post).trans (post.inv.setSearchProbe en.spine_search none none)
+  simp only [core.option.Option.take, Aeneas.Std.uncurry_apply_pair] at h
+  split at h
+  · obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
+    exact ⟨G', reset.trans (EnginePost.of_failure reset.inv), fun h => by cases h⟩
+  · obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
+    exact ⟨G', reset, by cases res <;> exact evidence⟩
+
 /-! ### 9. `probe_spines_loop` -/
 
 /-- The credit register selects a budget. Its saved handles need no slot readings. -/
@@ -1221,8 +1295,8 @@ private theorem probe_resume {W : World} {fn} (loop : ProbeSpinesLoopSpec W fn)
             Derives W Δ' (.spines hx (xs.take iter.start.val) (ys.take iter.start.val)) →
             Derives W Δ' (.spines hx xs ys))) ∧
     (∀ t, out = .inr t →
-      ∃ G', EnginePost W G Δ en t.2.1 G' ∧ (∀ val, t.1 = .Ok val → val = false) ∧
-        ∀ f, t.1 = .Err f → FailureIn W G' Δ t.2.1 f) := by
+      ∃ G', EnginePost W G Δ en t.2 G' ∧ (∀ val, t.1 = .Ok val → val = false) ∧
+        ∀ f, t.1 = .Err f → FailureIn W G' Δ t.2 f) := by
   have hXArgs1 : ∀ j < iter1.«end».val, e3.s.spine_args.val[ax.val + j]? = xVs[j]? := by
     intro j hj
     have hj' : j < iter.«end».val := hiter1E ▸ hj
@@ -1282,7 +1356,8 @@ private theorem probe_arg {en : nbe.Engine} {vs : List nbe.V} {xs : List CVal}
   subst v
   exact ⟨forall₂_get_sg reads bound, List.getElem_mem bound⟩
 
-theorem probe_spines_loop_step {W : World} {fs : Proof.Core.Functions}
+open scoped Model.ProofParts in
+start_proof probe_spines_loop_step_parts {W : World} {fs : Proof.Core.Functions}
     (ih : CoreContract W fs) :
     ProbeSpinesLoopSpec W (Proof.Core.probe_spines_loop (Proof.Core.body fs)) := by
   unfold ProbeSpinesLoopSpec
@@ -1298,7 +1373,8 @@ theorem probe_spines_loop_step {W : World} {fs : Proof.Core.Functions}
     exact ⟨G, EnginePost.refl hinv, fun hb => ⟨hb, fun Δ' _ _ hprev => by
       rw [List.take_of_length_le (by omega), List.take_of_length_le (by omega)] at hprev
       exact hprev⟩⟩
-  · obtain ⟨s2, hs2, h⟩ := bind_eq_ok h
+  case' inr =>
+    obtain ⟨s2, hs2, h⟩ := bind_eq_ok h
     obtain ⟨s3, hs3, h⟩ := bind_eq_ok h
     have hltXs : iter.start.val < xs.length := hEndX ▸ hlt
     have hltYs : iter.start.val < ys.length := hEndY ▸ hlt
@@ -1309,7 +1385,7 @@ theorem probe_spines_loop_step {W : World} {fs : Proof.Core.Functions}
     have htakeLen : (xs.take iter.start.val).length = iter.start.val :=
       List.length_take_of_le (Nat.le_of_lt hltXs)
     have hs2Spec := probe_mask (iter := iter) hs2
-    have hs3Spec :
+    suffices hs3Spec :
         (∀ e3 dec3 it3, s3 = .inl (e3, dec3, it3) →
           it3 = iter1 ∧ ∃ G1, EnginePost W G Δ en e3 G1 ∧
             (dec3 = true → decided = true ∧
@@ -1323,271 +1399,389 @@ theorem probe_spines_loop_step {W : World} {fs : Proof.Core.Functions}
               Derives W Δ' (.spines hx (xs.take iter.start.val) (ys.take iter.start.val)) →
               Derives W Δ' (.spines hx (xs.take (iter.start.val + 1)) (ys.take (iter.start.val + 1)))) ∧
         (∀ t, s3 = .inr (.inr t) →
-          ∃ G1, EnginePost W G Δ en t.2.1 G1 ∧ (∀ val, t.1 = .Ok val → val = false) ∧
-          (∀ f, t.1 = .Err f → FailureIn W G1 Δ t.2.1 f)) := by
-      cases s2 with
-      | inr p =>
-        rcases p with ⟨e', dec', it2⟩
-        obtain ⟨hi64, hbit, rfl, rfl, rfl⟩ := hs2Spec.2 e' dec' it2 rfl
+          ∃ G1, EnginePost W G Δ en t.2 G1 ∧ (∀ val, t.1 = .Ok val → val = false) ∧
+          (∀ f, t.1 = .Err f → FailureIn W G1 Δ t.2 f)) by
+      cases s3 with
+      | inl p =>
+        rcases p with ⟨e3, dec3, it3⟩
+        obtain ⟨hit3Eq, G1, hp1, hstep⟩ := hs3Spec.1 e3 dec3 it3 rfl
+        subst it3
+        exact probe_resume (fn := Proof.Core.probe_spines_loop fs) ih.probe_spines_loop hp1 hlt hiter1S hiter1E hEndX hEndY
+          hXArgs hYArgs hforX hforY hxB hyB hoA hxU hyU hIgn hstep h
+      | inr s4 =>
+        cases s4 with
+        | inr t =>
+          cases Result.ok_injective h
+          exact ⟨(fun _ _ hc => by cases hc),
+            (fun _ hc => by cases hc; exact hs3Spec.2.2 t rfl)⟩
+        | inl t =>
+          obtain ⟨G1, e3, hp1, rfl, hstep'⟩ := hs3Spec.2.1 t rfl
+          exact probe_resume (fn := Proof.Core.probe_spines_loop fs) ih.probe_spines_loop hp1 hlt hiter1S hiter1E hEndX hEndY
+            hXArgs hYArgs hforX hforY hxB hyB hoA hxU hyU hIgn (fun hdec => ⟨hdec, hstep'⟩) h
+    cases s2
+    case inr p =>
+      rcases p with ⟨e', dec', it2⟩
+      obtain ⟨hi64, hbit, rfl, rfl, rfl⟩ := hs2Spec.2 e' dec' it2 rfl
+      cases Result.ok_injective hs3
+      obtain ⟨n, us, cls, rfl, hIgnEntry⟩ := hIgn iter.start.val hi64 hbit
+      refine ⟨fun _ _ _ hc => ?_, (fun _ hc => by cases hc), (fun _ hc => by cases hc)⟩
+      cases hc
+      refine ⟨rfl, G, EnginePost.refl hinv, fun hdec => ⟨hdec, fun Δ' hext _ hprev => ?_⟩⟩
+      rw [htakeX, htakeY]
+      rcases hIgnEntry with hsigEv | habs
+      · exact .spinesProof hprev (by rw [htakeLen]; exact hi64)
+          (by rw [htakeLen]; exact evidence_of_extends hsigEv hext trivial)
+      · exact .spinesAbsent hprev (by rw [htakeLen]; exact hi64) (by rw [htakeLen]; exact habs)
+    case' inl it2 =>
+      have hit := hs2Spec.1 it2 rfl
+      subst it2
+      obtain ⟨i1, hi1, hs3⟩ := bind_eq_ok hs3
+      obtain ⟨aV, haIdx, hs3⟩ := bind_eq_ok hs3
+      obtain ⟨i2, hi2, hs3⟩ := bind_eq_ok hs3
+      obtain ⟨bV, hbIdx, hs3⟩ := bind_eq_ok hs3
+      obtain ⟨beq, hbeq, hs3⟩ := bind_eq_ok hs3
+      obtain ⟨haR, _⟩ := probe_arg hforX hltXs (hXArgs _ hlt) hi1 haIdx
+      obtain ⟨hbR, _⟩ := probe_arg hforY hltYs (hYArgs _ hlt) hi2 hbIdx
+      obtain ⟨choice, hs3, route⟩ := bind_eq_ok hs3
+      cases beq
+      case true =>
         cases Result.ok_injective hs3
-        obtain ⟨n, us, cls, rfl, hIgnEntry⟩ := hIgn iter.start.val hi64 hbit
+        cases Result.ok_injective route
+        have habEq : aV = bV := by
+          unfold nbe.V.Insts.CoreCmpPartialEqV.eq at hbeq
+          exact of_decide_eq_true (Result.ok_injective hbeq)
+        subst habEq
+        have hValEq : xs[iter.start.val]'hltXs = ys[iter.start.val]'hltYs := haR.functional hbR
         refine ⟨fun _ _ _ hc => ?_, (fun _ hc => by cases hc), (fun _ hc => by cases hc)⟩
         cases hc
-        refine ⟨rfl, G, EnginePost.refl hinv, fun hdec => ⟨hdec, fun Δ' hext _ hprev => ?_⟩⟩
+        refine ⟨rfl, G, EnginePost.refl hinv, fun hdec => ⟨hdec, fun Δ' _ _ hprev => ?_⟩⟩
+        rw [htakeX, htakeY, hValEq]
+        exact .spinesApp (dir := true) hprev (fun _ => .convRefl) (fun h => by cases h)
+
+open scoped Model.ProofParts in
+resume_proof probe_spines_loop_step_parts := by
+  have haMem := (probe_arg hforX hltXs (hXArgs _ hlt) hi1 haIdx).2
+  have hbMem := (probe_arg hforY hltYs (hYArgs _ hlt) hi2 hbIdx).2
+  obtain ⟨⟨credit, allowance⟩, _, hs3⟩ := bind_eq_ok hs3
+  have reset := hinv.setRetry credit
+  have hpProbe := reset.trans (reset.inv.withProbe (some allowance))
+  obtain ⟨⟨rConv, self1⟩, hconv, hs4⟩ := bind_eq_ok hs3
+  obtain ⟨G1, hp1, hconvPost⟩ := ih.conv hpProbe.inv haR hbR
+    (hxB _ (List.getElem_mem hltXs)) (hyB _ (List.getElem_mem hltYs))
+    (hxU aV haMem Δ hoA) (hyU bV hbMem Δ hoA) hconv
+  obtain ⟨exhausted, _, hs4⟩ := bind_eq_ok hs4
+  obtain ⟨step, inspect, finish⟩ := bind_eq_ok hs4
+  have hp01 : EnginePost W G Δ en { self1 with probe := none, aborted := none } G1 :=
+    (hpProbe.trans hp1).trans (hp1.inv.withProbeAborted none none)
+  cases reasonEq : self1.aborted
+  case none =>
+    rw [reasonEq] at inspect
+    cases rConv with
+    | Err eConv =>
+      cases Result.ok_injective inspect
+      cases Result.ok_injective finish
+      cases Result.ok_injective route
+      exact ⟨(fun _ _ _ hc => by cases hc), (fun _ hc => by cases hc),
+        (fun _ hc => by cases hc; exact ⟨G1, hp01, fun _ h => (by cases h), fun _ hf => by
+            cases hf
+            exact FailureIn.of_rd_failure (en := self1) (u := eConv) rfl rfl hconvPost⟩)⟩
+    | Ok val =>
+      cases val with
+      | false =>
+        cases Result.ok_injective inspect
+        cases Result.ok_injective finish
+        cases Result.ok_injective route
+        exact ⟨(fun _ _ _ hc => by cases hc), (fun _ hc => by cases hc),
+          (fun _ hc => by cases hc; exact ⟨G1, hp01, fun _ h => (by cases h; rfl), fun _ hf => (by cases hf)⟩)⟩
+      | true =>
+        cases Result.ok_injective inspect
+        cases Result.ok_injective finish
+        cases Result.ok_injective route
+        have hJoin := origin_join_refines_sg (hxU aV haMem) (hyU bV hbMem)
+        refine ⟨(fun _ _ _ hc => by cases hc), fun _ hc => ?_, (fun _ hc => by cases hc)⟩
+        cases hc
+        refine ⟨G1, { self1 with probe := none, aborted := none }, hp01, rfl, fun Δ' hext hal hprev => ?_⟩
         rw [htakeX, htakeY]
-        rcases hIgnEntry with hsigEv | habs
-        · exact .spinesProof hprev (by rw [htakeLen]; exact hi64)
-            (by rw [htakeLen]; exact evidence_of_extends hsigEv hext trivial)
-        · exact .spinesAbsent hprev (by rw [htakeLen]; exact hi64) (by rw [htakeLen]; exact habs)
-      | inl it2 =>
-        have hit := hs2Spec.1 it2 rfl
-        subst it2
-        obtain ⟨i1, hi1, hs3⟩ := bind_eq_ok hs3
-        obtain ⟨aV, haIdx, hs3⟩ := bind_eq_ok hs3
-        obtain ⟨i2, hi2, hs3⟩ := bind_eq_ok hs3
-        obtain ⟨bV, hbIdx, hs3⟩ := bind_eq_ok hs3
-        obtain ⟨beq, hbeq, hs3⟩ := bind_eq_ok hs3
-        obtain ⟨haR, haMem⟩ := probe_arg hforX hltXs (hXArgs _ hlt) hi1 haIdx
-        obtain ⟨hbR, hbMem⟩ := probe_arg hforY hltYs (hYArgs _ hlt) hi2 hbIdx
-        obtain ⟨choice, hs3, route⟩ := bind_eq_ok hs3
-        cases beq with
-        | true =>
-          cases Result.ok_injective hs3
-          cases Result.ok_injective route
-          have habEq : aV = bV := by
-            unfold nbe.V.Insts.CoreCmpPartialEqV.eq at hbeq
-            exact of_decide_eq_true (Result.ok_injective hbeq)
-          subst habEq
-          have hValEq : xs[iter.start.val]'hltXs = ys[iter.start.val]'hltYs := haR.functional hbR
-          refine ⟨fun _ _ _ hc => ?_, (fun _ hc => by cases hc), (fun _ hc => by cases hc)⟩
-          cases hc
-          refine ⟨rfl, G, EnginePost.refl hinv, fun hdec => ⟨hdec, fun Δ' _ _ hprev => ?_⟩⟩
-          rw [htakeX, htakeY, hValEq]
-          exact .spinesApp (dir := true) hprev (fun _ => .convRefl) (fun h => by cases h)
-        | false =>
-          obtain ⟨⟨credit, allowance⟩, _, hs3⟩ := bind_eq_ok hs3
-          have reset := hinv.setRetry credit
-          have hpProbe := reset.trans (reset.inv.withProbe (some allowance))
-          obtain ⟨⟨rConv, self1⟩, hconv, hs4⟩ := bind_eq_ok hs3
-          obtain ⟨G1, hp1, hconvPost⟩ := ih.conv hpProbe.inv haR hbR
-            (hxB _ (List.getElem_mem hltXs)) (hyB _ (List.getElem_mem hltYs))
-            (hxU aV haMem Δ hoA) (hyU bV hbMem Δ hoA) hconv
-          obtain ⟨exhausted, _, hs4⟩ := bind_eq_ok hs4
-          obtain ⟨⟨b2, b3⟩, _, hs4⟩ := bind_eq_ok hs4
-          have hp01 : EnginePost W G Δ en { self1 with probe := none, aborted := b3 } G1 :=
-            (hpProbe.trans hp1).trans (Inv.withProbeAborted hp1.inv none b3)
-          cases b2 with
-          | true =>
-            obtain ⟨⟨mode, pooled⟩, read, hs4⟩ := bind_eq_ok hs4
-            have same := pooled_search_eq (before := self1.spine_search) read
-            subst mode
-            change (if pooled then _ else _) = _ at hs4
-            rcases abort_choice hs4 with ordinary | stop
-            · subst choice
-              cases Result.ok_injective route
-              exact ⟨(fun _ _ _ hc => by
-                  cases hc
-                  exact ⟨rfl, G1, hp01.trans (EnginePost.of_failure (o := none) hp01.inv), fun hf => by cases hf⟩),
-                (fun _ hc => by cases hc), (fun _ hc => by cases hc)⟩
-            · have stopped : ∃ retry, choice = .inr (.inr (.Ok false,
-                  { self1 with
-                    s := { self1.s with speculative := true }, retry,
-                    probe := none, aborted := b3, failure := none }, iter1, fun r => r)) := by
-                rcases stop with h | ⟨amount, h⟩
-                · exact ⟨self1.retry, h⟩
-                · exact ⟨some (aV, bV, amount), h⟩
-              obtain ⟨retry, rfl⟩ := stopped
-              cases Result.ok_injective route
-              refine ⟨(fun _ _ _ hc => by cases hc), (fun _ hc => by cases hc), fun _ hc => ?_⟩
-              cases hc
-              exact ⟨G1, hp01.pooledAbort retry, (fun _ h => by cases h; rfl), fun _ hf => by cases hf⟩
-          | false =>
-            cases rConv with
-            | Err eConv =>
-              cases Result.ok_injective hs4
-              cases Result.ok_injective route
-              exact ⟨(fun _ _ _ hc => by cases hc), (fun _ hc => by cases hc),
-                (fun _ hc => by cases hc; exact ⟨G1, hp01, fun _ h => (by cases h), fun _ hf => by
-                    cases hf
-                    exact FailureIn.of_rd_failure (en := self1) (u := eConv) rfl rfl hconvPost⟩)⟩
-            | Ok val =>
-              cases val with
-              | false =>
-                cases Result.ok_injective hs4
-                cases Result.ok_injective route
-                exact ⟨(fun _ _ _ hc => by cases hc), (fun _ hc => by cases hc),
-                  (fun _ hc => by cases hc; exact ⟨G1, hp01, fun _ h => (by cases h; rfl), fun _ hf => (by cases hf)⟩)⟩
-              | true =>
-                cases Result.ok_injective hs4
-                cases Result.ok_injective route
-                have hJoin := origin_join_refines_sg (hxU aV haMem) (hyU bV hbMem)
-                refine ⟨(fun _ _ _ hc => by cases hc), fun _ hc => ?_, (fun _ hc => by cases hc)⟩
-                cases hc
-                refine ⟨G1, { self1 with probe := none, aborted := b3 }, hp01, rfl, fun Δ' hext hal hprev => ?_⟩
-                rw [htakeX, htakeY]
-                rcases convEvidence_of_extends (hconvPost rfl) hext (hJoin Δ' hal) with h1 | h2
-                · exact .spinesApp (dir := true) hprev (fun _ => h1) (fun h => by cases h)
-                · exact .spinesApp (dir := false) hprev (fun h => by cases h) (fun _ => h2)
-    cases s3 with
-    | inl p =>
-      rcases p with ⟨e3, dec3, it3⟩
-      obtain ⟨hit3Eq, G1, hp1, hstep⟩ := hs3Spec.1 e3 dec3 it3 rfl
-      subst it3
-      exact probe_resume (fn := Proof.Core.probe_spines_loop fs) ih.probe_spines_loop hp1 hlt hiter1S hiter1E hEndX hEndY
-        hXArgs hYArgs hforX hforY hxB hyB hoA hxU hyU hIgn hstep h
-    | inr s4 =>
-      cases s4 with
-      | inr t =>
-        cases Result.ok_injective h
-        exact ⟨(fun _ _ hc => by cases hc),
-          (fun _ hc => by cases hc; exact hs3Spec.2.2 t rfl)⟩
-      | inl t =>
-        obtain ⟨G1, e3, hp1, rfl, hstep'⟩ := hs3Spec.2.1 t rfl
-        exact probe_resume (fn := Proof.Core.probe_spines_loop fs) ih.probe_spines_loop hp1 hlt hiter1S hiter1E hEndX hEndY
-          hXArgs hYArgs hforX hforY hxB hyB hoA hxU hyU hIgn (fun hdec => ⟨hdec, hstep'⟩) h
+        rcases convEvidence_of_extends (hconvPost rfl) hext (hJoin Δ' hal) with h1 | h2
+        · exact .spinesApp (dir := true) hprev (fun _ => h1) (fun h => by cases h)
+        · exact .spinesApp (dir := false) hprev (fun h => by cases h) (fun _ => h2)
+
+open scoped Model.ProofParts in
+resume_proof probe_spines_loop_step_parts := by
+  rename_i reason
+  rw [reasonEq] at inspect
+  obtain ⟨⟨mode, pooled⟩, read, inspect⟩ := bind_eq_ok inspect
+  have same := pooled_search_eq (before := self1.spine_search) read
+  subst mode
+  obtain ⟨⟨store, credit', tag⟩, update, inspect⟩ := bind_eq_ok inspect
+  let ready := { self1 with s := store, retry := credit', probe := none, aborted := none, failure := none }
+  have hpReady : EnginePost W G Δ en ready G1 := by
+    change (if pooled = true then _ else _) = _ at update
+    cases pooled
+    · cases Result.ok_injective update
+      exact hp01.trans (EnginePost.of_failure hp01.inv)
+    · obtain ⟨⟨_, _⟩, _, update⟩ := bind_eq_ok update
+      cases Result.ok_injective update
+      exact hp01.pooledAbort _
+  obtain ⟨retry, attempt, inspect⟩ := bind_eq_ok inspect
+  obtain ⟨result, decideEq, inspect⟩ := bind_eq_ok inspect
+  obtain ⟨dispatch, routeEq, inspect⟩ := bind_eq_ok inspect
+  have retrySpec :
+      (∀ next, retry = .inl next → ∃ G2, EnginePost W G Δ en next G2) ∧
+      (∀ r next, retry = .inr (.inl (r, next)) → ∃ G2 f, r = .Err f ∧
+        EnginePost W G Δ en next G2 ∧ FailureIn W G2 Δ next f) ∧
+      (∀ next bit, retry = .inr (.inr (next, bit)) → bit = decided ∧
+        ∃ G2, EnginePost W G Δ en next G2 ∧
+        ConversionEvidence W G2.locals ((G.handles.val aV).join (G.handles.val bV))
+          (xs[iter.start.val]'hltXs) (ys[iter.start.val]'hltYs)) := by
+    by_cases enabled : self1.config.scoped = true
+    case neg =>
+      rw [ite_eq_right enabled] at attempt
+      cases Result.ok_injective attempt
+      exact ⟨(fun _ h => by cases h; exact ⟨_, hpReady⟩), (fun _ _ h => by cases h), (fun _ _ h => by cases h)⟩
+    rw [ite_eq_left enabled] at attempt
+    obtain ⟨nested, _, attempt⟩ := bind_eq_ok attempt
+    split at attempt
+    case isFalse =>
+      cases Result.ok_injective attempt
+      exact ⟨(fun _ h => by cases h; exact ⟨_, hpReady⟩), (fun _ _ h => by cases h), (fun _ _ h => by cases h)⟩
+    change (if core.option.Option.is_none self1.wanted = true then _ else _) = _ at attempt
+    split at attempt
+    case isFalse =>
+      cases Result.ok_injective attempt
+      exact ⟨(fun _ h => by cases h; exact ⟨_, hpReady⟩), (fun _ _ h => by cases h), (fun _ _ h => by cases h)⟩
+    obtain ⟨_, _, attempt⟩ := bind_eq_ok attempt
+    split at attempt
+    · cases Result.ok_injective attempt
+      exact ⟨(fun _ h => by cases h; exact ⟨_, hpReady⟩), (fun _ _ h => by cases h), (fun _ _ h => by cases h)⟩
+    obtain ⟨⟨answer, next⟩, call, attempt⟩ := bind_eq_ok attempt
+    obtain ⟨G2, post, evidence⟩ := ih.retry_argument hpReady.inv (haR.mono hpReady.ext)
+      (hbR.mono hpReady.ext) (by rw [hpReady.sameD]; exact hxB _ (List.getElem_mem hltXs))
+      (by rw [hpReady.sameD]; exact hyB _ (List.getElem_mem hltYs))
+      (by rw [hpReady.ghost.valOrigin haR]; exact hxU aV haMem Δ hoA)
+      (by rw [hpReady.ghost.valOrigin hbR]; exact hyU bV hbMem Δ hoA) call
+    have hp := hpReady.trans post
+    cases answer with
+    | Err f =>
+      cases Result.ok_injective attempt
+      exact ⟨(fun _ h => by cases h), (fun _ _ h => by cases h; exact ⟨_, _, rfl, hp, evidence⟩),
+        fun _ _ h => by cases h⟩
+    | Ok b =>
+      cases b
+      · cases Result.ok_injective attempt
+        exact ⟨(fun _ h => by cases h; exact ⟨_, hp⟩), (fun _ _ h => by cases h), (fun _ _ h => by cases h)⟩
+      cases Result.ok_injective attempt
+      refine ⟨(fun _ h => by cases h), (fun _ _ h => by cases h), fun _ _ hcase => ?_⟩
+      cases hcase
+      refine ⟨rfl, _, hp, ?_⟩
+      rw [hpReady.ghost.valOrigin haR, hpReady.ghost.valOrigin hbR] at evidence
+      exact evidence rfl
+  cases retry
+  case inl next =>
+    obtain ⟨G2, hp⟩ := retrySpec.1 next rfl
+    cases pooled <;> cases Result.ok_injective decideEq <;> cases Result.ok_injective routeEq <;>
+      cases Result.ok_injective inspect <;> cases Result.ok_injective finish <;> cases Result.ok_injective route
+    · exact ⟨(fun _ _ _ hc => by cases hc; exact ⟨rfl, _, hp, fun h => by cases h⟩),
+        (fun _ hc => by cases hc), fun _ hc => by cases hc⟩
+    · exact ⟨(fun _ _ _ hc => by cases hc), (fun _ hc => by cases hc),
+        (fun _ hc => by cases hc; exact ⟨_, hp, (fun _ h => by cases h; rfl), fun _ h => by cases h⟩)⟩
+
+open scoped Model.ProofParts in
+finish_proof probe_spines_loop_step_parts := by
+  rename_i branch
+  cases branch with
+  | inl pair =>
+    obtain ⟨G2, f, eq, hp, hf⟩ := retrySpec.2.1 pair.1 pair.2 rfl
+    cases Result.ok_injective decideEq
+    cases Result.ok_injective routeEq
+    cases Result.ok_injective inspect
+    cases Result.ok_injective finish
+    cases Result.ok_injective route
+    refine ⟨(fun _ _ _ hc => by cases hc), (fun _ hc => by cases hc), fun _ hc => ?_⟩
+    cases hc
+    exact ⟨_, hp, (fun _ h => by rw [eq] at h; cases h), fun _ h => by rw [eq] at h; cases h; exact hf⟩
+  | inr pair =>
+    obtain ⟨bit, G2, hp, ev⟩ := retrySpec.2.2 pair.1 pair.2 rfl
+    cases Result.ok_injective decideEq
+    cases Result.ok_injective routeEq
+    cases Result.ok_injective inspect
+    cases Result.ok_injective finish
+    cases Result.ok_injective route
+    refine ⟨fun _ _ _ hc => ?_, (fun _ hc => by cases hc), fun _ hc => by cases hc⟩
+    cases hc
+    refine ⟨rfl, _, hp, fun hb => ⟨bit.symm.trans hb, fun Δ' hext hal hprev => ?_⟩⟩
+    rw [htakeX, htakeY]
+    have hJoin := origin_join_refines_sg (hxU aV haMem) (hyU bV hbMem)
+    rcases convEvidence_of_extends ev hext (hJoin Δ' hal) with h1 | h2
+    · exact .spinesApp (dir := true) hprev (fun _ => h1) (fun h => by cases h)
+    · exact .spinesApp (dir := false) hprev (fun h => by cases h) (fun _ => h2)
+
+theorem probe_spines_loop_step {W : World} {fs : Proof.Core.Functions}
+    (ih : CoreContract W fs) :
+    ProbeSpinesLoopSpec W (Proof.Core.probe_spines_loop (Proof.Core.body fs)) :=
+  probe_spines_loop_step_parts ih
 
 /-! ### 10. `probe_spines` -/
 
-theorem probe_spines_step {W : World} {fs : Proof.Core.Functions}
+open scoped Model.ProofParts in
+start_proof probe_spines_step_parts {W : World} {fs : Proof.Core.Functions}
     (ih : CoreContract W fs) :
     ConvSpinesSpec W (Proof.Core.probe_spines (Proof.Core.body fs)) := by
   unfold ConvSpinesSpec
   intro G Δ en en' x y hx hy xs ys r hinv hxR hyR hxB hyB hxA hyA h
   rw [Proof.Core.probe_spines.eq_body] at h
   core_opaque dsimp only [Proof.Core.probe_spines.body] at h
-  cases hpr : en.probe with
-  | some p =>
-    rw [hpr] at h
-    exact ih.conv_spines hinv hxR hyR hxB hyB hxA hyA h
-  | none =>
-    have noProbe : ¬ core.option.Option.is_some en.probe = true := by rw [hpr]; decide
-    rw [ite_eq_right noProbe] at h
-    obtain ⟨⟨mode, full⟩, read, h⟩ := bind_eq_ok h
-    have same := full_search_eq (before := en.spine_search) read
-    subst mode
-    obtain ⟨route, step, h⟩ := bind_eq_ok h
-    cases route
-    case inr pair =>
-      cases Result.ok_injective h
-      split at step
-      · obtain ⟨_, _, step⟩ := bind_eq_ok step
-        obtain ⟨⟨_, _⟩, _, step⟩ := bind_eq_ok step
-        simp only [Aeneas.Std.uncurry_apply_pair] at step
-        split at step
-        · obtain ⟨⟨_, _⟩, call, done⟩ := bind_eq_ok step
-          cases Result.ok_injective done
-          exact ih.conv_spines hinv hxR hyR hxB hyB hxA hyA call
-        · cases Result.ok_injective step
-      · cases Result.ok_injective step
-    clear step
-    obtain ⟨vw, hvw, h⟩ := bind_eq_ok h
-    obtain ⟨⟨hdx, sx⟩, hspX, h⟩ := bind_eq_ok h
-    obtain ⟨_, hViewY, h⟩ := bind_eq_ok h
-    obtain ⟨⟨hdy, sy⟩, hspY, h⟩ := bind_eq_ok h
-    have hslotX := view_spine_spec_sg hvw hspX
-    have hslotY := view_spine_spec_sg hViewY hspY
-    by_cases hsxy : sx = sy
-    · subst hsxy
-      simp at h
-      obtain ⟨rfl, rfl⟩ := h
-      have hxsys : xs = ys := by
-        cases hxR with | neutral hsv1 _ hs1 =>
-          cases hyR with | neutral hsv2 _ hs2 =>
-            rw [hslotX] at hsv1; cases hsv1
-            rw [hslotY] at hsv2; cases hsv2
-            exact hs1.functional hs2
-      subst hxsys
-      exact ⟨G, EnginePost.refl hinv, fun _ _ _ _ => Derives.spines_refl _⟩
-    · simp [hsxy] at h
-      obtain ⟨ix, hix, h⟩ := bind_eq_ok h
-      obtain ⟨spX, hspXIdx, h⟩ := bind_eq_ok h
-      obtain ⟨axU, haxU, h⟩ := bind_eq_ok h
-      obtain ⟨lenx, hlenx, h⟩ := bind_eq_ok h
-      obtain ⟨iy, hiy, h⟩ := bind_eq_ok h
-      obtain ⟨spY, hspYIdx, h⟩ := bind_eq_ok h
-      obtain ⟨ayU, hayU, h⟩ := bind_eq_ok h
-      obtain ⟨leny, hleny, h⟩ := bind_eq_ok h
+  obtain ⟨⟨mode, isScoped⟩, read, h⟩ := bind_eq_ok h
+  have same := scoped_search_eq (before := en.spine_search) read
+  subst mode
+  change (if isScoped = true then _ else _) = _ at h
+  split at h
+  · exact ih.scoped_spines hinv hxR hyR hxB hyB hxA hyA h
+  obtain ⟨route, step, h⟩ := bind_eq_ok h
+  cases route
+  case inl search =>
+    have start := hinv.setSearchProbe search en.probe en.aborted
+    obtain ⟨⟨res, out⟩, call, h⟩ := bind_eq_ok h
+    obtain ⟨G', post, evidence⟩ := ih.conv_spines start.inv hxR hyR hxB hyB hxA hyA call
+    have base := start.trans post
+    obtain ⟨failed, _, h⟩ := bind_eq_ok h
+    split at h
+    · change (if core.option.Option.is_some out.probe = true then _ else _) = _ at h
       split at h
-      · rename_i hlenValEq
-        have hlenEq : lenx = leny := UScalar.eq_of_val_eq hlenValEq
-        subst hlenEq
-        obtain ⟨vw1, hvw1, h⟩ := bind_eq_ok h
-        obtain ⟨v2, hv2, h⟩ := bind_eq_ok h
-        obtain ⟨s2, hs2, h⟩ := bind_eq_ok h
-        have hv2Eq : v2 = .Neutral hdx sx :=
-          Option.some.inj ((view_val_slot hvw1 hv2).symm.trans hslotX)
-        rw [hv2Eq] at hs2
-        have hs2Spec :
-            (∀ self1 ign, s2 = .inl (self1, ign) →
-              ∃ G1, EnginePost W G Δ en self1 G1 ∧
-                ∀ j, j < 64 → ign.val.testBit j = true →
-                  ∃ n us cls, hx = .const n us cls ∧
-                    (Evidence W G1.locals .independent (.sigArg n j) ∨ AbsentArg W n j)) ∧
-            (∀ r' self1, s2 = .inr (r', self1) →
-              ∃ G1, EnginePost W G Δ en self1 G1 ∧ ∃ e, r' = .Err e ∧ FailureIn W G1 Δ self1 e) := by
-          cases hdx with
-          | Const n lvls cls =>
-            obtain ⟨⟨rSig, self1⟩, hsig, hs2⟩ := bind_eq_ok hs2
-            obtain ⟨G1, hp1, hsigPost⟩ := ih.signature hinv hsig
-            cases rSig with
-            | Err eSig =>
-              cases Result.ok_injective hs2
-              exact ⟨(fun _ _ hc => by cases hc),
-                (fun _ _ hc => by cases hc; exact ⟨G1, hp1, eSig, rfl, hsigPost⟩)⟩
-            | Ok sig =>
-              obtain ⟨ign, hign, hs2⟩ := bind_eq_ok hs2
-              cases Result.ok_injective hs2
-              unfold nbe.Signature.ignorable at hign
-              cases Result.ok_injective hign
-              obtain ⟨us, rfl⟩ : ∃ us, hx = .const n us cls := by
-                cases hxR with | neutral hsv hhd _ =>
-                  rw [hslotX] at hsv; cases hsv; cases hhd; exact ⟨_, rfl⟩
-              refine ⟨fun _ _ hc => ?_, fun _ _ hc => by cases hc⟩
-              cases hc
-              refine ⟨G1, hp1, fun j hj hbit => ?_⟩
-              rw [u64_or_testBit _ _ j hj, Bool.or_eq_true] at hbit
-              rcases hbit with hp | ha
-              · exact ⟨n, us, cls, rfl, .inl (hsigPost.1 j hj hp)⟩
-              · exact ⟨n, us, cls, rfl, .inr (hsigPost.2 j hj ha)⟩
-          | Var _ _ | Local _ | Let _ _ | Proj _ _ _ | Stuck _ =>
-            cases Result.ok_injective hs2
-            exact ⟨fun _ _ hc => by
-                cases hc
-                exact ⟨G, EnginePost.refl hinv, fun j _ hbit => by rw [u64_zero_testBit] at hbit; cases hbit⟩,
-              fun _ _ hc => by cases hc⟩
-        cases s2 with
-        | inr p2 =>
-          rcases p2 with ⟨r', self1⟩
-          obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-          obtain ⟨G1, hp1, e, rfl, hfe⟩ := hs2Spec.2 r' self1 rfl
-          exact ⟨G1, hp1, hfe⟩
-        | inl p2 =>
-          rcases p2 with ⟨self1, ign⟩
-          obtain ⟨G1, hp1, hIgn⟩ := hs2Spec.1 self1 ign rfl
-          obtain ⟨s3, hs3, h⟩ := bind_eq_ok h
-          obtain ⟨hoJoinA, huX, huY⟩ := LocalOrigin.join_allows_refines hxA hyA
-          obtain ⟨xVs, hEndX, hxArgs, hforX, hxsBelow, huXVs1⟩ :=
-            neutral_spine_loop_args_sg hp1 hinv hslotX hxR hxB huX hix hspXIdx haxU hlenx
-          obtain ⟨yVs, hEndY, hyArgs, hforY, hysBelow, huYVs1⟩ :=
-            neutral_spine_loop_args_sg hp1 hinv hslotY hyR hyB huY hiy hspYIdx hayU hleny
-          have hloop := ih.probe_spines_loop hp1.inv (Nat.zero_le _) hEndX hEndY
-            hxArgs hyArgs hforX hforY hxsBelow hysBelow hoJoinA huXVs1 huYVs1 hIgn hs3
-          cases s3 with
-          | inl p3 =>
-            rcases p3 with ⟨b1, e2⟩
-            obtain ⟨G2, hp2, hcont⟩ := hloop.1 b1 e2 rfl
-            obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-            refine ⟨G2, hp1.trans hp2, fun hb1 Δ' hcur hal => ?_⟩
-            exact (hcont hb1).2 Δ' (fun i l hl => by rw [hcur i]; exact hl) hal .spinesNil
-          | inr t =>
-            obtain ⟨G2, hp2, hfalse⟩ := hloop.2 t rfl
-            obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-            refine ⟨G2, hp1.trans hp2, ?_⟩
-            cases ht1 : t.1 with
-            | Err _ => exact hfalse.2 _ ht1
-            | Ok b => intro hb; exact absurd (hfalse.1 b ht1) (by rw [hb]; decide)
+      · obtain ⟨⟨ab, refused⟩, _, h⟩ := bind_eq_ok h
+        change (if refused = true then _ else _) = _ at h
+        split at h
+        · obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
+          exact ⟨G', base.trans (post.inv.withAborted (some .NestedRefusal)), by cases res <;> exact evidence⟩
+        · obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
+          exact ⟨G', base.trans (post.inv.withAborted ab), by cases res <;> exact evidence⟩
       · obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-        exact ⟨G, EnginePost.refl hinv, fun hc => by cases hc⟩
+        exact ⟨G', base, evidence⟩
+    · obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
+      exact ⟨G', base, evidence⟩
+
+open scoped Model.ProofParts in
+finish_proof probe_spines_step_parts := by
+  cases Result.ok_injective h
+  split at step
+  · cases Result.ok_injective step
+  obtain ⟨_, _, step⟩ := bind_eq_ok step
+  obtain ⟨inner, _, h⟩ := bind_eq_ok step
+  cases inner
+  case inr => cases Result.ok_injective h
+  obtain ⟨vw, hvw, h⟩ := bind_eq_ok h
+  obtain ⟨⟨hdx, sx⟩, hspX, h⟩ := bind_eq_ok h
+  obtain ⟨_, hViewY, h⟩ := bind_eq_ok h
+  obtain ⟨⟨hdy, sy⟩, hspY, h⟩ := bind_eq_ok h
+  have hslotX := view_spine_spec_sg hvw hspX
+  have hslotY := view_spine_spec_sg hViewY hspY
+  by_cases hsxy : sx = sy
+  · subst hsxy
+    simp only [Aeneas.Std.uncurry_apply_pair, ↓reduceIte] at h
+    obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Sum.inr.inj (Result.ok_injective h))
+    have hxsys : xs = ys := by
+      cases hxR with | neutral hsv1 _ hs1 =>
+        cases hyR with | neutral hsv2 _ hs2 =>
+          rw [hslotX] at hsv1; cases hsv1
+          rw [hslotY] at hsv2; cases hsv2
+          exact hs1.functional hs2
+    subst hxsys
+    exact ⟨G, EnginePost.refl hinv, fun _ _ _ _ => Derives.spines_refl _⟩
+  · simp only [Aeneas.Std.uncurry_apply_pair, hsxy, ↓reduceIte] at h
+    obtain ⟨ix, hix, h⟩ := bind_eq_ok h
+    obtain ⟨spX, hspXIdx, h⟩ := bind_eq_ok h
+    obtain ⟨axU, haxU, h⟩ := bind_eq_ok h
+    obtain ⟨lenx, hlenx, h⟩ := bind_eq_ok h
+    obtain ⟨iy, hiy, h⟩ := bind_eq_ok h
+    obtain ⟨spY, hspYIdx, h⟩ := bind_eq_ok h
+    obtain ⟨ayU, hayU, h⟩ := bind_eq_ok h
+    obtain ⟨leny, hleny, h⟩ := bind_eq_ok h
+    by_cases hlenEq : lenx = leny
+    · rw [ite_eq_right (show ¬ (lenx != leny) = true from fun h => bne_iff_ne.mp h hlenEq)] at h
+      subst hlenEq
+      obtain ⟨vw1, hvw1, h⟩ := bind_eq_ok h
+      obtain ⟨v2, hv2, h⟩ := bind_eq_ok h
+      obtain ⟨s2, hs2, h⟩ := bind_eq_ok h
+      have hv2Eq : v2 = .Neutral hdx sx :=
+        Option.some.inj ((view_val_slot hvw1 hv2).symm.trans hslotX)
+      rw [hv2Eq] at hs2
+      have hs2Spec :
+          (∀ self1 ign, s2 = .inl (self1, ign) →
+            ∃ G1, EnginePost W G Δ en self1 G1 ∧
+              ∀ j, j < 64 → ign.val.testBit j = true →
+                ∃ n us cls, hx = .const n us cls ∧
+                  (Evidence W G1.locals .independent (.sigArg n j) ∨ AbsentArg W n j)) ∧
+          (∀ r' self1, s2 = .inr (r', self1) →
+            ∃ G1, EnginePost W G Δ en self1 G1 ∧ ∃ e, r' = .Err e ∧ FailureIn W G1 Δ self1 e) := by
+        cases hdx with
+        | Const n lvls cls =>
+          obtain ⟨⟨rSig, self1⟩, hsig, hs2⟩ := bind_eq_ok hs2
+          obtain ⟨G1, hp1, hsigPost⟩ := ih.signature hinv hsig
+          cases rSig with
+          | Err eSig =>
+            cases Result.ok_injective hs2
+            exact ⟨(fun _ _ hc => by cases hc),
+              (fun _ _ hc => by cases hc; exact ⟨G1, hp1, eSig, rfl, hsigPost⟩)⟩
+          | Ok sig =>
+            obtain ⟨ign, hign, hs2⟩ := bind_eq_ok hs2
+            cases Result.ok_injective hs2
+            unfold nbe.Signature.ignorable at hign
+            cases Result.ok_injective hign
+            obtain ⟨us, rfl⟩ : ∃ us, hx = .const n us cls := by
+              cases hxR with | neutral hsv hhd _ =>
+                rw [hslotX] at hsv; cases hsv; cases hhd; exact ⟨_, rfl⟩
+            refine ⟨fun _ _ hc => ?_, fun _ _ hc => by cases hc⟩
+            cases hc
+            refine ⟨G1, hp1, fun j hj hbit => ?_⟩
+            rw [u64_or_testBit _ _ j hj, Bool.or_eq_true] at hbit
+            rcases hbit with hp | ha
+            · exact ⟨n, us, cls, rfl, .inl (hsigPost.1 j hj hp)⟩
+            · exact ⟨n, us, cls, rfl, .inr (hsigPost.2 j hj ha)⟩
+        | Var _ _ | Local _ | Let _ _ | Proj _ _ _ | Stuck _ =>
+          cases Result.ok_injective hs2
+          exact ⟨fun _ _ hc => by
+              cases hc
+              exact ⟨G, EnginePost.refl hinv, fun j _ hbit => by rw [u64_zero_testBit] at hbit; cases hbit⟩,
+            fun _ _ hc => by cases hc⟩
+      cases s2 with
+      | inr p2 =>
+        rcases p2 with ⟨r', self1⟩
+        obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Sum.inr.inj (Result.ok_injective h))
+        obtain ⟨G1, hp1, e, rfl, hfe⟩ := hs2Spec.2 r' self1 rfl
+        exact ⟨G1, hp1, hfe⟩
+      | inl p2 =>
+        rcases p2 with ⟨self1, ign⟩
+        obtain ⟨G1, hp1, hIgn⟩ := hs2Spec.1 self1 ign rfl
+        obtain ⟨s3, hs3, h⟩ := bind_eq_ok h
+        obtain ⟨hoJoinA, huX, huY⟩ := LocalOrigin.join_allows_refines hxA hyA
+        obtain ⟨xVs, hEndX, hxArgs, hforX, hxsBelow, huXVs1⟩ :=
+          neutral_spine_loop_args_sg hp1 hinv hslotX hxR hxB huX hix hspXIdx haxU hlenx
+        obtain ⟨yVs, hEndY, hyArgs, hforY, hysBelow, huYVs1⟩ :=
+          neutral_spine_loop_args_sg hp1 hinv hslotY hyR hyB huY hiy hspYIdx hayU hleny
+        have hloop := ih.probe_spines_loop hp1.inv (Nat.zero_le _) hEndX hEndY
+          hxArgs hyArgs hforX hforY hxsBelow hysBelow hoJoinA huXVs1 huYVs1 hIgn hs3
+        cases s3 with
+        | inl p3 =>
+          rcases p3 with ⟨b1, e2⟩
+          obtain ⟨G2, hp2, hcont⟩ := hloop.1 b1 e2 rfl
+          obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Sum.inr.inj (Result.ok_injective h))
+          refine ⟨G2, hp1.trans hp2, fun hb1 Δ' hcur hal => ?_⟩
+          exact (hcont hb1).2 Δ' (fun i l hl => by rw [hcur i]; exact hl) hal .spinesNil
+        | inr t =>
+          obtain ⟨G2, hp2, hfalse⟩ := hloop.2 t rfl
+          obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Sum.inr.inj (Result.ok_injective h))
+          refine ⟨G2, hp1.trans hp2, ?_⟩
+          cases ht1 : t.1 with
+          | Err _ => exact hfalse.2 _ ht1
+          | Ok b => intro hb; exact absurd (hfalse.1 b ht1) (by rw [hb]; decide)
+    · rw [ite_eq_left (bne_iff_ne.mpr hlenEq)] at h
+      obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Sum.inr.inj (Result.ok_injective h))
+      exact ⟨G, EnginePost.refl hinv, fun hc => by cases hc⟩
+
+theorem probe_spines_step {W : World} {fs : Proof.Core.Functions}
+    (ih : CoreContract W fs) :
+    ConvSpinesSpec W (Proof.Core.probe_spines (Proof.Core.body fs)) :=
+  probe_spines_step_parts ih
 
 end Layered.Nbe.Physical
 
@@ -2041,12 +2235,12 @@ theorem signature_stepP {W : World} {cl : PureClosures} {own : Option InputId} {
       have hpIns := Inv.setSignature hp1.inv hhm hdsPost habsSound
       exact ⟨G1, hp1.trans hpIns, hdsPost, habsSound⟩
     | Err e1 =>
-      by_cases hab : self1.aborted = true
-      · rw [evalWith_dite_pos (p := (self1.aborted = true)) hab] at h
+      by_cases hab : core.option.Option.is_some self1.aborted = true
+      · rw [evalWith_dite_pos (p := (core.option.Option.is_some self1.aborted = true)) hab] at h
         obtain ⟨h', _⟩ := MBody.evalWith_lift_ok h
         obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h')
         exact ⟨G1, hp1, (by receipt)⟩
-      · rw [evalWith_dite_neg (p := (self1.aborted = true)) hab] at h
+      · rw [evalWith_dite_neg (p := (core.option.Option.is_some self1.aborted = true)) hab] at h
         obtain ⟨spent, _, h⟩ := bind_lift_ok h
         cases spent with
         | true =>
@@ -2717,15 +2911,106 @@ theorem conv_spines_stepP {W : World} {cl : PureClosures} {own : Option InputId}
 
 /-! #### 9. `probe_spines_loop` -/
 
+private noncomputable abbrev scoped_spinesMember :=
+  Leap.Host.Twin.Body.Kernel.nbe.Engine.scoped_spines.member
+
+theorem scoped_spines_stepP {W : World} {cl : PureClosures} {own : Option InputId} {cc : Oracle}
+    (childSpec : ∀ q, AllReplies (LegalReply cl own) q →
+      ConvSpinesSpec W (fun en x y =>
+        atCursor (cc Leap.Host.Twin.Body.Kernel.nbe.Engine.conv_spines.index) q (en, x, y))) :
+    ∀ q, AllReplies (LegalReply cl own) q →
+      ConvSpinesSpec W (fun en x y =>
+        atCursor (fun arg => (scoped_spinesMember arg).evalWith cc (scoped_spinesMember arg).entry) q (en, x, y)) := by
+  intro q hleg G Δ en en' x y hx hy xs ys r hinv hxR hyR hxB hyB hxA hyA h0
+  obtain ⟨rest, h⟩ := of_atCursor h0
+  dsimp only [scoped_spinesMember] at h
+  rw [Leap.Host.Twin.Body.Kernel.nbe.Engine.scoped_spines.member.eq_body] at h
+  dsimp only at h
+  obtain ⟨_, _, h⟩ := bind_lift_ok h
+  obtain ⟨child, _, h⟩ := bind_lift_ok h
+  by_cases zero : child = 0#u32
+  · replace h := (evalWith_dite_pos zero).symm.trans h
+    obtain ⟨h, _⟩ := MBody.evalWith_lift_ok h
+    obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
+    exact ⟨G, EnginePost.refl hinv, fun h => by cases h⟩
+  replace h := (evalWith_dite_neg zero).symm.trans h
+  have start := hinv.withProbe (some child)
+  obtain ⟨⟨res, out⟩, mid, step, h⟩ := MBody.evalWith_bind_ok h
+  have call := atCursor_of (MBody.evalWith_call_ok step)
+  obtain ⟨h, _⟩ := MBody.evalWith_lift_ok h
+  obtain ⟨G', post, evidence⟩ := childSpec q hleg start.inv hxR hyR hxB hyB hxA hyA call
+  have base := start.trans post
+  obtain ⟨_, _, h⟩ := bind_eq_ok h
+  obtain ⟨_, _, h⟩ := bind_eq_ok h
+  obtain ⟨_, _, h⟩ := bind_eq_ok h
+  obtain ⟨remaining, _, h⟩ := bind_eq_ok h
+  obtain ⟨failed, _, h⟩ := bind_eq_ok h
+  have keep : ∀ ab, ok (res, { out with probe := some remaining, aborted := ab }) = ok (r, en') →
+      ∃ G', EnginePost W G Δ en en' G' ∧
+        match (generalizing := false) r with
+        | .Err f => FailureIn W G' Δ en' f
+        | .Ok b => b = true → Evidence W G'.locals ((G.handles.val x).join (G.handles.val y)) (.spines hx xs ys) := by
+    intro ab result
+    obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective result)
+    exact ⟨G', base.trans (post.inv.withProbeAborted (some remaining) ab), by cases res <;> exact evidence⟩
+  split at h
+  · obtain ⟨⟨ab, refused⟩, _, h⟩ := bind_eq_ok h
+    change (if refused = true then _ else _) = _ at h
+    split at h
+    · change (if core.option.Option.is_none out.wanted = true then _ else _) = _ at h
+      split at h
+      · obtain ⟨_, _, h⟩ := bind_eq_ok h
+        split at h
+        · exact keep ab h
+        · obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
+          have cleared := post.inv.withProbeAborted (some remaining) none
+          exact ⟨G', (base.trans cleared).trans (EnginePost.of_failure cleared.inv), fun h => by cases h⟩
+      · exact keep ab h
+    · exact keep ab h
+  · exact keep out.aborted h
+
+private noncomputable abbrev retry_argumentMember :=
+  Leap.Host.Twin.Body.Kernel.nbe.Engine.retry_argument.member
+
+theorem retry_argument_stepP {W : World} {cl : PureClosures} {own : Option InputId} {cc : Oracle}
+    (childSpec : ∀ q, AllReplies (LegalReply cl own) q →
+      ConvTypesSpec W (fun en x y =>
+        atCursor (cc Leap.Host.Twin.Body.Kernel.nbe.Engine.conv.index) q (en, x, y))) :
+    ∀ q, AllReplies (LegalReply cl own) q →
+      ConvTypesSpec W (fun en x y =>
+        atCursor (fun arg => (retry_argumentMember arg).evalWith cc (retry_argumentMember arg).entry) q (en, x, y)) := by
+  intro q hleg G Δ en en' x y ax ay r hinv hxR hyR hxB hyB hxA hyA h0
+  obtain ⟨rest, h⟩ := of_atCursor h0
+  dsimp only [retry_argumentMember] at h
+  rw [Leap.Host.Twin.Body.Kernel.nbe.Engine.retry_argument.member.eq_body] at h
+  dsimp only at h
+  have mark := hinv.setDiverged
+  have start := mark.trans (mark.inv.setSearchProbe .Scoped (some nbe.PROBE_BUDGET) en.aborted)
+  obtain ⟨⟨res, out⟩, mid, step, h⟩ := MBody.evalWith_bind_ok h
+  have call := atCursor_of (MBody.evalWith_call_ok step)
+  obtain ⟨h, _⟩ := MBody.evalWith_lift_ok h
+  obtain ⟨G', post, evidence⟩ := childSpec q hleg start.inv (hxR.mono start.ext) (hyR.mono start.ext)
+    hxB hyB hxA hyA call
+  have reset := (start.trans post).trans (post.inv.setSearchProbe en.spine_search none none)
+  simp only [core.option.Option.take, Aeneas.Std.uncurry_apply_pair] at h
+  split at h
+  · obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
+    exact ⟨G', reset.trans (EnginePost.of_failure reset.inv), fun h => by cases h⟩
+  · obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
+    exact ⟨G', reset, by cases res <;> exact evidence⟩
+
 private noncomputable abbrev probeSpinesLoopMember :=
   Leap.Host.Twin.Body.Kernel.nbe.Engine.probe_spines_loop.member
 
-/-- `probe_spines_loop_step` over the twin's pure member. -/
-theorem probe_spines_loop_stepP {W : World} {cl : PureClosures} {own : Option InputId} {cc : Oracle}
+open scoped Model.ProofParts in
+start_proof probe_spines_loop_stepP_parts {W : World} {cl : PureClosures} {own : Option InputId} {cc : Oracle}
     (hpre : ∀ i x q v mid, cc i x q = ok (v, mid) → ∃ u, q = u ++ mid)
     (hConv : ∀ q, AllReplies (LegalReply cl own) q →
       ConvTypesSpec W (fun en x y =>
         atCursor (cc Leap.Host.Twin.Body.Kernel.nbe.Engine.conv.index) q (en, x, y)))
+    (hRetry : ∀ q, AllReplies (LegalReply cl own) q →
+      ConvTypesSpec W (fun en x y =>
+        atCursor (cc Leap.Host.Twin.Body.Kernel.nbe.Engine.retry_argument.index) q (en, x, y)))
     (hLoop : ∀ q, AllReplies (LegalReply cl own) q →
       ProbeSpinesLoopSpec W (fun x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 =>
         atCursor (cc Leap.Host.Twin.Body.Kernel.nbe.Engine.probe_spines_loop.index) q
@@ -2749,7 +3034,8 @@ theorem probe_spines_loop_stepP {W : World} {cl : PureClosures} {own : Option In
     exact ⟨G, EnginePost.refl hinv, fun hb => ⟨hb, fun Δ' _ _ hprev => by
       rw [List.take_of_length_le (by omega), List.take_of_length_le (by omega)] at hprev
       exact hprev⟩⟩
-  · obtain ⟨s2, qs2, hs2, h_after_s2⟩ := MBody.evalWith_bind_ok h
+  case' inr =>
+    obtain ⟨s2, qs2, hs2, h_after_s2⟩ := MBody.evalWith_bind_ok h
     obtain ⟨hs2', hqs2Eq⟩ := MBody.evalWith_lift_ok hs2
     obtain ⟨s3, qs3, hs3, h_after_s3⟩ := MBody.evalWith_bind_ok h_after_s2
     have hltXs : iter.start.val < xs.length := hEndX ▸ hlt
@@ -2761,7 +3047,7 @@ theorem probe_spines_loop_stepP {W : World} {cl : PureClosures} {own : Option In
     have htakeLen : (xs.take iter.start.val).length = iter.start.val :=
       List.length_take_of_le (Nat.le_of_lt hltXs)
     have hs2Spec := probe_mask (iter := iter) hs2'
-    have hs3Spec :
+    suffices hs3Spec :
         AllReplies (LegalReply cl own) qs3 ∧
         (∀ e3 dec3 it3, s3 = .inl (e3, dec3, it3) →
           it3 = iter1 ∧ ∃ G1, EnginePost W G Δ en e3 G1 ∧
@@ -2776,10 +3062,32 @@ theorem probe_spines_loop_stepP {W : World} {cl : PureClosures} {own : Option In
               Derives W Δ' (.spines hx (xs.take iter.start.val) (ys.take iter.start.val)) →
               Derives W Δ' (.spines hx (xs.take (iter.start.val + 1)) (ys.take (iter.start.val + 1)))) ∧
         (∀ t, s3 = .inr (.inr t) →
-          ∃ G1, EnginePost W G Δ en t.2.1 G1 ∧ (∀ val, t.1 = .Ok val → val = false) ∧
-          (∀ f, t.1 = .Err f → FailureIn W G1 Δ t.2.1 f)) := by
-      cases s2 with
-      | inr p =>
+          ∃ G1, EnginePost W G Δ en t.2 G1 ∧ (∀ val, t.1 = .Ok val → val = false) ∧
+          (∀ f, t.1 = .Err f → FailureIn W G1 Δ t.2 f)) by
+      obtain ⟨hqs3Leg, hs3Spec1, hs3Spec2, hs3Spec3⟩ := hs3Spec
+      let loop := fun x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 =>
+        atCursor (cc Leap.Host.Twin.Body.Kernel.nbe.Engine.probe_spines_loop.index) qs3
+          (x1, x2, x3, x4, x5, x6, x7, x8, x9, x10, x11, x12, x13, x14, x15, x16, x17, x18, x19)
+      cases s3 with
+      | inl p =>
+        rcases p with ⟨e3, dec3, it3⟩
+        obtain ⟨hit3, G1, hp1, hstep⟩ := hs3Spec1 e3 dec3 it3 rfl
+        subst it3
+        exact probe_resume (fn := loop) (hLoop qs3 hqs3Leg) hp1 hlt hiter1S hiter1E hEndX hEndY
+          hXArgs hYArgs hforX hforY hxB hyB hoA hxU hyU hIgn hstep (atCursor_of (MBody.evalWith_call_ok h_after_s3))
+      | inr s4 =>
+        cases s4 with
+        | inr t =>
+          obtain ⟨h', _⟩ := MBody.evalWith_lift_ok h_after_s3
+          cases Result.ok_injective h'
+          exact ⟨(fun _ _ hc => by cases hc),
+            (fun _ hc => by cases hc; exact hs3Spec3 t rfl)⟩
+        | inl t =>
+          obtain ⟨G1, e3, hp1, rfl, hstep'⟩ := hs3Spec2 t rfl
+          exact probe_resume (fn := loop) (hLoop qs3 hqs3Leg) hp1 hlt hiter1S hiter1E hEndX hEndY
+            hXArgs hYArgs hforX hforY hxB hyB hoA hxU hyU hIgn (fun hdec => ⟨hdec, hstep'⟩) (atCursor_of (MBody.evalWith_call_ok h_after_s3))
+    cases s2
+    case inr p =>
         rcases p with ⟨e', dec', it2⟩
         obtain ⟨hi64, hbit, rfl, rfl, rfl⟩ := hs2Spec.2 e' dec' it2 rfl
         obtain ⟨hs3', hqs3Eq⟩ := MBody.evalWith_lift_ok hs3
@@ -2793,7 +3101,7 @@ theorem probe_spines_loop_stepP {W : World} {cl : PureClosures} {own : Option In
         · exact .spinesProof hprev (by rw [htakeLen]; exact hi64)
             (by rw [htakeLen]; exact evidence_of_extends hsigEv hext trivial)
         · exact .spinesAbsent hprev (by rw [htakeLen]; exact hi64) (by rw [htakeLen]; exact habs)
-      | inl it2 =>
+    case' inl it2 =>
         have hit := hs2Spec.1 it2 rfl
         subst it2
         obtain ⟨i1, hi1, hs3⟩ := bind_lift_ok hs3
@@ -2801,13 +3109,13 @@ theorem probe_spines_loop_stepP {W : World} {cl : PureClosures} {own : Option In
         obtain ⟨i2, hi2, hs3⟩ := bind_lift_ok hs3
         obtain ⟨bV, hbIdx, hs3⟩ := bind_lift_ok hs3
         obtain ⟨beq, hbeq, hs3⟩ := bind_lift_ok hs3
-        obtain ⟨haR, haMem⟩ := probe_arg hforX hltXs (hXArgs _ hlt) hi1 haIdx
-        obtain ⟨hbR, hbMem⟩ := probe_arg hforY hltYs (hYArgs _ hlt) hi2 hbIdx
+        obtain ⟨haR, _⟩ := probe_arg hforX hltXs (hXArgs _ hlt) hi1 haIdx
+        obtain ⟨hbR, _⟩ := probe_arg hforY hltYs (hYArgs _ hlt) hi2 hbIdx
         obtain ⟨choice, qChoice, choiceRun, route⟩ := MBody.evalWith_bind_ok hs3
         obtain ⟨routeEq, same⟩ := MBody.evalWith_lift_ok route
         subst qs3
-        cases beq with
-        | true =>
+        cases beq
+        case true =>
           rw [evalWith_dite_pos (p := (true = true)) rfl] at choiceRun
           obtain ⟨hs3', hqs3Eq⟩ := MBody.evalWith_lift_ok choiceRun
           cases Result.ok_injective hs3'
@@ -2822,113 +3130,216 @@ theorem probe_spines_loop_stepP {W : World} {cl : PureClosures} {own : Option In
           refine ⟨rfl, G, EnginePost.refl hinv, fun hdec => ⟨hdec, fun Δ' _ _ hprev => ?_⟩⟩
           rw [htakeX, htakeY, hValEq]
           exact .spinesApp (dir := true) hprev (fun _ => .convRefl) (fun h => by cases h)
-        | false =>
-          rw [evalWith_dite_neg (p := (false = true)) (by decide)] at choiceRun
-          obtain ⟨⟨credit, allowance⟩, _, hs3⟩ := bind_lift_ok choiceRun
-          have reset := hinv.setRetry credit
-          have hpProbe := reset.trans (reset.inv.withProbe (some allowance))
-          obtain ⟨⟨rConv, self1⟩, qC, hconv, hs4⟩ := bind_call_ok hs3
-          have hqC : AllReplies (LegalReply cl own) qC := by
-            obtain ⟨u, rfl⟩ := hpre _ _ _ _ _ hconv; exact allReplies_suffix (hqs2Eq ▸ hleg)
-          obtain ⟨G1, hp1, hconvPost⟩ := hConv qs2 (hqs2Eq ▸ hleg) hpProbe.inv haR hbR
-            (hxB _ (List.getElem_mem hltXs)) (hyB _ (List.getElem_mem hltYs))
-            (hxU aV haMem Δ hoA) (hyU bV hbMem Δ hoA) (atCursor_of hconv)
-          obtain ⟨hs4', hqs3Eq⟩ := MBody.evalWith_lift_ok hs4
-          obtain ⟨_, _, hs4'⟩ := bind_eq_ok hs4'
-          obtain ⟨⟨b2, b3⟩, _, hs4'⟩ := bind_eq_ok hs4'
-          have hp01 : EnginePost W G Δ en { self1 with probe := none, aborted := b3 } G1 :=
-            (hpProbe.trans hp1).trans (Inv.withProbeAborted hp1.inv none b3)
-          cases b2 with
-          | true =>
-            obtain ⟨⟨mode, pooled⟩, read, hs4'⟩ := bind_eq_ok hs4'
-            have same := pooled_search_eq (before := self1.spine_search) read
-            subst mode
-            change (if pooled then _ else _) = _ at hs4'
-            rcases abort_choice hs4' with ordinary | stop
-            · subst choice
-              cases Result.ok_injective routeEq
-              exact ⟨hqs3Eq ▸ hqC, (fun _ _ _ hc => by
-                  cases hc
-                  exact ⟨rfl, G1, hp01.trans (EnginePost.of_failure (o := none) hp01.inv), fun hf => by cases hf⟩),
-                (fun _ hc => by cases hc), (fun _ hc => by cases hc)⟩
-            · have stopped : ∃ retry, choice = .inr (.inr (.Ok false,
-                  { self1 with
-                    s := { self1.s with speculative := true }, retry,
-                    probe := none, aborted := b3, failure := none }, iter1, fun r => r)) := by
-                rcases stop with h | ⟨amount, h⟩
-                · exact ⟨self1.retry, h⟩
-                · exact ⟨some (aV, bV, amount), h⟩
-              obtain ⟨retry, rfl⟩ := stopped
-              cases Result.ok_injective routeEq
-              refine ⟨hqs3Eq ▸ hqC, (fun _ _ _ hc => by cases hc), (fun _ hc => by cases hc), fun _ hc => ?_⟩
-              cases hc
-              exact ⟨G1, hp01.pooledAbort retry, (fun _ h => by cases h; rfl), fun _ hf => by cases hf⟩
-          | false =>
-            cases rConv with
-            | Err eConv =>
-              cases Result.ok_injective hs4'
-              cases Result.ok_injective routeEq
-              exact ⟨hqs3Eq ▸ hqC, (fun _ _ _ hc => by cases hc), (fun _ hc => by cases hc),
-                (fun _ hc => by
-                  cases hc
-                  exact ⟨G1, hp01, fun _ h => (by cases h), fun _ hf => by
-                    cases hf
-                    exact FailureIn.of_rd_failure (en := self1) (u := eConv) rfl rfl hconvPost⟩)⟩
-            | Ok bConv =>
-              cases bConv with
-              | false =>
-                cases Result.ok_injective hs4'
-                cases Result.ok_injective routeEq
-                exact ⟨hqs3Eq ▸ hqC, (fun _ _ _ hc => by cases hc), (fun _ hc => by cases hc),
-                  (fun _ hc => by
-                    cases hc
-                    exact ⟨G1, hp01, fun _ h => (by cases h; rfl), fun _ hf => (by cases hf)⟩)⟩
-              | true =>
-                cases Result.ok_injective hs4'
-                cases Result.ok_injective routeEq
-                have hJoin := origin_join_refines_sg (hxU aV haMem) (hyU bV hbMem)
-                refine ⟨hqs3Eq ▸ hqC, (fun _ _ _ hc => by cases hc),
-                  (fun _ hc => ?_), (fun _ hc => by cases hc)⟩
-                cases hc
-                refine ⟨G1, _, hp01, rfl, fun Δ' hext hal hprev => ?_⟩
-                rw [htakeX, htakeY]
-                rcases convEvidence_of_extends (hconvPost rfl) hext (hJoin Δ' hal) with h1 | h2
-                · exact .spinesApp (dir := true) hprev (fun _ => h1) (fun h => by cases h)
-                · exact .spinesApp (dir := false) hprev (fun h => by cases h) (fun _ => h2)
-    obtain ⟨hqs3Leg, hs3Spec1, hs3Spec2, hs3Spec3⟩ := hs3Spec
-    let loop := fun x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 =>
-      atCursor (cc Leap.Host.Twin.Body.Kernel.nbe.Engine.probe_spines_loop.index) qs3
-        (x1, x2, x3, x4, x5, x6, x7, x8, x9, x10, x11, x12, x13, x14, x15, x16, x17, x18, x19)
-    cases s3 with
-    | inl p =>
-      rcases p with ⟨e3, dec3, it3⟩
-      obtain ⟨hit3, G1, hp1, hstep⟩ := hs3Spec1 e3 dec3 it3 rfl
-      subst it3
-      exact probe_resume (fn := loop) (hLoop qs3 hqs3Leg) hp1 hlt hiter1S hiter1E hEndX hEndY
-        hXArgs hYArgs hforX hforY hxB hyB hoA hxU hyU hIgn hstep (atCursor_of (MBody.evalWith_call_ok h_after_s3))
-    | inr s4 =>
-      cases s4 with
-      | inr t =>
-        obtain ⟨h', _⟩ := MBody.evalWith_lift_ok h_after_s3
-        cases Result.ok_injective h'
-        exact ⟨(fun _ _ hc => by cases hc),
-          (fun _ hc => by cases hc; exact hs3Spec3 t rfl)⟩
-      | inl t =>
-        obtain ⟨G1, e3, hp1, rfl, hstep'⟩ := hs3Spec2 t rfl
-        exact probe_resume (fn := loop) (hLoop qs3 hqs3Leg) hp1 hlt hiter1S hiter1E hEndX hEndY
-          hXArgs hYArgs hforX hforY hxB hyB hoA hxU hyU hIgn (fun hdec => ⟨hdec, hstep'⟩) (atCursor_of (MBody.evalWith_call_ok h_after_s3))
+        revert hpre hConv hRetry
+
+open scoped Model.ProofParts in
+resume_proof probe_spines_loop_stepP_parts := by
+  have haMem := (probe_arg hforX hltXs (hXArgs _ hlt) hi1 haIdx).2
+  have hbMem := (probe_arg hforY hltYs (hYArgs _ hlt) hi2 hbIdx).2
+  rw [evalWith_dite_neg (p := (false = true)) (by decide)] at choiceRun
+  obtain ⟨⟨credit, allowance⟩, _, hs3⟩ := bind_lift_ok choiceRun
+  have reset := hinv.setRetry credit
+  have hpProbe := reset.trans (reset.inv.withProbe (some allowance))
+  obtain ⟨⟨rConv, self1⟩, qC, hconv, hs4⟩ := bind_call_ok hs3
+  have hqC : AllReplies (LegalReply cl own) qC := by
+    obtain ⟨u, rfl⟩ := hpre _ _ _ _ _ hconv; exact allReplies_suffix (hqs2Eq ▸ hleg)
+  obtain ⟨G1, hp1, hconvPost⟩ := hConv qs2 (hqs2Eq ▸ hleg) hpProbe.inv haR hbR
+    (hxB _ (List.getElem_mem hltXs)) (hyB _ (List.getElem_mem hltYs))
+    (hxU aV haMem Δ hoA) (hyU bV hbMem Δ hoA) (atCursor_of hconv)
+  obtain ⟨_, cut⟩ := member_prefix hpre _ _ hs4
+  refine ⟨allReplies_suffix (cut ▸ hqC), ?_⟩
+  obtain ⟨_, _, hs4⟩ := bind_lift_ok hs4
+  obtain ⟨step, mid, inspect, finish⟩ := MBody.evalWith_bind_ok hs4
+  obtain ⟨finish, _⟩ := MBody.evalWith_lift_ok finish
+  have hp01 : EnginePost W G Δ en { self1 with probe := none, aborted := none } G1 :=
+    (hpProbe.trans hp1).trans (hp1.inv.withProbeAborted none none)
+  dsimp only [core.option.Option.take] at inspect
+  cases reasonEq : self1.aborted
+  case none =>
+    rw [reasonEq] at inspect
+    obtain ⟨inspect, _⟩ := MBody.evalWith_lift_ok inspect
+    cases rConv with
+    | Err eConv =>
+      cases Result.ok_injective inspect
+      cases Result.ok_injective finish
+      cases Result.ok_injective routeEq
+      exact ⟨(fun _ _ _ hc => by cases hc), (fun _ hc => by cases hc),
+        (fun _ hc => by cases hc; exact ⟨G1, hp01, fun _ h => (by cases h), fun _ hf => by
+            cases hf
+            exact FailureIn.of_rd_failure (en := self1) (u := eConv) rfl rfl hconvPost⟩)⟩
+    | Ok val =>
+      cases val with
+      | false =>
+        cases Result.ok_injective inspect
+        cases Result.ok_injective finish
+        cases Result.ok_injective routeEq
+        exact ⟨(fun _ _ _ hc => by cases hc), (fun _ hc => by cases hc),
+          (fun _ hc => by cases hc; exact ⟨G1, hp01, fun _ h => (by cases h; rfl), fun _ hf => (by cases hf)⟩)⟩
+      | true =>
+        cases Result.ok_injective inspect
+        cases Result.ok_injective finish
+        cases Result.ok_injective routeEq
+        have hJoin := origin_join_refines_sg (hxU aV haMem) (hyU bV hbMem)
+        refine ⟨(fun _ _ _ hc => by cases hc), fun _ hc => ?_, (fun _ hc => by cases hc)⟩
+        cases hc
+        refine ⟨G1, { self1 with probe := none, aborted := none }, hp01, rfl, fun Δ' hext hal hprev => ?_⟩
+        rw [htakeX, htakeY]
+        rcases convEvidence_of_extends (hconvPost rfl) hext (hJoin Δ' hal) with h1 | h2
+        · exact .spinesApp (dir := true) hprev (fun _ => h1) (fun h => by cases h)
+        · exact .spinesApp (dir := false) hprev (fun h => by cases h) (fun _ => h2)
+
+
+open scoped Model.ProofParts in
+resume_proof probe_spines_loop_stepP_parts := by
+  rename_i reason
+  rw [reasonEq] at inspect
+  obtain ⟨⟨mode, pooled⟩, read, inspect⟩ := bind_lift_ok inspect
+  have same := pooled_search_eq (before := self1.spine_search) read
+  subst mode
+  obtain ⟨⟨store, credit', tag⟩, update, inspect⟩ := bind_lift_ok inspect
+  let ready := { self1 with s := store, retry := credit', probe := none, aborted := none, failure := none }
+  have hpReady : EnginePost W G Δ en ready G1 := by
+    change (if pooled = true then _ else _) = _ at update
+    cases pooled
+    · cases Result.ok_injective update
+      exact hp01.trans (EnginePost.of_failure hp01.inv)
+    · obtain ⟨⟨_, _⟩, _, update⟩ := bind_eq_ok update
+      cases Result.ok_injective update
+      exact hp01.pooledAbort _
+  obtain ⟨retry, _, attempt, rawTail⟩ := MBody.evalWith_bind_ok inspect
+  obtain ⟨tail, _⟩ := MBody.evalWith_lift_ok rawTail
+  clear rawTail
+  obtain ⟨result, decideEq, tail⟩ := bind_eq_ok tail
+  obtain ⟨dispatch, routeStep, inspect⟩ := bind_eq_ok tail
+  have retrySpec :
+      (∀ next, retry = .inl next → ∃ G2, EnginePost W G Δ en next G2) ∧
+      (∀ r next, retry = .inr (.inl (r, next)) → ∃ G2 f, r = .Err f ∧
+        EnginePost W G Δ en next G2 ∧ FailureIn W G2 Δ next f) ∧
+      (∀ next bit, retry = .inr (.inr (next, bit)) → bit = decided ∧
+        ∃ G2, EnginePost W G Δ en next G2 ∧
+        ConversionEvidence W G2.locals ((G.handles.val aV).join (G.handles.val bV))
+          (xs[iter.start.val]'hltXs) (ys[iter.start.val]'hltYs)) := by
+    by_cases enabled : self1.config.scoped = true
+    case neg =>
+      replace attempt := (evalWith_dite_neg enabled).symm.trans attempt
+      cases Result.ok_injective (MBody.evalWith_lift_ok attempt).1
+      exact ⟨(fun _ h => by cases h; exact ⟨_, hpReady⟩), (fun _ _ h => by cases h), (fun _ _ h => by cases h)⟩
+    replace attempt := (evalWith_dite_pos enabled).symm.trans attempt
+    obtain ⟨nested, _, attempt⟩ := bind_lift_ok attempt
+    by_cases test : nested = true
+    case neg =>
+      replace attempt := (evalWith_dite_neg test).symm.trans attempt
+      cases Result.ok_injective (MBody.evalWith_lift_ok attempt).1
+      exact ⟨(fun _ h => by cases h; exact ⟨_, hpReady⟩), (fun _ _ h => by cases h), (fun _ _ h => by cases h)⟩
+    replace attempt := (evalWith_dite_pos test).symm.trans attempt
+    by_cases test : core.option.Option.is_none self1.wanted = true
+    case neg =>
+      replace attempt := (evalWith_dite_neg test).symm.trans attempt
+      cases Result.ok_injective (MBody.evalWith_lift_ok attempt).1
+      exact ⟨(fun _ h => by cases h; exact ⟨_, hpReady⟩), (fun _ _ h => by cases h), (fun _ _ h => by cases h)⟩
+    replace attempt := (evalWith_dite_pos test).symm.trans attempt
+    obtain ⟨spent, _, attempt⟩ := bind_lift_ok attempt
+    by_cases over : spent = true
+    · replace attempt := (evalWith_dite_pos over).symm.trans attempt
+      cases Result.ok_injective (MBody.evalWith_lift_ok attempt).1
+      exact ⟨(fun _ h => by cases h; exact ⟨_, hpReady⟩), (fun _ _ h => by cases h), (fun _ _ h => by cases h)⟩
+    replace attempt := (evalWith_dite_neg over).symm.trans attempt
+    obtain ⟨⟨answer, next⟩, _, raw, attempt⟩ := bind_call_ok attempt
+    have call := atCursor_of raw
+    obtain ⟨attempt, _⟩ := MBody.evalWith_lift_ok attempt
+    obtain ⟨G2, post, evidence⟩ := hRetry qC hqC hpReady.inv (haR.mono hpReady.ext)
+      (hbR.mono hpReady.ext) (by rw [hpReady.sameD]; exact hxB _ (List.getElem_mem hltXs))
+      (by rw [hpReady.sameD]; exact hyB _ (List.getElem_mem hltYs))
+      (by rw [hpReady.ghost.valOrigin haR]; exact hxU aV haMem Δ hoA)
+      (by rw [hpReady.ghost.valOrigin hbR]; exact hyU bV hbMem Δ hoA) call
+    have hp := hpReady.trans post
+    cases answer with
+    | Err f =>
+      cases Result.ok_injective attempt
+      exact ⟨(fun _ h => by cases h), (fun _ _ h => by cases h; exact ⟨_, _, rfl, hp, evidence⟩),
+        fun _ _ h => by cases h⟩
+    | Ok b =>
+      cases b
+      · cases Result.ok_injective attempt
+        exact ⟨(fun _ h => by cases h; exact ⟨_, hp⟩), (fun _ _ h => by cases h), (fun _ _ h => by cases h)⟩
+      cases Result.ok_injective attempt
+      refine ⟨(fun _ h => by cases h), (fun _ _ h => by cases h), fun _ _ hcase => ?_⟩
+      cases hcase
+      refine ⟨rfl, _, hp, ?_⟩
+      rw [hpReady.ghost.valOrigin haR, hpReady.ghost.valOrigin hbR] at evidence
+      exact evidence rfl
+  cases retry
+  case inl next =>
+    obtain ⟨G2, hp⟩ := retrySpec.1 next rfl
+    cases pooled <;> cases Result.ok_injective decideEq <;> cases Result.ok_injective routeStep <;>
+      cases Result.ok_injective inspect <;> cases Result.ok_injective finish <;> cases Result.ok_injective routeEq
+    · exact ⟨(fun _ _ _ hc => by cases hc; exact ⟨rfl, _, hp, fun h => by cases h⟩),
+        (fun _ hc => by cases hc), fun _ hc => by cases hc⟩
+    · exact ⟨(fun _ _ _ hc => by cases hc), (fun _ hc => by cases hc),
+        (fun _ hc => by cases hc; exact ⟨_, hp, (fun _ h => by cases h; rfl), fun _ h => by cases h⟩)⟩
+
+open scoped Model.ProofParts in
+finish_proof probe_spines_loop_stepP_parts := by
+  rename_i branch
+  cases branch with
+  | inl pair =>
+    obtain ⟨G2, f, eq, hp, hf⟩ := retrySpec.2.1 pair.1 pair.2 rfl
+    cases Result.ok_injective decideEq
+    cases Result.ok_injective routeStep
+    cases Result.ok_injective inspect
+    cases Result.ok_injective finish
+    cases Result.ok_injective routeEq
+    refine ⟨(fun _ _ _ hc => by cases hc), (fun _ hc => by cases hc), fun _ hc => ?_⟩
+    cases hc
+    exact ⟨_, hp, (fun _ h => by rw [eq] at h; cases h), fun _ h => by rw [eq] at h; cases h; exact hf⟩
+  | inr pair =>
+    obtain ⟨bit, G2, hp, ev⟩ := retrySpec.2.2 pair.1 pair.2 rfl
+    cases Result.ok_injective decideEq
+    cases Result.ok_injective routeStep
+    cases Result.ok_injective inspect
+    cases Result.ok_injective finish
+    cases Result.ok_injective routeEq
+    refine ⟨fun _ _ _ hc => ?_, (fun _ hc => by cases hc), fun _ hc => by cases hc⟩
+    cases hc
+    refine ⟨rfl, _, hp, fun hb => ⟨bit.symm.trans hb, fun Δ' hext hal hprev => ?_⟩⟩
+    rw [htakeX, htakeY]
+    have hJoin := origin_join_refines_sg (hxU aV haMem) (hyU bV hbMem)
+    rcases convEvidence_of_extends ev hext (hJoin Δ' hal) with h1 | h2
+    · exact .spinesApp (dir := true) hprev (fun _ => h1) (fun h => by cases h)
+    · exact .spinesApp (dir := false) hprev (fun h => by cases h) (fun _ => h2)
+
+theorem probe_spines_loop_stepP {W : World} {cl : PureClosures} {own : Option InputId} {cc : Oracle}
+    (hpre : ∀ i x q v mid, cc i x q = ok (v, mid) → ∃ u, q = u ++ mid)
+    (hConv : ∀ q, AllReplies (LegalReply cl own) q →
+      ConvTypesSpec W (fun en x y =>
+        atCursor (cc Leap.Host.Twin.Body.Kernel.nbe.Engine.conv.index) q (en, x, y)))
+    (hRetry : ∀ q, AllReplies (LegalReply cl own) q →
+      ConvTypesSpec W (fun en x y =>
+        atCursor (cc Leap.Host.Twin.Body.Kernel.nbe.Engine.retry_argument.index) q (en, x, y)))
+    (hLoop : ∀ q, AllReplies (LegalReply cl own) q →
+      ProbeSpinesLoopSpec W (fun x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 =>
+        atCursor (cc Leap.Host.Twin.Body.Kernel.nbe.Engine.probe_spines_loop.index) q
+          (x1, x2, x3, x4, x5, x6, x7, x8, x9, x10, x11, x12, x13, x14, x15, x16, x17, x18, x19))) :
+    ∀ q, AllReplies (LegalReply cl own) q →
+      ProbeSpinesLoopSpec W (fun x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 =>
+        atCursor (fun arg => (probeSpinesLoopMember arg).evalWith cc (probeSpinesLoopMember arg).entry) q
+          (x1, x2, x3, x4, x5, x6, x7, x8, x9, x10, x11, x12, x13, x14, x15, x16, x17, x18, x19)) :=
+  probe_spines_loop_stepP_parts hpre hConv hRetry hLoop
 
 /-! #### 10. `probe_spines` -/
 
 private noncomputable abbrev probeSpinesMember :=
   Leap.Host.Twin.Body.Kernel.nbe.Engine.probe_spines.member
 
-/-- `probe_spines_step` over the twin's pure member. -/
-theorem probe_spines_stepP {W : World} {cl : PureClosures} {own : Option InputId} {cc : Oracle}
+open scoped Model.ProofParts in
+start_proof probe_spines_stepP_parts {W : World} {cl : PureClosures} {own : Option InputId} {cc : Oracle}
     (hpre : ∀ i x q v mid, cc i x q = ok (v, mid) → ∃ u, q = u ++ mid)
     (hConvSpines : ∀ q, AllReplies (LegalReply cl own) q →
       ConvSpinesSpec W (fun en x y =>
         atCursor (cc Leap.Host.Twin.Body.Kernel.nbe.Engine.conv_spines.index) q (en, x, y)))
+    (hScoped : ∀ q, AllReplies (LegalReply cl own) q →
+      ConvSpinesSpec W (fun en x y =>
+        atCursor (cc Leap.Host.Twin.Body.Kernel.nbe.Engine.scoped_spines.index) q (en, x, y)))
     (hSig : ∀ q, AllReplies (LegalReply cl own) q →
       SignatureSpec W (fun en n =>
         atCursor (cc Leap.Host.Twin.Body.Kernel.nbe.Engine.signature.index) q (en, n)))
@@ -2944,162 +3355,202 @@ theorem probe_spines_stepP {W : World} {cl : PureClosures} {own : Option InputId
   dsimp only [probeSpinesMember] at h
   rw [Leap.Host.Twin.Body.Kernel.nbe.Engine.probe_spines.member.eq_body] at h
   dsimp only at h
-  cases hpr : en.probe with
-  | some p =>
-    rw [hpr] at h
-    exact hConvSpines q hleg hinv hxR hyR hxB hyB hxA hyA (atCursor_of (MBody.evalWith_call_ok h))
-  | none =>
-    have noProbe : ¬ core.option.Option.is_some en.probe = true := by rw [hpr]; decide
-    replace h := (evalWith_dite_neg noProbe).symm.trans h
-    obtain ⟨⟨mode, full⟩, read, h⟩ := bind_lift_ok h
-    have same := full_search_eq (before := en.spine_search) read
-    subst mode
-    obtain ⟨route, start, step, h⟩ := MBody.evalWith_bind_ok h
-    cases route
-    case inr pair =>
-      cases Result.ok_injective (MBody.evalWith_lift_ok h).1
-      by_cases useFull : full = true
-      case neg =>
-        replace step := (evalWith_dite_neg useFull).symm.trans step
-        cases Result.ok_injective (MBody.evalWith_lift_ok step).1
-      replace step := (evalWith_dite_pos useFull).symm.trans step
-      obtain ⟨_, _, step⟩ := bind_lift_ok step
-      obtain ⟨rank, mid, inspect, step⟩ := bind_body_ok step
-      by_cases regular : rank.1 = 1#u8
-      case neg =>
-        replace step := (evalWith_dite_neg regular).symm.trans step
-        cases Result.ok_injective (MBody.evalWith_lift_ok step).1
-      replace step := (evalWith_dite_pos regular).symm.trans step
-      obtain ⟨⟨_, _⟩, _, call, done⟩ := MBody.evalWith_bind_ok step
-      cases Result.ok_injective (MBody.evalWith_lift_ok done).1
-      obtain ⟨_, cut⟩ := body_prefix _ _ inspect
-      have hleg := allReplies_suffix (cut ▸ hleg)
-      exact hConvSpines mid hleg hinv hxR hyR hxB hyB hxA hyA (atCursor_of (MBody.evalWith_call_ok call))
+  obtain ⟨⟨mode, isScoped⟩, read, h⟩ := bind_lift_ok h
+  have same := scoped_search_eq (before := en.spine_search) read
+  subst mode
+  by_cases active : isScoped = true
+  · replace h := (evalWith_dite_pos active).symm.trans h
+    exact hScoped q hleg hinv hxR hyR hxB hyB hxA hyA (atCursor_of (MBody.evalWith_call_ok h))
+  replace h := (evalWith_dite_neg active).symm.trans h
+  obtain ⟨route, cursor, step, h⟩ := MBody.evalWith_bind_ok h
+  cases route
+  case inl search =>
     obtain ⟨_, cut⟩ := member_prefix hpre _ _ step
-    have hleg := allReplies_suffix (cut ▸ hleg)
-    clear step
-    obtain ⟨vw, hvw, h⟩ := bind_lift_ok h
-    obtain ⟨⟨hdx, sx⟩, hspX, h⟩ := bind_lift_ok h
-    obtain ⟨_, hViewY, h⟩ := bind_lift_ok h
-    obtain ⟨⟨hdy, sy⟩, hspY, h⟩ := bind_lift_ok h
-    have hslotX := view_spine_spec_sg hvw hspX
-    have hslotY := view_spine_spec_sg hViewY hspY
-    by_cases hsxy : sx = sy
-    · subst hsxy
-      rw [evalWith_dite_pos (p := (sx = sx)) rfl] at h
-      obtain ⟨h', _⟩ := MBody.evalWith_lift_ok h
-      obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h')
-      have hxsys : xs = ys := by
-        cases hxR with | neutral hsv1 _ hs1 =>
-          cases hyR with | neutral hsv2 _ hs2 =>
-            rw [hslotX] at hsv1; cases hsv1
-            rw [hslotY] at hsv2; cases hsv2
-            exact hs1.functional hs2
-      subst hxsys
-      exact ⟨G, EnginePost.refl hinv, fun _ _ _ _ => Derives.spines_refl _⟩
-    · rw [evalWith_dite_neg (p := (sx = sy)) hsxy] at h
-      obtain ⟨ix, hix, h⟩ := bind_lift_ok h
-      obtain ⟨spX, hspXIdx, h⟩ := bind_lift_ok h
-      obtain ⟨axU, haxU, h⟩ := bind_lift_ok h
-      obtain ⟨lenx, hlenx, h⟩ := bind_lift_ok h
-      obtain ⟨iy, hiy, h⟩ := bind_lift_ok h
-      obtain ⟨spY, hspYIdx, h⟩ := bind_lift_ok h
-      obtain ⟨ayU, hayU, h⟩ := bind_lift_ok h
-      obtain ⟨leny, hleny, h⟩ := bind_lift_ok h
-      by_cases hne : (lenx != leny) = true
-      · rw [evalWith_dite_pos (p := ((lenx != leny) = true)) hne] at h
-        obtain ⟨h', _⟩ := MBody.evalWith_lift_ok h
-        obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h')
-        exact ⟨G, EnginePost.refl hinv, fun hc => by cases hc⟩
-      · rw [evalWith_dite_neg (p := ((lenx != leny) = true)) hne] at h
-        have hlenEq : lenx = leny := UScalar.eq_of_val_eq (by simpa [bne_iff_ne] using hne)
-        subst hlenEq
-        obtain ⟨vw1, hvw1, h⟩ := bind_lift_ok h
-        obtain ⟨v2, hv2, h⟩ := bind_lift_ok h
-        obtain ⟨s2, qs2, hs2, h_after_s2⟩ := MBody.evalWith_bind_ok h
-        have hv2Eq : v2 = .Neutral hdx sx :=
-          Option.some.inj ((view_val_slot hvw1 hv2).symm.trans hslotX)
-        rw [hv2Eq] at hs2
-        dsimp only at hs2
-        have hs2Spec :
-            AllReplies (LegalReply cl own) qs2 ∧
-            (∀ self1 ign, s2 = .inl (self1, ign) →
-              ∃ G1, EnginePost W G Δ en self1 G1 ∧
-                ∀ j, j < 64 → ign.val.testBit j = true →
-                  ∃ n us cls, hx = .const n us cls ∧
-                    (Evidence W G1.locals .independent (.sigArg n j) ∨ AbsentArg W n j)) ∧
-            (∀ r' self1, s2 = .inr (r', self1) →
-              ∃ G1, EnginePost W G Δ en self1 G1 ∧ ∃ e, r' = .Err e ∧ FailureIn W G1 Δ self1 e) := by
-          cases hdx with
-          | Const n lvls cls =>
-            obtain ⟨⟨rSig, self1⟩, qSig, hsig, hs2⟩ := bind_call_ok hs2
-            have hqSig : AllReplies (LegalReply cl own) qSig := by
-              obtain ⟨u, rfl⟩ := hpre _ _ _ _ _ hsig; exact allReplies_suffix hleg
-            obtain ⟨G1, hp1, hsigPost⟩ := hSig start hleg hinv (atCursor_of hsig)
-            cases rSig with
-            | Err eSig =>
-              obtain ⟨hs2', hqs2Eq⟩ := MBody.evalWith_lift_ok hs2
-              cases Result.ok_injective hs2'
-              exact ⟨hqs2Eq ▸ hqSig, (fun _ _ hc => by cases hc),
-                (fun _ _ hc => by cases hc; exact ⟨G1, hp1, eSig, rfl, hsigPost⟩)⟩
-            | Ok sig =>
-              obtain ⟨hs2', hqs2Eq⟩ := MBody.evalWith_lift_ok hs2
-              obtain ⟨ign, hign, hs2'⟩ := bind_eq_ok hs2'
-              cases Result.ok_injective hs2'
-              cases Result.ok_injective hign
-              have hhxConst : ∃ us, hx = .const n us cls := by
-                cases hxR with | neutral hsv hhd _ =>
-                  rw [hslotX] at hsv; cases hsv; cases hhd; exact ⟨_, rfl⟩
-              refine ⟨hqs2Eq ▸ hqSig, fun _ _ hc => ?_, fun _ _ hc => by cases hc⟩
-              cases hc
-              refine ⟨G1, hp1, fun j hj hbit => ?_⟩
-              obtain ⟨us, rfl⟩ := hhxConst
-              rw [u64_or_testBit _ _ j hj, Bool.or_eq_true] at hbit
-              rcases hbit with hp | ha
-              · exact ⟨n, us, cls, rfl, .inl (hsigPost.1 j hj hp)⟩
-              · exact ⟨n, us, cls, rfl, .inr (hsigPost.2 j hj ha)⟩
-          | Var _ _ | Local _ | Let _ _ | Proj _ _ _ | Stuck _ =>
-            obtain ⟨hs2', hqs2Eq⟩ := MBody.evalWith_lift_ok hs2
-            cases Result.ok_injective hs2'
-            exact ⟨hqs2Eq ▸ hleg, fun _ _ hc => by
-                cases hc
-                exact ⟨G, EnginePost.refl hinv, fun j _ hbit => by rw [u64_zero_testBit] at hbit; cases hbit⟩,
-              fun _ _ hc => by cases hc⟩
-        obtain ⟨hqs2Leg, hs2Spec1, hs2Spec2⟩ := hs2Spec
-        cases s2 with
-        | inr p2 =>
-          rcases p2 with ⟨r', self1⟩
-          obtain ⟨h', _⟩ := MBody.evalWith_lift_ok h_after_s2
-          obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h')
-          obtain ⟨G1, hp1, e, rfl, hfe⟩ := hs2Spec2 r' self1 rfl
-          exact ⟨G1, hp1, hfe⟩
-        | inl p2 =>
-          rcases p2 with ⟨self1, ign⟩
-          obtain ⟨G1, hp1, hIgn⟩ := hs2Spec1 self1 ign rfl
-          obtain ⟨s3, qs3, hs3, h_after_s3⟩ := bind_call_ok h_after_s2
-          obtain ⟨hoJoinA, huX, huY⟩ := LocalOrigin.join_allows_refines hxA hyA
-          obtain ⟨xVs, hEndX, hxArgs, hforX, hxsBelow, huXVs1⟩ :=
-            neutral_spine_loop_args_sg hp1 hinv hslotX hxR hxB huX hix hspXIdx haxU hlenx
-          obtain ⟨yVs, hEndY, hyArgs, hforY, hysBelow, huYVs1⟩ :=
-            neutral_spine_loop_args_sg hp1 hinv hslotY hyR hyB huY hiy hspYIdx hayU hleny
-          have hloop := hLoop qs2 hqs2Leg hp1.inv (Nat.zero_le _) hEndX hEndY
-            hxArgs hyArgs hforX hforY hxsBelow hysBelow hoJoinA huXVs1 huYVs1 hIgn (atCursor_of hs3)
-          cases s3 with
-          | inl p3 =>
-            rcases p3 with ⟨b1, e2⟩
-            obtain ⟨G2, hp2, hcont⟩ := hloop.1 b1 e2 rfl
-            obtain ⟨h', _⟩ := MBody.evalWith_lift_ok h_after_s3
-            obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h')
-            refine ⟨G2, hp1.trans hp2, fun hb1 Δ' hcur hal => ?_⟩
-            exact (hcont hb1).2 Δ' (fun i l hl => by rw [hcur i]; exact hl) hal .spinesNil
-          | inr t =>
-            obtain ⟨G2, hp2, hfalse⟩ := hloop.2 t rfl
-            obtain ⟨h', _⟩ := MBody.evalWith_lift_ok h_after_s3
-            obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h')
-            refine ⟨G2, hp1.trans hp2, ?_⟩
-            cases ht1 : t.1 with
-            | Err _ => exact hfalse.2 _ ht1
-            | Ok b => intro hb; exact absurd (hfalse.1 b ht1) (by rw [hb]; decide)
+    have legal := allReplies_suffix (cut ▸ hleg)
+    have start := hinv.setSearchProbe search en.probe en.aborted
+    obtain ⟨⟨res, out⟩, _, raw, h⟩ := bind_call_ok h
+    have call := atCursor_of raw
+    obtain ⟨h, _⟩ := MBody.evalWith_lift_ok h
+    obtain ⟨G', post, evidence⟩ := hConvSpines cursor legal start.inv hxR hyR hxB hyB hxA hyA call
+    have base := start.trans post
+    obtain ⟨failed, _, h⟩ := bind_eq_ok h
+    split at h
+    · change (if core.option.Option.is_some out.probe = true then _ else _) = _ at h
+      split at h
+      · obtain ⟨⟨ab, refused⟩, _, h⟩ := bind_eq_ok h
+        change (if refused = true then _ else _) = _ at h
+        split at h
+        · obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
+          exact ⟨G', base.trans (post.inv.withAborted (some .NestedRefusal)), by cases res <;> exact evidence⟩
+        · obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
+          exact ⟨G', base.trans (post.inv.withAborted ab), by cases res <;> exact evidence⟩
+      · obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
+        exact ⟨G', base, evidence⟩
+    · obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
+      exact ⟨G', base, evidence⟩
+  revert hSig hLoop
 
+open scoped Model.ProofParts in
+resume_proof probe_spines_stepP_parts := by
+  cases Result.ok_injective (MBody.evalWith_lift_ok h).1
+  by_cases probing : core.option.Option.is_some en.probe = true
+  · replace step := (evalWith_dite_pos probing).symm.trans step
+    cases Result.ok_injective (MBody.evalWith_lift_ok step).1
+  replace step := (evalWith_dite_neg probing).symm.trans step
+  obtain ⟨_, _, step⟩ := bind_lift_ok step
+  obtain ⟨inner, start, route, h⟩ := MBody.evalWith_bind_ok step
+  cases inner
+  case inr => cases Result.ok_injective (MBody.evalWith_lift_ok h).1
+  obtain ⟨_, cut⟩ := member_prefix hpre _ _ route
+  have hleg := allReplies_suffix (cut ▸ hleg)
+  obtain ⟨vw, hvw, h⟩ := bind_lift_ok h
+  obtain ⟨⟨hdx, sx⟩, hspX, h⟩ := bind_lift_ok h
+  obtain ⟨_, hViewY, h⟩ := bind_lift_ok h
+  obtain ⟨⟨hdy, sy⟩, hspY, h⟩ := bind_lift_ok h
+  have hslotX := view_spine_spec_sg hvw hspX
+  have hslotY := view_spine_spec_sg hViewY hspY
+  by_cases hsxy : sx = sy
+  · subst hsxy
+    rw [evalWith_dite_pos (p := (sx = sx)) rfl] at h
+    obtain ⟨h', _⟩ := MBody.evalWith_lift_ok h
+    obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Sum.inr.inj (Result.ok_injective h'))
+    have hxsys : xs = ys := by
+      cases hxR with | neutral hsv1 _ hs1 =>
+        cases hyR with | neutral hsv2 _ hs2 =>
+          rw [hslotX] at hsv1; cases hsv1
+          rw [hslotY] at hsv2; cases hsv2
+          exact hs1.functional hs2
+    subst hxsys
+    exact ⟨G, EnginePost.refl hinv, fun _ _ _ _ => Derives.spines_refl _⟩
+  case' neg =>
+    rw [evalWith_dite_neg (p := (sx = sy)) hsxy] at h
+    obtain ⟨ix, hix, h⟩ := bind_lift_ok h
+    obtain ⟨spX, hspXIdx, h⟩ := bind_lift_ok h
+    obtain ⟨axU, haxU, h⟩ := bind_lift_ok h
+    obtain ⟨lenx, hlenx, h⟩ := bind_lift_ok h
+    obtain ⟨iy, hiy, h⟩ := bind_lift_ok h
+    obtain ⟨spY, hspYIdx, h⟩ := bind_lift_ok h
+    obtain ⟨ayU, hayU, h⟩ := bind_lift_ok h
+    obtain ⟨leny, hleny, h⟩ := bind_lift_ok h
+    by_cases hne : (lenx != leny) = true
+    · rw [evalWith_dite_pos (p := ((lenx != leny) = true)) hne] at h
+      obtain ⟨h', _⟩ := MBody.evalWith_lift_ok h
+      obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Sum.inr.inj (Result.ok_injective h'))
+      exact ⟨G, EnginePost.refl hinv, fun hc => by cases hc⟩
+    case' neg =>
+      rw [evalWith_dite_neg (p := ((lenx != leny) = true)) hne] at h
+      have hlenEq : lenx = leny := UScalar.eq_of_val_eq (by simpa [bne_iff_ne] using hne)
+      subst hlenEq
+      revert hleg hix hspXIdx haxU hlenx hiy hspYIdx hayU
+
+open scoped Model.ProofParts in
+finish_proof probe_spines_stepP_parts := by
+  obtain ⟨vw1, hvw1, h⟩ := bind_lift_ok h
+  obtain ⟨v2, hv2, h⟩ := bind_lift_ok h
+  obtain ⟨s2, qs2, hs2, h_after_s2⟩ := MBody.evalWith_bind_ok h
+  have hv2Eq : v2 = .Neutral hdx sx :=
+    Option.some.inj ((view_val_slot hvw1 hv2).symm.trans hslotX)
+  rw [hv2Eq] at hs2
+  dsimp only at hs2
+  have hs2Spec :
+      AllReplies (LegalReply cl own) qs2 ∧
+      (∀ self1 ign, s2 = .inl (self1, ign) →
+        ∃ G1, EnginePost W G Δ en self1 G1 ∧
+          ∀ j, j < 64 → ign.val.testBit j = true →
+            ∃ n us cls, hx = .const n us cls ∧
+              (Evidence W G1.locals .independent (.sigArg n j) ∨ AbsentArg W n j)) ∧
+      (∀ r' self1, s2 = .inr (r', self1) →
+        ∃ G1, EnginePost W G Δ en self1 G1 ∧ ∃ e, r' = .Err e ∧ FailureIn W G1 Δ self1 e) := by
+    cases hdx with
+    | Const n lvls cls =>
+      obtain ⟨⟨rSig, self1⟩, qSig, hsig, hs2⟩ := bind_call_ok hs2
+      have hqSig : AllReplies (LegalReply cl own) qSig := by
+        obtain ⟨u, rfl⟩ := hpre _ _ _ _ _ hsig; exact allReplies_suffix hleg
+      obtain ⟨G1, hp1, hsigPost⟩ := hSig start hleg hinv (atCursor_of hsig)
+      cases rSig with
+      | Err eSig =>
+        obtain ⟨hs2', hqs2Eq⟩ := MBody.evalWith_lift_ok hs2
+        cases Result.ok_injective hs2'
+        exact ⟨hqs2Eq ▸ hqSig, (fun _ _ hc => by cases hc),
+          (fun _ _ hc => by cases hc; exact ⟨G1, hp1, eSig, rfl, hsigPost⟩)⟩
+      | Ok sig =>
+        obtain ⟨hs2', hqs2Eq⟩ := MBody.evalWith_lift_ok hs2
+        obtain ⟨ign, hign, hs2'⟩ := bind_eq_ok hs2'
+        cases Result.ok_injective hs2'
+        cases Result.ok_injective hign
+        have hhxConst : ∃ us, hx = .const n us cls := by
+          cases hxR with | neutral hsv hhd _ =>
+            rw [hslotX] at hsv; cases hsv; cases hhd; exact ⟨_, rfl⟩
+        refine ⟨hqs2Eq ▸ hqSig, fun _ _ hc => ?_, fun _ _ hc => by cases hc⟩
+        cases hc
+        refine ⟨G1, hp1, fun j hj hbit => ?_⟩
+        obtain ⟨us, rfl⟩ := hhxConst
+        rw [u64_or_testBit _ _ j hj, Bool.or_eq_true] at hbit
+        rcases hbit with hp | ha
+        · exact ⟨n, us, cls, rfl, .inl (hsigPost.1 j hj hp)⟩
+        · exact ⟨n, us, cls, rfl, .inr (hsigPost.2 j hj ha)⟩
+    | Var _ _ | Local _ | Let _ _ | Proj _ _ _ | Stuck _ =>
+      obtain ⟨hs2', hqs2Eq⟩ := MBody.evalWith_lift_ok hs2
+      cases Result.ok_injective hs2'
+      exact ⟨hqs2Eq ▸ hleg, fun _ _ hc => by
+          cases hc
+          exact ⟨G, EnginePost.refl hinv, fun j _ hbit => by rw [u64_zero_testBit] at hbit; cases hbit⟩,
+        fun _ _ hc => by cases hc⟩
+  obtain ⟨hqs2Leg, hs2Spec1, hs2Spec2⟩ := hs2Spec
+  cases s2 with
+  | inr p2 =>
+    rcases p2 with ⟨r', self1⟩
+    obtain ⟨h', _⟩ := MBody.evalWith_lift_ok h_after_s2
+    obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Sum.inr.inj (Result.ok_injective h'))
+    obtain ⟨G1, hp1, e, rfl, hfe⟩ := hs2Spec2 r' self1 rfl
+    exact ⟨G1, hp1, hfe⟩
+  | inl p2 =>
+    rcases p2 with ⟨self1, ign⟩
+    obtain ⟨G1, hp1, hIgn⟩ := hs2Spec1 self1 ign rfl
+    obtain ⟨s3, qs3, hs3, h_after_s3⟩ := bind_call_ok h_after_s2
+    obtain ⟨hoJoinA, huX, huY⟩ := LocalOrigin.join_allows_refines hxA hyA
+    obtain ⟨xVs, hEndX, hxArgs, hforX, hxsBelow, huXVs1⟩ :=
+      neutral_spine_loop_args_sg hp1 hinv hslotX hxR hxB huX hix hspXIdx haxU hlenx
+    obtain ⟨yVs, hEndY, hyArgs, hforY, hysBelow, huYVs1⟩ :=
+      neutral_spine_loop_args_sg hp1 hinv hslotY hyR hyB huY hiy hspYIdx hayU hleny
+    have hloop := hLoop qs2 hqs2Leg hp1.inv (Nat.zero_le _) hEndX hEndY
+      hxArgs hyArgs hforX hforY hxsBelow hysBelow hoJoinA huXVs1 huYVs1 hIgn (atCursor_of hs3)
+    cases s3 with
+    | inl p3 =>
+      rcases p3 with ⟨b1, e2⟩
+      obtain ⟨G2, hp2, hcont⟩ := hloop.1 b1 e2 rfl
+      obtain ⟨h', _⟩ := MBody.evalWith_lift_ok h_after_s3
+      obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Sum.inr.inj (Result.ok_injective h'))
+      refine ⟨G2, hp1.trans hp2, fun hb1 Δ' hcur hal => ?_⟩
+      exact (hcont hb1).2 Δ' (fun i l hl => by rw [hcur i]; exact hl) hal .spinesNil
+    | inr t =>
+      obtain ⟨G2, hp2, hfalse⟩ := hloop.2 t rfl
+      obtain ⟨h', _⟩ := MBody.evalWith_lift_ok h_after_s3
+      obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Sum.inr.inj (Result.ok_injective h'))
+      refine ⟨G2, hp1.trans hp2, ?_⟩
+      cases ht1 : t.1 with
+      | Err _ => exact hfalse.2 _ ht1
+      | Ok b => intro hb; exact absurd (hfalse.1 b ht1) (by rw [hb]; decide)
+
+
+theorem probe_spines_stepP {W : World} {cl : PureClosures} {own : Option InputId} {cc : Oracle}
+    (hpre : ∀ i x q v mid, cc i x q = ok (v, mid) → ∃ u, q = u ++ mid)
+    (hConvSpines : ∀ q, AllReplies (LegalReply cl own) q →
+      ConvSpinesSpec W (fun en x y =>
+        atCursor (cc Leap.Host.Twin.Body.Kernel.nbe.Engine.conv_spines.index) q (en, x, y)))
+    (hScoped : ∀ q, AllReplies (LegalReply cl own) q →
+      ConvSpinesSpec W (fun en x y =>
+        atCursor (cc Leap.Host.Twin.Body.Kernel.nbe.Engine.scoped_spines.index) q (en, x, y)))
+    (hSig : ∀ q, AllReplies (LegalReply cl own) q →
+      SignatureSpec W (fun en n =>
+        atCursor (cc Leap.Host.Twin.Body.Kernel.nbe.Engine.signature.index) q (en, n)))
+    (hLoop : ∀ q, AllReplies (LegalReply cl own) q →
+      ProbeSpinesLoopSpec W (fun x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 =>
+        atCursor (cc Leap.Host.Twin.Body.Kernel.nbe.Engine.probe_spines_loop.index) q
+          (x1, x2, x3, x4, x5, x6, x7, x8, x9, x10, x11, x12, x13, x14, x15, x16, x17, x18, x19))) :
+    ∀ q, AllReplies (LegalReply cl own) q →
+      ConvSpinesSpec W (fun en x y =>
+        atCursor (fun arg => (probeSpinesMember arg).evalWith cc (probeSpinesMember arg).entry) q (en, x, y)) :=
+  probe_spines_stepP_parts hpre hConvSpines hScoped hSig hLoop
 
 end Layered.Nbe.Physical.PureTrial
