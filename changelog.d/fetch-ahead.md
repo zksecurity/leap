@@ -1,0 +1,1 @@
+- The first `leap cache get` or `leap build` of a project with a `lakefile.lean` takes up to two seconds less: leap begins to download the dependencies while Lake still evaluates that file.

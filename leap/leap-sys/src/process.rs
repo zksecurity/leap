@@ -1286,6 +1286,16 @@ pub fn register_child_pgid(pgid: i32) {
     assert!(ACTIVE_CHILDREN.iter().any(|slot| slot.compare_exchange(0, pgid, Ordering::AcqRel, Ordering::Acquire).is_ok()));
 }
 
+/// Send `SIGKILL` to every registered managed child process group.
+pub fn kill_active_children() {
+    for slot in &ACTIVE_CHILDREN {
+        let pgid = slot.load(Ordering::Acquire);
+        if pgid > 0 {
+            let _ = kill(pgid, true);
+        }
+    }
+}
+
 /// Unregister just this child, leaving concurrent process groups armed.
 pub fn clear_active_child_pgid(pgid: i32) {
     for slot in &ACTIVE_CHILDREN {
@@ -1299,11 +1309,13 @@ pub fn received_signal() -> i32 {
 }
 
 static ATEXIT_DIRS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+static ATEXIT_WORK: ExitWork = ExitWork(Mutex::new(Some(Vec::new())));
 static ATEXIT_INSTALLED: Once = Once::new();
 
-/// Run any directory removals registered with [`remove_dir_at_exit`] now, draining the list so a
-/// later `atexit` run or repeated call does not remove them twice.
+/// Run what was registered with [`run_at_exit`] and any directory removals registered with [`remove_dir_at_exit`] now, draining the lists so a
+/// later `atexit` run or repeated call does not do them twice.
 pub fn run_registered_dir_cleanups() {
+    ATEXIT_WORK.run();
     // Held during the removals: [`forget_dir_at_exit`] returns once its directory is removed.
     for dir in ATEXIT_DIRS.lock().unwrap_or_else(|e| e.into_inner()).drain(..) {
         let _ = std::fs::remove_dir_all(dir);
@@ -1325,6 +1337,34 @@ pub fn forget_dir_at_exit(dir: &std::path::Path) -> bool {
 /// Register `dir` to be removed recursively when the process exits normally (`atexit`).
 pub fn remove_dir_at_exit(dir: PathBuf) {
     ATEXIT_DIRS.lock().unwrap_or_else(|e| e.into_inner()).push(dir);
+    install_atexit();
+}
+
+/// Register `work` to run when the process exits normally (`atexit`), before the directories of [`remove_dir_at_exit`] go: now, when it exits already.
+pub fn run_at_exit(work: fn()) {
+    ATEXIT_WORK.register(work);
+    install_atexit();
+}
+
+/// What is to run at the exit, each with the process that registered it: one forked from it has them too, and nothing to end. None once it ran.
+struct ExitWork(Mutex<Option<Vec<(u32, fn())>>>);
+
+impl ExitWork {
+    /// A thread can come here while the process exits by another.
+    fn register(&self, work: fn()) {
+        let mut registered = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(registered) = &mut *registered { return registered.push((std::process::id(), work)); }
+        drop(registered);
+        work();
+    }
+
+    fn run(&self) {
+        let registered = self.0.lock().unwrap_or_else(|e| e.into_inner()).take();
+        for (_, work) in registered.into_iter().flatten().filter(|(pid, _)| *pid == std::process::id()) { work(); }
+    }
+}
+
+fn install_atexit() {
     ATEXIT_INSTALLED.call_once(|| {
         // SAFETY: `remove_registered_dirs` is an `extern "C" fn()` registered once via `atexit`.
         assert_eq!(unsafe { libc::atexit(remove_registered_dirs) }, 0, "register atexit cleanup");
@@ -1343,30 +1383,12 @@ struct WaitChildArgs {
     close_fd: libc::c_int,
 }
 
-#[cfg(target_os = "linux")]
-#[repr(C)]
-struct DirtyWriterArgs {
-    parent: libc::pid_t,
-    req_rx: libc::c_int,
-    req_tx: libc::c_int,
-    ack_rx: libc::c_int,
-    ack_tx: libc::c_int,
-    bytes: usize,
-}
-
-#[cfg(target_os = "linux")]
-#[allow(dead_code)]
-enum CloneArgs {
-    Wait(Box<WaitChildArgs>),
-    Dirty(Box<DirtyWriterArgs>),
-}
-
 /// A child started via `libc::clone`, keeping its stack and argument storage alive until reaped.
 #[cfg(target_os = "linux")]
 pub struct ClonedChild {
     pid: libc::pid_t,
     _stack: Vec<u128>,
-    _args: CloneArgs,
+    _args: Box<WaitChildArgs>,
     reaped: bool,
 }
 
@@ -1459,98 +1481,7 @@ pub fn clone_wait_child(shared_vm: bool) -> io::Result<(ClonedChild, io::PipeWri
     if pid < 0 {
         Err(io::Error::last_os_error())
     } else {
-        Ok((ClonedChild { pid, _stack: stack, _args: CloneArgs::Wait(args), reaped: false }, tx))
-    }
-}
-
-#[cfg(target_os = "linux")]
-extern "C" fn dirty_writer_child(arg: *mut libc::c_void) -> libc::c_int {
-    // SAFETY: `arg` points to a heap-allocated `DirtyWriterArgs` copied CoW into the child (`!CLONE_VM`)
-    // and kept alive by `ClonedChild` until reaped; only async-signal-safe syscalls are used.
-    unsafe {
-        let args = &*(arg as *const DirtyWriterArgs);
-        #[cfg(target_os = "linux")]
-        if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 || libc::getppid() != args.parent {
-            return 1;
-        }
-        libc::close(args.req_tx);
-        libc::close(args.ack_rx);
-        let mut byte = 0u8;
-        loop {
-            let n = libc::read(args.req_rx, (&mut byte as *mut u8).cast(), 1);
-            if n == 1 {
-                break;
-            }
-            if n == 0 || errno() != libc::EINTR {
-                return 1;
-            }
-        }
-        let block = libc::mmap(
-            std::ptr::null_mut(),
-            args.bytes,
-            libc::PROT_READ | libc::PROT_WRITE,
-            libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
-            -1,
-            0,
-        );
-        if block == libc::MAP_FAILED {
-            return 2;
-        }
-        for page in (0..args.bytes).step_by(4096) {
-            std::ptr::write_volatile(block.cast::<u8>().add(page), 1);
-        }
-        loop {
-            let n = libc::write(args.ack_tx, b"x".as_ptr().cast(), 1);
-            if n == 1 {
-                break;
-            }
-            if n == 0 || errno() != libc::EINTR {
-                return 3;
-            }
-        }
-        libc::close(args.ack_tx);
-        loop {
-            let n = libc::read(args.req_rx, (&mut byte as *mut u8).cast(), 1);
-            if n >= 0 {
-                break;
-            }
-            if errno() != libc::EINTR {
-                return 4;
-            }
-        }
-    }
-    0
-}
-
-/// Spawn a private-VM `clone()` child that waits for a byte on the returned request pipe, maps and touches `bytes`
-/// of fresh anonymous memory, writes a byte to the returned ack pipe, and waits for a second byte (or EOF) before
-/// exiting. The child-side pipe ends are closed in the parent before returning.
-#[cfg(target_os = "linux")]
-pub fn clone_dirty_writer_child(bytes: usize) -> io::Result<(ClonedChild, io::PipeWriter, io::PipeReader)> {
-    let mut stack = vec![0u128; 4096];
-    let top = stack.as_mut_ptr_range().end;
-    let _guard = CLONE_PIPE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let (req_rx, req_tx) = io::pipe()?;
-    let (ack_rx, ack_tx) = io::pipe()?;
-    let args = Box::new(DirtyWriterArgs {
-        parent: std::process::id() as libc::pid_t,
-        req_rx: req_rx.as_raw_fd(),
-        req_tx: req_tx.as_raw_fd(),
-        ack_rx: ack_rx.as_raw_fd(),
-        ack_tx: ack_tx.as_raw_fd(),
-        bytes,
-    });
-    let arg_ptr = (&*args as *const DirtyWriterArgs).cast_mut().cast();
-    // SAFETY: `SIGCHLD` without `CLONE_VM` gives the child a private CoW address space where `args` and `stack`
-    // remain valid; `ClonedChild` keeps both alive until reaped and `dirty_writer_child` uses only async-signal-safe syscalls.
-    let pid = unsafe { libc::clone(dirty_writer_child, top.cast(), libc::SIGCHLD, arg_ptr) };
-    drop(req_rx);
-    drop(ack_tx);
-    drop(_guard);
-    if pid < 0 {
-        Err(io::Error::last_os_error())
-    } else {
-        Ok((ClonedChild { pid, _stack: stack, _args: CloneArgs::Dirty(args), reaped: false }, req_tx, ack_rx))
+        Ok((ClonedChild { pid, _stack: stack, _args: args, reaped: false }, tx))
     }
 }
 
@@ -1905,6 +1836,23 @@ pub fn recv_fd(
 mod tests {
     use super::*;
     use std::os::unix::net::UnixStream;
+
+    #[test]
+    fn work_registered_while_the_process_exits_runs_too() {
+        static RAN: AtomicU64 = AtomicU64::new(0);
+        let count: fn() = || { RAN.fetch_add(1, Ordering::SeqCst); };
+        let work = ExitWork(Mutex::new(Some(Vec::new())));
+        work.register(count);
+        // What another process registered, before it forked this one.
+        work.0.lock().unwrap().as_mut().unwrap().push((u32::MAX, count));
+        assert_eq!(RAN.load(Ordering::SeqCst), 0);
+        work.run();
+        assert_eq!(RAN.load(Ordering::SeqCst), 1);
+        work.register(count);
+        assert_eq!(RAN.load(Ordering::SeqCst), 2);
+        work.run();
+        assert_eq!(RAN.load(Ordering::SeqCst), 2);
+    }
 
     #[test]
     fn signals_close_to_each_other_are_one_request() {

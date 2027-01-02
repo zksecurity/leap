@@ -124,10 +124,31 @@ fn encode_directory(out: &mut Vec<u8>, dir: &Directory) {
     }
 }
 
-fn encode_index(cached: &CachedIndex) -> Vec<u8> {
+fn encode_index_into(cached: &CachedIndex, out: &mut Vec<u8>) {
+    let base = out.len();
+    out.extend_from_slice(LOEI_MAGIC);
+    let bid = cached.build_id.as_bytes();
+    out.extend_from_slice(&u32::try_from(bid.len()).expect("build_id fits u32").to_le_bytes());
+    out.extend_from_slice(bid);
+    let mod_off_pos = out.len();
+    out.extend_from_slice(&0u64.to_le_bytes());
+    encode_directory(out, &cached.directory);
+    encode_directory(out, &cached.ir_directory);
+    let mod_off = (out.len() - base) as u64;
+    out[mod_off_pos..mod_off_pos + 8].copy_from_slice(&mod_off.to_le_bytes());
+    out.extend_from_slice(&u32::try_from(cached.modules.len()).expect("module count fits u32").to_le_bytes());
+    for (a, b, c) in &cached.modules {
+        out.extend_from_slice(a);
+        out.extend_from_slice(b);
+        out.extend_from_slice(c);
+    }
+}
+
+fn encode_index_framed(cached: &CachedIndex, key: blake3::Hash) -> Vec<u8> {
     let dir_locs: usize = cached.directory.values().map(Vec::len).sum();
     let ir_locs: usize = cached.ir_directory.values().map(Vec::len).sum();
-    let est = LOEI_MAGIC.len()
+    let est = 64
+        + LOEI_MAGIC.len()
         + 4
         + cached.build_id.len()
         + 8
@@ -136,23 +157,19 @@ fn encode_index(cached: &CachedIndex) -> Vec<u8> {
         + (dir_locs + ir_locs) * LOEI_LOC_LEN
         + 4
         + cached.modules.len() * LOEI_MOD_LEN;
-    let mut out = Vec::with_capacity(est);
-    out.extend_from_slice(LOEI_MAGIC);
-    let bid = cached.build_id.as_bytes();
-    out.extend_from_slice(&u32::try_from(bid.len()).expect("build_id fits u32").to_le_bytes());
-    out.extend_from_slice(bid);
-    let mod_off_pos = out.len();
-    out.extend_from_slice(&0u64.to_le_bytes());
-    encode_directory(&mut out, &cached.directory);
-    encode_directory(&mut out, &cached.ir_directory);
-    let mod_off = out.len() as u64;
-    out[mod_off_pos..mod_off_pos + 8].copy_from_slice(&mod_off.to_le_bytes());
-    out.extend_from_slice(&u32::try_from(cached.modules.len()).expect("module count fits u32").to_le_bytes());
-    for (a, b, c) in &cached.modules {
-        out.extend_from_slice(a);
-        out.extend_from_slice(b);
-        out.extend_from_slice(c);
-    }
+    let mut raw = Vec::with_capacity(est);
+    raw.extend_from_slice(key.as_bytes());
+    raw.extend_from_slice(&[0u8; 32]);
+    encode_index_into(cached, &mut raw);
+    let payload_hash = blake3::hash(&raw[64..]);
+    raw[32..64].copy_from_slice(payload_hash.as_bytes());
+    raw
+}
+
+#[cfg(test)]
+fn encode_index(cached: &CachedIndex) -> Vec<u8> {
+    let mut out = Vec::new();
+    encode_index_into(cached, &mut out);
     out
 }
 
@@ -252,22 +269,22 @@ fn parse_flat_header<'a>(payload: &'a [u8]) -> Option<(&'a [u8], usize, &'a [u8]
     Some((dirs_slice, dirs_off_in_payload, mods_slice))
 }
 
-fn module_fingerprints(images: &Images, regions: &[([Region; 3], Option<[Region; 3]>)]) -> Vec<([u8; 32], [u8; 32], [u8; 32])> {
-    images.modules().iter().zip(regions).map(|(m, (parts, _))| {
-        (m.ir.fingerprint, parts[2].fingerprint, m.cold_fingerprint().unwrap_or([0; 32]))
+fn module_fingerprints(images: &Images, olean_fps: &[[u8; 32]]) -> Vec<([u8; 32], [u8; 32], [u8; 32])> {
+    images.modules().iter().zip(olean_fps).map(|(m, &olean_fp)| {
+        (m.ir_fingerprint(), olean_fp, m.cold_fingerprint().unwrap_or([0; 32]))
     }).collect()
 }
 
-fn full_key(images: &Images, regions: &[([Region; 3], Option<[Region; 3]>)]) -> blake3::Hash {
+fn full_key(images: &Images, olean_fps: &[[u8; 32]]) -> blake3::Hash {
     let mut h = blake3::Hasher::new();
     h.update(env!("LEAP_IMAGE_CACHE_ID").as_bytes());
     let mut name_buf = Vec::with_capacity(64);
-    for (i, (m, (parts, _))) in images.modules().iter().zip(regions).enumerate() {
+    for (i, (m, &olean_fp)) in images.modules().iter().zip(olean_fps).enumerate() {
         lean_rt::name::write_to_buf(images.module_name(i), &mut name_buf);
         h.update(&(name_buf.len() as u64).to_le_bytes());
         h.update(&name_buf);
-        h.update(&m.ir.fingerprint);
-        h.update(&parts[2].fingerprint);
+        h.update(&m.ir_fingerprint());
+        h.update(&olean_fp);
         h.update(&m.cold_fingerprint().unwrap_or([0; 32]));
     }
     h.finalize()
@@ -464,8 +481,8 @@ fn release_scan_pages_outside(parts: &[Region; 3], skip: Option<(usize, usize)>)
 pub(super) fn release_ir_pages_outside(images: &Images, skip: Option<(usize, usize)>) {
     for module in images.modules() {
         if module.ir_sig.is_none_or(|s| s.begin == s.base) {
-            if !in_span(&module.ir, skip) {
-                release_region(&module.ir);
+            if let Some(ir) = module.mapped_ir() && !in_span(&ir, skip) {
+                release_region(&ir);
             }
             if let Some(sig) = module.ir_sig
                 && !in_span(&sig, skip)
@@ -498,10 +515,14 @@ pub(super) fn release_entries_pages_outside(images: &Images, skip: Option<(usize
 /// Index the images' extension arrays from their startup cache (`super::startup_cache`, by the images and the code
 /// that reads them) or extend the longest matching prefix cache, and name the runtime's function directory cache next to it.
 fn populate(images: &mut Images) -> Result<(), lean_rt::region::Error> {
-    let regions: Vec<_> = (0..images.modules().len())
-        .map(|i| Ok::<_, lean_rt::region::Error>((images.olean(i)?, images.modules()[i].mapped_cold_olean())))
-        .collect::<Result<_, _>>()?;
-    let key = full_key(images, &regions);
+    let n = images.modules().len();
+    let olean_fps: Vec<[u8; 32]> = (0..n)
+        .map(|i| match images.modules()[i].olean_fingerprint() {
+            Some(fp) => Ok(fp),
+            None => Ok(images.olean(i)?[2].fingerprint),
+        })
+        .collect::<Result<_, lean_rt::region::Error>>()?;
+    let key = full_key(images, &olean_fps);
     let dir_name = lean_rt::native::hex(&key.as_bytes()[..16]);
     let mut search_dirs = vec![super::cache_dir().join("startup")];
     for bundled in crate::build::cache::bundled_startup_roots() {
@@ -518,27 +539,34 @@ fn populate(images: &mut Images) -> Result<(), lean_rt::region::Error> {
     for root in &search_dirs {
         let cand = root.join(&dir_name).join("olean-entries.bin");
         if let Ok(raw) = std::fs::read(&cand)
-            && let Some((raw_arc, dir_toc, ir_toc)) = decode_lazy(raw, key, images.modules().len())
+            && let Some((raw_arc, dir_toc, ir_toc)) = decode_lazy(raw, key, n)
         {
             images.set_lazy_entry_directory(raw_arc, dir_toc, ir_toc);
             return Ok(());
         }
     }
-    let ir_regions: Vec<_> = images.modules().iter().map(|m| (m.ir, m.ir_sig)).collect();
     let pkeys = images.compute_startup_prefix_keys(env!("LEAP_IMAGE_CACHE_ID"));
     images.startup_prefix_keys = pkeys.clone();
-    let fps = module_fingerprints(images, &regions);
+    let fps = module_fingerprints(images, &olean_fps);
     let (prefix_len, mut directory, mut ir_directory) = find_best_prefix(&search_dirs, &fps, &pkeys)
         .unwrap_or_else(|| (0, Directory::default(), Directory::default()));
-    if prefix_len < images.modules().len() {
-        let entry_bounds: Vec<([(usize, usize); 3], Option<[(usize, usize); 3]>)> = regions
+    if prefix_len < n {
+        // Only map `Section::Entries` and `Section::Ir` for the uncached suffix `prefix_len..n`; cached prefix
+        // modules keep their deferred sections unmapped until an extension query or IR lookup needs them.
+        let tail_regions: Vec<_> = (prefix_len..n)
+            .map(|i| Ok::<_, lean_rt::region::Error>((images.olean(i)?, images.modules()[i].mapped_cold_olean())))
+            .collect::<Result<_, _>>()?;
+        let tail_ir_regions: Vec<_> = (prefix_len..n)
+            .map(|i| (images.ir(i), images.modules()[i].ir_sig))
+            .collect();
+        let entry_bounds: Vec<([(usize, usize); 3], Option<[(usize, usize); 3]>)> = tail_regions
             .iter()
             .map(|(parts, cold)| {
                 let b = |ps: &[Region; 3]| ps.map(|r| (r.begin, r.size));
                 (b(parts), cold.as_ref().map(b))
             })
             .collect();
-        let ir_bounds: Vec<((usize, usize), Option<(usize, usize)>)> = ir_regions
+        let ir_bounds: Vec<((usize, usize), Option<(usize, usize)>)> = tail_ir_regions
             .iter()
             .map(|(ir, sig)| ((ir.begin, ir.size), sig.map(|s| (s.begin, s.size))))
             .collect();
@@ -549,8 +577,8 @@ fn populate(images: &mut Images) -> Result<(), lean_rt::region::Error> {
         const SLICE: usize = 8;
         const IO_WORKERS: usize = 32;
         let mut chunk_start = prefix_len;
-        while chunk_start < images.modules().len() {
-            let chunk_end = (chunk_start + CHUNK).min(images.modules().len());
+        while chunk_start < n {
+            let chunk_end = (chunk_start + CHUNK).min(n);
             let slices: Vec<std::ops::Range<usize>> = (chunk_start..chunk_end)
                 .step_by(SLICE)
                 .map(|s| s..(s + SLICE).min(chunk_end))
@@ -577,10 +605,11 @@ fn populate(images: &mut Images) -> Result<(), lean_rt::region::Error> {
                                         for (name, rows) in &scanned {
                                             let locations = sub_dir.entry(name.clone()).or_default();
                                             for &(i, arrays) in rows {
+                                                let rel = i - prefix_len;
                                                 for (side, array) in arrays.into_iter().enumerate() {
                                                     let Some(array) = array else { continue };
                                                     locations.push(
-                                                        Location::from_bounds(i, side == 1, &eb[i].0, eb[i].1.as_ref(), array.get().addr())
+                                                        Location::from_bounds(i, side == 1, &eb[rel].0, eb[rel].1.as_ref(), array.get().addr())
                                                             .ok_or_else(|| lean_rt::region::Error::Format(format!("extension {name} outside its compacted image")))?,
                                                     );
                                                 }
@@ -591,9 +620,10 @@ fn populate(images: &mut Images) -> Result<(), lean_rt::region::Error> {
                                         for (name, rows) in &ir_scanned {
                                             let locations = sub_ir_dir.entry(name.clone()).or_default();
                                             for &(i, arrays) in rows {
+                                                let rel = i - prefix_len;
                                                 let Some(array) = arrays[0] else { continue };
                                                 locations.push(
-                                                    Location::from_ir_bounds(i, ib[i].0, ib[i].1, array.get().addr())
+                                                    Location::from_ir_bounds(i, ib[rel].0, ib[rel].1, array.get().addr())
                                                         .ok_or_else(|| lean_rt::region::Error::Format(format!("IR extension {name} outside its compacted image")))?,
                                                 );
                                             }
@@ -623,13 +653,13 @@ fn populate(images: &mut Images) -> Result<(), lean_rt::region::Error> {
                 }
             }
             // Release scanned read-only pages of both module-system `.olean` parts and artifact `Section::Entries`/`ColdEntries`.
-            for (parts, cold) in &regions[chunk_start..chunk_end] {
+            for (parts, cold) in &tail_regions[chunk_start - prefix_len..chunk_end - prefix_len] {
                 release_scan_pages(parts);
                 if let Some(cold) = cold {
                     release_scan_pages(cold);
                 }
             }
-            for (ir, ir_sig) in &ir_regions[chunk_start..chunk_end] {
+            for (ir, ir_sig) in &tail_ir_regions[chunk_start - prefix_len..chunk_end - prefix_len] {
                 if ir_sig.is_none_or(|s| s.begin == s.base) {
                     release_region(ir);
                 }
@@ -643,15 +673,12 @@ fn populate(images: &mut Images) -> Result<(), lean_rt::region::Error> {
             .modules()
             .iter()
             .skip(prefix_len)
-            .filter_map(|m| m.ir.undisplaced_range())
+            .filter_map(|m| m.mapped_ir().and_then(|r| r.undisplaced_range()))
             .collect();
         let total_ir: usize = ir_ranges.iter().map(|r| r.size()).sum();
         if total_ir <= 512 << 20 {
             prefetch_regions(&ir_ranges);
         }
-    }
-    if let (Some(indices), Some(ir_indices)) = (resolve_directory(&directory, &regions), resolve_ir_directory(&ir_directory, &ir_regions)) {
-        images.set_entry_directory(indices, ir_indices);
     }
     let cached = CachedIndex {
         build_id: env!("LEAP_IMAGE_CACHE_ID").to_string(),
@@ -659,11 +686,14 @@ fn populate(images: &mut Images) -> Result<(), lean_rt::region::Error> {
         directory,
         ir_directory,
     };
-    let payload = encode_index(&cached);
+    let raw = encode_index_framed(&cached, key);
     // A pruning process may have removed the directory meanwhile: the next process then builds the index again.
-    match crate::env::replace_parts(path, &[key.as_bytes(), blake3::hash(&payload).as_bytes(), &payload]) {
+    match crate::env::replace_parts(path, &[&raw]) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         r => r?,
+    }
+    if let Some((raw_arc, dir_toc, ir_toc)) = decode_lazy(raw, key, n) {
+        images.set_lazy_entry_directory(raw_arc, dir_toc, ir_toc);
     }
     Ok(())
 }

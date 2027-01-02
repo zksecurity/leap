@@ -529,10 +529,10 @@ end Lean
         self.assertIn("UNREVIEWED dropped    leap/src/meta/msg_data.rs", r.stderr)
         self.assertIn("let clean_fix = msg.len();", r.stderr)
 
-    def test_dropped_ignores_clean_merges_cherry_picks_comments_tests_and_kernel(self):
+    def test_dropped_ignores_clean_merges_cherry_picks_comments_and_tests(self):
         self._setup_reviewed_436_and_437_branches()
 
-        # Cherry-pick fix onto 4.36 before merge; add a kernel file and a test file.
+        # Cherry-pick fix onto 4.36 before merge; add a test file.
         self.write(
             "leap/src/meta/msg_data.rs",
             "pub fn tactic_ex(msg: &str) -> String {\n"
@@ -544,9 +544,8 @@ end Lean
             "    #[test] fn t() { let _ = 1; }\n"
             "}\n",
         )
-        self.write("kernel/src/check.rs", "pub fn k() -> u32 { 36 }\n")
         self.write("leap/src/meta/msg_tests.rs", "fn t() { let _ = 36; }\n")
-        base_436 = self.commit("4.36 cherry-pick + kernel + tests")
+        base_436 = self.commit("4.36 cherry-pick + tests")
 
         self.git("checkout", "-q", "v437")
         self.write(
@@ -561,14 +560,13 @@ end Lean
             "    #[test] fn t() { let _ = 437; }\n"
             "}\n",
         )
-        self.write("kernel/src/check.rs", "pub fn k() -> u32 { 37 }\n")
         self.write("leap/src/meta/msg_tests.rs", "fn t() { let _ = 37; }\n")
-        c437 = self.commit("4.37 same fix + comment + cfg(test) + kernel + _tests.rs")
+        c437 = self.commit("4.37 same fix + comment + cfg(test) + _tests.rs")
 
         self.git("checkout", "-q", "main")
         subprocess.run(["git", "merge", "-q", "--no-commit", "--no-ff", c437], cwd=self.repo, capture_output=True)
         self.write("leap/lean-meta/lean-toolchain", "leanprover/lean4:v4.36.0\n")
-        # Keep 4.36's comment-free msg_data, 4.36's cfg(test), 4.36's kernel, and 4.36's _tests.rs.
+        # Keep 4.36's comment-free msg_data, 4.36's cfg(test), and 4.36's _tests.rs.
         self.write(
             "leap/src/meta/msg_data.rs",
             "pub fn tactic_ex(msg: &str) -> String {\n"
@@ -580,12 +578,63 @@ end Lean
             "    #[test] fn t() { let _ = 1; }\n"
             "}\n",
         )
-        self.write("kernel/src/check.rs", "pub fn k() -> u32 { 36 }\n")
         self.write("leap/src/meta/msg_tests.rs", "fn t() { let _ = 36; }\n")
-        merged = self.commit("merge keeping 4.36 kernel/tests/comments")
+        merged = self.commit("merge keeping 4.36 tests/comments")
 
         r = self.run_drift("check", base_436, merged, "--src-root", str(self.toolchains))
         self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_dropped_kernel_file_accepts_pending_and_only_reflags_on_foreign_change(self):
+        self._setup_reviewed_436_and_437_branches()
+
+        self.write("kernel/src/check.rs", "pub fn k() -> u32 { 36 }\n")
+        base_436 = self.commit("4.36 kernel")
+
+        self.git("checkout", "-q", "v437")
+        self.write("kernel/src/check.rs", "pub fn k() -> u32 { 37 }\n")
+        c437_1 = self.commit("4.37 kernel change 1")
+
+        self.git("checkout", "-q", "main")
+        subprocess.run(["git", "merge", "-q", "--no-commit", "--no-ff", c437_1], cwd=self.repo, capture_output=True)
+        self.write("leap/lean-meta/lean-toolchain", "leanprover/lean4:v4.36.0\n")
+        self.write("kernel/src/check.rs", "pub fn k() -> u32 { 36 }\n")
+        m1 = self.commit("merge 1 keeping 4.36 kernel")
+
+        r = self.run_drift("check", base_436, m1, "--src-root", str(self.toolchains))
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("UNREVIEWED dropped    kernel/src/check.rs", r.stderr)
+
+        # Kernel team records `pending #1770`.
+        row = next(l.strip() for l in r.stderr.splitlines() if "\tdropped\tkernel/src/check.rs\t" in l)
+        cur_tsv = (self.repo / "bench/gate/lean-drift.tsv").read_text()
+        self.write("bench/gate/lean-drift.tsv", cur_tsv + row.replace("<resolution>", "pending #1770") + "\n")
+        m1_reviewed = self.commit("record pending kernel row")
+        r = self.run_drift("check", base_436, m1_reviewed, "--src-root", str(self.toolchains))
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+        # Next merge without touching kernel/src/check.rs on v437 must NOT ask about it again.
+        self.git("checkout", "-q", "v437")
+        self.write("leap/src/meta/unrelated.rs", "pub fn u() -> u32 { 1 }\n")
+        c437_2 = self.commit("4.37 non-kernel change")
+        self.git("checkout", "-q", "main")
+        self.git("merge", "-q", "--no-commit", "--no-ff", c437_2)
+        self.write("leap/lean-meta/lean-toolchain", "leanprover/lean4:v4.36.0\n")
+        m2 = self.commit("merge 2 without kernel change")
+        r = self.run_drift("check", m1_reviewed, m2, "--src-root", str(self.toolchains))
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+        # Third merge where v437 changes kernel/src/check.rs again must flag STALE.
+        self.git("checkout", "-q", "v437")
+        self.write("kernel/src/check.rs", "pub fn k() -> u32 { 370 }\n")
+        c437_3 = self.commit("4.37 kernel change 2")
+        self.git("checkout", "-q", "main")
+        subprocess.run(["git", "merge", "-q", "--no-commit", "--no-ff", c437_3], cwd=self.repo, capture_output=True)
+        self.write("leap/lean-meta/lean-toolchain", "leanprover/lean4:v4.36.0\n")
+        self.write("kernel/src/check.rs", "pub fn k() -> u32 { 36 }\n")
+        m3 = self.commit("merge 3 keeping 4.36 kernel")
+        r = self.run_drift("check", m2, m3, "--src-root", str(self.toolchains))
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("STALE      dropped    kernel/src/check.rs", r.stderr)
 
     def test_dropped_two_merges_when_later_foreign_parent_removes_line(self):
         _, base_436 = self._setup_reviewed_436_and_437_branches()

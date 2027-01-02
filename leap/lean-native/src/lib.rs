@@ -46,9 +46,10 @@ pub fn build_env(images: &Images, image_hash: &dyn Fn(&str, &Path) -> Result<[u8
     let id = compiler_id();
     let bin = tools();
     let modules: Vec<(String, Ref<'_, lean_rt::views::Name>, std::path::PathBuf, (usize, usize), Vec<Ref<'_, IrDecl>>)> = images.modules().iter().enumerate().filter_map(|(i, m)| {
-        let decls: Vec<Ref<'_, IrDecl>> = Images::ir_decls(m)?.iter().collect();
+        let ir = images.ir(i);
+        let decls: Vec<Ref<'_, IrDecl>> = images.ir_decls(i)?.iter().collect();
         let name = images.module_name(i);
-        (!decls.is_empty()).then(|| (lean_rt::name::to_string(name), name, m.path.clone(), (m.ir.begin, m.ir.size), decls))
+        (!decls.is_empty()).then(|| (lean_rt::name::to_string(name), name, m.path.clone(), (ir.begin, ir.size), decls))
     }).collect();
     let exported = emit::exported(&modules.iter().map(|m| (m.4.clone(), m.3)).collect::<Vec<_>>(), &indirect);
     let layout = emit::Layout { profile, indirect, exported };
@@ -531,9 +532,9 @@ mod tests {
             rt.add_ir_decl(decl_u.borrow());
             rt.finish_imports();
             let mut src = |n: Ref<'_, Name>| match lean_rt::name::to_string(n).as_str() {
-                "ModA" => Some(ModuleSource::Image(Image { hash: img_a.2, begin: img_a.0, size: img_a.1 })),
-                "ModB" => Some(ModuleSource::Image(Image { hash: img_b.2, begin: img_b.0, size: img_b.1 })),
-                "ModUnused" => Some(ModuleSource::Image(Image { hash: img_u.2, begin: img_u.0, size: img_u.1 })),
+                "ModA" => Some(ModuleSource::Image(Image { hash: img_a.2, begin: img_a.0, size: img_a.1, module_idx: None })),
+                "ModB" => Some(ModuleSource::Image(Image { hash: img_b.2, begin: img_b.0, size: img_b.1, module_idx: None })),
+                "ModUnused" => Some(ModuleSource::Image(Image { hash: img_u.2, begin: img_u.0, size: img_u.1, module_idx: None })),
                 _ => None,
             };
             let loaded = rt.load_native(&lib, &mut src).expect("load_native");
@@ -597,6 +598,252 @@ mod tests {
         let res4 = rt4.call_values(f_pre, vec![lean_rt::typed::Value::Obj(Obj::scalar(0))]).unwrap();
         assert_eq!(res4.borrow().str(), "precompiled-lazy");
         assert_eq!(rt4.initialized_native_tables(), 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Compact a single-declaration IR `ModuleData` into `path`, returning its content hash and bytes length.
+    fn compact_ir_module_data(decl: Obj<IrDecl>, base: usize, path: &Path) -> ([u8; 32], usize) {
+        let empty = Obj::array(std::iter::empty());
+        let decls = Obj::array([decl.erase()].into_iter());
+        let ext_pair = Obj::ctor(0, [Obj::<Name>::of_str("Lean.IR.declMapExt").erase(), decls], 0);
+        let entries = Obj::array([ext_pair].into_iter());
+        let mdata = Obj::ctor(
+            0,
+            [
+                empty.borrow().to_owned(),
+                empty.borrow().to_owned(),
+                empty.borrow().to_owned(),
+                empty,
+                entries,
+                Obj::scalar(0),
+                Obj::scalar(0),
+            ],
+            1,
+        );
+        let compacted = lean_rt::region::compact(mdata.borrow(), base, &mut |_| Err("unexpected external".into()))
+            .expect("compact IR ModuleData");
+        let hash = *blake3::hash(&compacted.bytes).as_bytes();
+        let len = compacted.bytes.len();
+        std::fs::write(path, &compacted.bytes).unwrap();
+        (hash, len)
+    }
+
+    /// Exercises `ModuleSource::Image` with `begin: 0, size: 0, module_idx: Some(idx)` over
+    /// `ProvidedIr::Deferred` modules:
+    /// - 0 IR sections are mapped at `load_native`
+    /// - calling `DefA.entry` (no `l.kind == 2` literals, callee `Name` in image -> `SlotName::Image`)
+    ///   maps `DefA` inside `resolve_slot` and calls `DefB.leaf`
+    /// - `DefB.leaf` (embedded `Str` literal in image -> `l.kind == 2`) maps `DefB` inside `ensure_table_with`
+    /// - `DefUnused` stays unmapped
+    /// - `native_ran()` (profiled build) reads names from deferred modules cleanly
+    /// - fallback address lookup (`lookup_image_native_at` after `replace_ir_decl` marks `DefB.leaf`
+    ///   changed) finds `DefB` via `deferred_ranges` instead of falling back to the interpreter.
+    #[test]
+    fn deferred_image_native_maps_ir_on_first_use_for_lits_slots_and_fallback_lookup() {
+        use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
+
+        let dir = std::env::temp_dir().join(format!("leap-deferred-native-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("work")).unwrap();
+
+        let p_a = dir.join("def_a.ir");
+        let p_b = dir.join("def_b.ir");
+        let p_u = dir.join("def_u.ir");
+        let (h_a, len_a) = compact_ir_module_data(mk_decl_call("DefA.entry", "DefB.leaf"), 0x2000_0000_0000, &p_a);
+        let (h_b, len_b) = compact_ir_module_data(mk_decl_str_lit("DefB.leaf", "deferred-embedded-lit"), 0x2000_1000_0000, &p_b);
+        let (h_u, len_u) = compact_ir_module_data(mk_decl_str_lit("DefUnused.leaf", "never-mapped"), 0x2000_2000_0000, &p_u);
+
+        let map_reg = |path: &Path, len: usize, hash: &[u8; 32]| {
+            let f = std::fs::File::open(path).unwrap();
+            lean_rt::region::map_section(path, &f, 0, len, hash).unwrap()
+        };
+        let extract_decl = |reg: lean_rt::region::Region| -> Ref<'static, IrDecl> {
+            let entries = reg.root().field(lean_rt::region::module_data::ENTRIES);
+            entries.array_get(0).field(1).array_get(0).downcast::<IrDecl>().unwrap()
+        };
+
+        let compile_reg_a = map_reg(&p_a, len_a, &h_a);
+        let compile_reg_b = map_reg(&p_b, len_b, &h_b);
+        let compile_reg_u = map_reg(&p_u, len_u, &h_u);
+        let layout = emit::Layout {
+            profile: true,
+            indirect: Default::default(),
+            exported: Default::default(),
+        };
+        let bin = tools();
+        let mods = [
+            ("DefA", "leap_desc_def_a", (compile_reg_a.begin, compile_reg_a.size, compile_reg_a.fingerprint), extract_decl(compile_reg_a)),
+            ("DefB", "leap_desc_def_b", (compile_reg_b.begin, compile_reg_b.size, compile_reg_b.fingerprint), extract_decl(compile_reg_b)),
+            ("DefUnused", "leap_desc_def_u", (compile_reg_u.begin, compile_reg_u.size, compile_reg_u.fingerprint), extract_decl(compile_reg_u)),
+        ];
+        let mut objects = Vec::new();
+        let mut symbols = Vec::new();
+        let mut all_prims = std::collections::BTreeSet::new();
+        for (mname, sym, (begin, size, hash), decl) in mods {
+            let emitted = emit::emit_module(
+                Obj::<Name>::of_str(mname).borrow(),
+                &hash,
+                emit::Source::Image(begin, size),
+                &[decl],
+                sym,
+                &layout,
+            );
+            if mname == "DefB" {
+                assert!(emitted.ll.contains("i64 2, i64 0, i64 "), "expected DefB to emit a kind==2 image literal");
+            }
+            all_prims.extend(emitted.prims);
+            let ll_path = dir.join("work").join(format!("{sym}.ll"));
+            let obj_path = dir.join("work").join(format!("{sym}.o"));
+            std::fs::write(&ll_path, emitted.ll).unwrap();
+            compile(&bin, &ll_path, &obj_path, false).unwrap();
+            objects.push(obj_path);
+            symbols.push(sym.to_owned());
+        }
+        let prims: Vec<(String, String)> = all_prims.into_iter().collect();
+        let lib = dir.join("test_deferred.so");
+        link(&bin, &dir.join("work"), &symbols, &prims, &objects, &lib, false).unwrap();
+
+        let ir_cache = dir.join("startup").join("ir-functions.bin");
+        std::fs::create_dir_all(ir_cache.parent().unwrap()).unwrap();
+        let empty_imports = lean_rt::obj::Persistent::empty_array();
+        let make_images = |count_a: Arc<AtomicUsize>, count_b: Arc<AtomicUsize>, count_u: Arc<AtomicUsize>| {
+            let specs = [
+                ("DefA", p_a.clone(), len_a, h_a, count_a),
+                ("DefB", p_b.clone(), len_b, h_b, count_b),
+                ("DefUnused", p_u.clone(), len_u, h_u, count_u),
+            ];
+            let roots = [
+                Obj::<Name>::of_str("DefA").persist(),
+                Obj::<Name>::of_str("DefB").persist(),
+                Obj::<Name>::of_str("DefUnused").persist(),
+            ];
+            let mut im = lean_rt::images::Images::imported_by_name(Vec::new(), &roots, &mut |n| {
+                let text = lean_rt::name::to_string(n);
+                let (_, path, len, hash, counter) = specs.iter().find(|s| s.0 == text)?;
+                let path = path.clone();
+                let len = *len;
+                let hash = *hash;
+                let counter = Arc::clone(counter);
+                let fp = lean_rt::region::section_fingerprint(&hash);
+                let olean_path = path.clone();
+                Some(lean_rt::images::Provided {
+                    ir: Some(lean_rt::images::ProvidedIr::Deferred(lean_rt::images::DeferredIr {
+                        fingerprint: fp,
+                        imports: empty_imports,
+                        map: Box::new(move || {
+                            counter.fetch_add(1, Ordering::Relaxed);
+                            let f = std::fs::File::open(&path).unwrap();
+                            lean_rt::region::map_section(&path, &f, 0, len, &hash).unwrap()
+                        }),
+                    })),
+                    olean: lean_rt::images::ProvidedOlean::Deferred(lean_rt::images::DeferredOlean {
+                        fingerprint: fp,
+                        map: Box::new(move || {
+                            let f = std::fs::File::open(&olean_path).unwrap();
+                            let r = lean_rt::region::map_section(&olean_path, &f, 0, len, &hash).unwrap();
+                            [r, r, r]
+                        }),
+                    }),
+                    cold_olean: None,
+                    is_module: false,
+                    path: p_a.clone(),
+                })
+            })
+            .unwrap();
+            let mut h = blake3::Hasher::new();
+            for m in im.modules() {
+                h.update(&m.ir_fingerprint());
+            }
+            im.registration_cache = Some((ir_cache.clone(), h.finalize()));
+            im
+        };
+
+        // Pass 1 (cold): publishes `ir-functions.bin`.
+        {
+            let im = make_images(Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+            let (_rt_cold, _im_cold) = lean_rt::load::load(TestHost, im, &[], |_| {}).unwrap();
+            assert!(ir_cache.exists(), "cold load must publish ir-functions.bin");
+        }
+
+        // Pass 2 (warm): restores `MappedRows` with 0 IR sections mapped.
+        let ca = Arc::new(AtomicUsize::new(0));
+        let cb = Arc::new(AtomicUsize::new(0));
+        let cu = Arc::new(AtomicUsize::new(0));
+        let im = make_images(Arc::clone(&ca), Arc::clone(&cb), Arc::clone(&cu));
+        let (mut rt, im) = lean_rt::load::load(TestHost, im, &[], |_| {}).unwrap();
+        assert_eq!((ca.load(Ordering::Relaxed), cb.load(Ordering::Relaxed), cu.load(Ordering::Relaxed)), (0, 0, 0));
+
+        let by_name: std::collections::HashMap<String, (usize, [u8; 32])> = im
+            .modules()
+            .iter()
+            .enumerate()
+            .map(|(i, m)| (lean_rt::name::to_string(m.name), (i, m.ir_fingerprint())))
+            .collect();
+        let loaded = rt
+            .load_native(&lib, &mut |n| {
+                let &(idx, fp) = by_name.get(&lean_rt::name::to_string(n))?;
+                Some(ModuleSource::Image(Image {
+                    hash: fp,
+                    begin: 0,
+                    size: 0,
+                    module_idx: Some(idx),
+                }))
+            })
+            .expect("load_native deferred");
+        assert_eq!(loaded.modules, 3);
+        assert_eq!(loaded.functions, 3);
+        assert_eq!(rt.initialized_native_tables(), 0);
+        assert_eq!(
+            (ca.load(Ordering::Relaxed), cb.load(Ordering::Relaxed), cu.load(Ordering::Relaxed)),
+            (0, 0, 0),
+            "load_native must not map deferred IR sections",
+        );
+
+        // Enter `DefA.entry` through a native `Source::Declarations` wrapper so neither `call_values`
+        // nor bytecode preparation materializes chunk 0 of `MappedRows`; `DefA` and `DefB` must only
+        // be mapped on demand by native slot/table initialization while `DefUnused` stays unmapped.
+        let decl_go = mk_decl_call("DefHarness.go", "DefA.entry");
+        let go_content = [7u8; 32];
+        let go_code = module_code(Obj::<Name>::of_str("DefHarness").borrow(), &[decl_go.borrow()], go_content, Default::default());
+        let go_lib = dir.join("test_def_harness.so");
+        for folder in folders(&dir.join("go_work")) { std::fs::create_dir_all(folder).unwrap(); }
+        build_module(&go_code, &dir.join("go_work"), &go_lib).unwrap();
+        rt.add_ir_decl(decl_go.borrow());
+        let go_decls = [decl_go.borrow()];
+        rt.load_native(&go_lib, &mut |n| {
+            (lean_rt::name::to_string(n) == "DefHarness").then_some(ModuleSource::Declarations {
+                content: go_content,
+                decls: &go_decls,
+            })
+        })
+        .expect("load_native harness");
+        assert_eq!((ca.load(Ordering::Relaxed), cb.load(Ordering::Relaxed), cu.load(Ordering::Relaxed)), (0, 0, 0));
+
+        let f_go = rt.fun_id_of(Obj::<Name>::of_str("DefHarness.go").borrow());
+        let res = rt.call_values(f_go, vec![lean_rt::typed::Value::Obj(Obj::scalar(0))]).unwrap();
+        assert_eq!(res.borrow().str(), "deferred-embedded-lit");
+        assert_eq!(ca.load(Ordering::Relaxed), 1, "DefA mapped on demand via resolve_slot(SlotName::Image)");
+        assert_eq!(cb.load(Ordering::Relaxed), 1, "DefB mapped on demand via ensure_table_with(l.kind == 2)");
+        assert_eq!(cu.load(Ordering::Relaxed), 0, "DefUnused must stay unmapped");
+        assert!(im.modules()[by_name["DefUnused"].0].mapped_ir().is_none());
+        assert!(rt.ran_from_ir().is_empty(), "DefHarness, DefA, and DefB must have run natively");
+
+        // `native_ran()` reads names from deferred modules without panicking.
+        let mut ran = rt.native_ran();
+        ran.sort();
+        assert_eq!(ran, vec!["DefA.entry", "DefB.leaf"]);
+
+        // Fallback address lookup (`lookup_image_native_at` -> `deferred_ranges`): replacing `DefB.leaf`
+        // with its exact mapped IR declaration marks it `changed` (bypassing `quick_decl_location`),
+        // so calling it again must still find native code through `deferred_ranges` and not run from IR.
+        let idx_b = by_name["DefB"].0;
+        let decl_b_mapped = extract_decl(im.ir(idx_b));
+        rt.replace_ir_decl(decl_b_mapped);
+        let f_leaf = rt.fun_id_of(Obj::<Name>::of_str("DefB.leaf").borrow());
+        let res_b = rt.call_values(f_leaf, vec![lean_rt::typed::Value::Obj(Obj::scalar(0))]).unwrap();
+        assert_eq!(res_b.borrow().str(), "deferred-embedded-lit");
+        assert!(rt.ran_from_ir().is_empty(), "fallback lookup_image_native_at must resolve DefB natively");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -692,8 +939,8 @@ mod tests {
         rt.add_ir_decl(bad_hash.borrow());
         rt.finish_imports();
         let mut src = |n: Ref<'_, Name>| match lean_rt::name::to_string(n).as_str() {
-            "ModA" => Some(ModuleSource::Image(Image { hash: img_a.2, begin: img_a.0, size: img_a.1 })),
-            "ModB" => Some(ModuleSource::Image(Image { hash: img_b.2, begin: img_b.0, size: img_b.1 })),
+            "ModA" => Some(ModuleSource::Image(Image { hash: img_a.2, begin: img_a.0, size: img_a.1, module_idx: None })),
+            "ModB" => Some(ModuleSource::Image(Image { hash: img_b.2, begin: img_b.0, size: img_b.1, module_idx: None })),
             _ => None,
         };
         let err1 = rt.load_native(&lib, &mut src).expect_err("incompatible callee inline prim must be rejected");
@@ -790,8 +1037,8 @@ mod tests {
                     rt.add_ir_decl(decl_b.borrow());
                     rt.finish_imports();
                     let mut src = |n: Ref<'_, Name>| match lean_rt::name::to_string(n).as_str() {
-                        "ModMT" => Some(ModuleSource::Image(Image { hash: img_a.2, begin: img_a.0, size: img_a.1 })),
-                        "ModMTLeaf" => Some(ModuleSource::Image(Image { hash: img_b.2, begin: img_b.0, size: img_b.1 })),
+                        "ModMT" => Some(ModuleSource::Image(Image { hash: img_a.2, begin: img_a.0, size: img_a.1, module_idx: None })),
+                        "ModMTLeaf" => Some(ModuleSource::Image(Image { hash: img_b.2, begin: img_b.0, size: img_b.1, module_idx: None })),
                         _ => None,
                     };
                     rt.load_native(lib1, &mut src).unwrap();
@@ -812,8 +1059,8 @@ mod tests {
         rt.add_ir_decl(decl_late.borrow());
         rt.finish_imports();
         let mut src1 = |n: Ref<'_, Name>| match lean_rt::name::to_string(n).as_str() {
-            "ModMT" => Some(ModuleSource::Image(Image { hash: img_a.2, begin: img_a.0, size: img_a.1 })),
-            "ModMTLeaf" => Some(ModuleSource::Image(Image { hash: img_b.2, begin: img_b.0, size: img_b.1 })),
+            "ModMT" => Some(ModuleSource::Image(Image { hash: img_a.2, begin: img_a.0, size: img_a.1, module_idx: None })),
+            "ModMTLeaf" => Some(ModuleSource::Image(Image { hash: img_b.2, begin: img_b.0, size: img_b.1, module_idx: None })),
             _ => None,
         };
         rt.load_native(&lib1, &mut src1).unwrap();
@@ -821,7 +1068,7 @@ mod tests {
         rt.begin_learning();
         // Load `lib2` AFTER `begin_learning()`.
         let mut src2 = |n: Ref<'_, Name>| match lean_rt::name::to_string(n).as_str() {
-            "ModLate" => Some(ModuleSource::Image(Image { hash: img_late.2, begin: img_late.0, size: img_late.1 })),
+            "ModLate" => Some(ModuleSource::Image(Image { hash: img_late.2, begin: img_late.0, size: img_late.1, module_idx: None })),
             _ => None,
         };
         rt.load_native(&lib2, &mut src2).unwrap();
@@ -954,8 +1201,8 @@ mod tests {
             rt.add_ir_decl(decl_pap_v1.borrow());
             rt.finish_imports();
             let mut src = |n: Ref<'_, Name>| match lean_rt::name::to_string(n).as_str() {
-                "ModConstCaller" => Some(ModuleSource::Image(Image { hash: img_c.2, begin: img_c.0, size: img_c.1 })),
-                "ModPapCaller" => Some(ModuleSource::Image(Image { hash: img_p.2, begin: img_p.0, size: img_p.1 })),
+                "ModConstCaller" => Some(ModuleSource::Image(Image { hash: img_c.2, begin: img_c.0, size: img_c.1, module_idx: None })),
+                "ModPapCaller" => Some(ModuleSource::Image(Image { hash: img_p.2, begin: img_p.0, size: img_p.1, module_idx: None })),
                 _ => None,
             };
             rt.load_native(&lib, &mut src).unwrap();
@@ -1092,7 +1339,7 @@ mod tests {
         }
         rt.finish_imports();
         let mut src = |n: Ref<'_, Name>| match lean_rt::name::to_string(n).as_str() {
-            "ModIntStr" => Some(ModuleSource::Image(Image { hash: img.2, begin: img.0, size: img.1 })),
+            "ModIntStr" => Some(ModuleSource::Image(Image { hash: img.2, begin: img.0, size: img.1, module_idx: None })),
             _ => None,
         };
         rt.load_native(&lib, &mut src).unwrap();
@@ -1355,7 +1602,7 @@ mod tests {
         }
         rt.finish_imports();
         let mut src = |n: Ref<'_, Name>| match lean_rt::name::to_string(n).as_str() {
-            "ModExprOps" => Some(ModuleSource::Image(Image { hash: img.2, begin: img.0, size: img.1 })),
+            "ModExprOps" => Some(ModuleSource::Image(Image { hash: img.2, begin: img.0, size: img.1, module_idx: None })),
             _ => None,
         };
         rt.load_native(&lib, &mut src).expect("all 12 Expr prim rules must verify");
@@ -1814,7 +2061,7 @@ mod tests {
         }
         rt.finish_imports();
         let mut src = |n: Ref<'_, Name>| match lean_rt::name::to_string(n).as_str() {
-            "ModArrayOps" => Some(ModuleSource::Image(Image { hash: img.2, begin: img.0, size: img.1 })),
+            "ModArrayOps" => Some(ModuleSource::Image(Image { hash: img.2, begin: img.0, size: img.1, module_idx: None })),
             _ => None,
         };
         rt.load_native(&lib, &mut src).unwrap();
