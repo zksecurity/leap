@@ -1424,6 +1424,8 @@ trait SessionBackend {
     }
     fn dispatch_request(&mut self, id: &RequestId, method: &str, params_json: &str) -> Result<String, String>;
     fn finish_run() {}
+    /// Free some of what edits took back. Whether there was any.
+    fn free_taken_back(&mut self) -> bool { false }
     fn release_memory() {}
     fn log_stats(&self, _uri: &str, _version: i64, _reused: usize, _elaborated: usize, _resubmitted: usize) {}
 }
@@ -1509,6 +1511,10 @@ impl SessionBackend for LspSession {
 
     fn finish_run() {
         crate::elab::lean_meta::finish_run::<crate::meta::Meta>();
+    }
+
+    fn free_taken_back(&mut self) -> bool {
+        LspSession::free_taken_back(self)
     }
 
     fn release_memory() {
@@ -2229,6 +2235,7 @@ fn serve_with<S: SessionBackend>(l: Loop, mut session: Option<S>) -> i32 {
                 continue;
             }
             if pending_memory_release {
+                if session.as_mut().is_some_and(|s| s.free_taken_back()) { continue; }
                 pending_memory_release = false;
                 S::release_memory();
                 continue;

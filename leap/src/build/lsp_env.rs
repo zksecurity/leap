@@ -228,9 +228,11 @@ pub(crate) struct LspSession {
     parser_entries: Vec<(Option<Name>, ParserEntry)>,
     registered_parser_decls: Vec<Name>,
     snapshots: Vec<CommandSnapshot>,
-    /// Snapshots an edit took back. Freeing the info trees of a long file takes longer than elaborating a short proof, so
-    /// [`Self::push_snapshot`] frees them bit by bit.
+    /// Snapshots that edits took back, the oldest first. Freeing the info trees of a long file takes a while, which
+    /// nobody waits for once the new pass is done ([`Self::free_taken_back`]).
     discarded: Vec<CommandSnapshot>,
+    /// How many of `discarded` are of edits before the last one: these are freed during its pass.
+    overdue: usize,
     /// Whether what else the snapshots of `discarded` held is still to be reclaimed once they are gone.
     collect_taken_back: bool,
     header_key: ParsedHeaderKey,
@@ -1609,6 +1611,7 @@ impl LspSession {
             registered_parser_decls: Vec::new(),
             snapshots: vec![snap0],
             discarded: Vec::new(),
+            overdue: 0,
             collect_taken_back: false,
             header_key,
             header_end,
@@ -1669,6 +1672,7 @@ impl LspSession {
                 snap.prepared_snap = None;
             }
         }
+        self.overdue = self.discarded.len();
         self.discarded.extend(self.snapshots.drain(keep + 1..));
         self.cached_doc = None;
         let snap = &self.snapshots[keep];
@@ -1781,11 +1785,22 @@ impl LspSession {
         ElaborateOutcome::Cancelled { valid_end, interrupted_request }
     }
 
-    /// Keep a command's snapshot, and free some of those an edit took back. A snapshot is taken back at most once for each
-    /// time it is kept, so freeing more than one here bounds them, however the elaboration ends.
+    /// Keep a command's snapshot, and free some of those that edits before the last one took back. A snapshot is taken back
+    /// at most once for each time it is kept, so freeing more than one here bounds them, however often edits come.
     fn push_snapshot(&mut self, snap: CommandSnapshot) {
         self.snapshots.push(snap);
-        self.discarded.truncate(self.discarded.len().saturating_sub(4));
+        let n = self.overdue.min(4);
+        self.discarded.drain(..n);
+        self.overdue -= n;
+    }
+
+    /// Free some of what edits took back, while nothing waits. Whether there was any.
+    pub(crate) fn free_taken_back(&mut self) -> bool {
+        if self.discarded.is_empty() && !self.collect_taken_back { return false; }
+        self.discarded.drain(..self.discarded.len().min(16));
+        self.overdue = self.overdue.min(self.discarded.len());
+        if self.discarded.is_empty() && std::mem::take(&mut self.collect_taken_back) { lean_meta::collect_taken_back(&mut self.cx.e); }
+        true
     }
 
     pub(crate) fn kernel_failure(&self) -> Option<&str> {
@@ -2921,8 +2936,6 @@ impl LspSession {
                 t_save_snap_ns / 1_000_000,
             );
         }
-        self.discarded.clear();
-        if std::mem::take(&mut self.collect_taken_back) { lean_meta::collect_taken_back(&mut self.cx.e); }
         self.last_text = new_text.to_owned();
         self.doc_complete = true;
         self.cached_doc = None;
