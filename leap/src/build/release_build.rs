@@ -7,6 +7,7 @@
 
 use std::fs::{self, File};
 use std::io::{self, Read};
+use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
@@ -27,9 +28,13 @@ pub(crate) struct ReleaseBuild {
     pub url: Result<String, String>,
 }
 
-/// The most that an archive may hold: far more than any package's build.
-const MOST_BYTES: u64 = 64 << 30;
-const MOST_ENTRIES: usize = 4_000_000;
+/// The most that an archive may be, compressed and not, in bytes, and the most files and directories it may have: several times the
+/// largest package's.
+const MOST_COMPRESSED: u64 = 4 << 30;
+const MOST_BYTES: u64 = 16 << 30;
+const MOST_ENTRIES: usize = 1_000_000;
+/// The most bytes that an entry's long name or its other attributes may have.
+const MOST_ATTRIBUTES: u64 = 1 << 20;
 
 /// Whether the configuration of the package in `dir` can ask for its release build: whether it names the setting. One whose configuration
 /// file is none of Lake's own two is taken to.
@@ -50,9 +55,14 @@ impl ReleaseBuild {
         if self.build_dir.symlink_metadata().is_ok() { return Ok(()); }
         // Of a process that was killed.
         let staging = parent.join("leap-release-build");
-        if staging.symlink_metadata().is_ok() { fs::remove_dir_all(&staging).map_err(|e| at(&staging, e))?; }
-        let made = self.stage(url, &staging)
-            .and_then(|content| fs::rename(&content, &self.build_dir).map_err(|e| at(&self.build_dir, e)));
+        if let Ok(left) = staging.symlink_metadata() {
+            if left.is_dir() { fs::remove_dir_all(&staging) } else { fs::remove_file(&staging) }.map_err(|e| at(&staging, e))?;
+        }
+        let made = self.stage(url, &staging).and_then(|content| match leap_sys::fs::rename_if_new(&content, &self.build_dir) {
+            // A build directory that stock Lake made meanwhile, which knows nothing of the lock, is its own.
+            Ok(()) | Err(libc::EEXIST | libc::ENOTEMPTY) => Ok(()),
+            Err(e) => Err(at(&self.build_dir, io::Error::from_raw_os_error(e))),
+        });
         let _ = fs::remove_dir_all(&staging);
         made
     }
@@ -61,14 +71,19 @@ impl ReleaseBuild {
     fn stage(&self, url: &str, staging: &Path) -> Result<PathBuf, String> {
         let (archive, content) = (staging.join("archive"), staging.join("content"));
         fs::create_dir(staging).and_then(|()| fs::create_dir(&content)).map_err(|e| format!("{}: {e}", staging.display()))?;
-        let out = curl().args(["--silent", "--fail", "--retry", "3", "--output"]).arg(&archive).args(["--", url])
-            .stdin(Stdio::null()).output().map_err(|e| format!("curl: {e}"))?;
+        // By HTTPS alone, as nothing else tells whose the archive is, but for a server of this machine's own. What brings nearly nothing is
+        // given up, and so is a server that says to come back much later.
+        let scheme = if url.starts_with("http://127.0.0.1:") { "=http" } else { "=https" };
+        let out = curl().args(["--proto", scheme, "--proto-redir", scheme, "--speed-limit", "5000", "--speed-time", super::partial::stalled_after(),
+                "--max-filesize", &MOST_COMPRESSED.to_string(), "--silent", "--fail", "--retry", "3", "--retry-max-time", "60", "--output"])
+            .arg(&archive).args(["--", url]).stdin(Stdio::null()).output().map_err(|e| format!("curl: {e}"))?;
         if !out.status.success() { return Err(format!("{url}: {} ({})", String::from_utf8_lossy(&out.stderr).trim(), out.status)); }
-        let compressed = File::open(&archive).map_err(|e| format!("{}: {e}", archive.display()))?;
+        // Its space is free again when it is unpacked, however this process ends.
+        let compressed = File::open(&archive).and_then(|file| fs::remove_file(&archive).map(|()| file)).map_err(|e| format!("{}: {e}", archive.display()))?;
         let mut gzip = std::process::Command::new("gzip").args(["--decompress", "--stdout"]).stdin(compressed).stdout(Stdio::piped())
             .stderr(Stdio::null()).spawn().map_err(|e| format!("gzip: {e}"))?;
         let unpacked = unpack(gzip.stdout.take().expect("gzip's output"), &content);
-        // One that the unpacking gave up on ends on its closed output.
+        if unpacked.is_err() { let _ = gzip.kill(); }
         let status = gzip.wait().map_err(|e| format!("gzip: {e}"))?;
         unpacked.map_err(|e| format!("{url}: {e}"))?;
         if !status.success() { return Err(format!("{url}: gzip: {status}")); }
@@ -76,46 +91,87 @@ impl ReleaseBuild {
     }
 }
 
-/// Unpack the tar archive `input` into the empty directory `dest`: its directories and regular files, each once and below `dest`. An archive
-/// with anything else in it, as a link, is refused. A file keeps its time, as of `tar`, and of its mode whether it is a program.
+/// The first `left` bytes of `input`, and an error if it has more.
+struct Within<R> { input: R, left: u64 }
+
+impl<R: Read> Read for Within<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.input.read(buf)?;
+        self.left = self.left.checked_sub(n as u64).ok_or_else(|| invalid("it is too large".into()))?;
+        Ok(n)
+    }
+}
+
+fn invalid(why: String) -> io::Error { io::Error::new(io::ErrorKind::InvalidData, why) }
+
+/// Unpack the tar archive `input` into the empty directory `dest`: its directories and regular files, each file once and below `dest`. An
+/// archive with anything else in it, as a link, is refused. A file keeps its time, as of `tar`, and of its mode whether it is a program.
+///
+/// The entries are read as they are in the archive (`raw`): the `tar` crate would read an entry's long name, its attributes and the map of a
+/// sparse file into memory, however large.
 fn unpack(input: impl Read, dest: &Path) -> io::Result<()> {
-    let refused = |path: &Path, why: &str| io::Error::new(io::ErrorKind::InvalidData, format!("its entry {} {why}", path.display()));
-    let mut archive = tar::Archive::new(input);
-    let (mut bytes, mut entries) = (0u64, 0usize);
-    for entry in archive.entries()? {
+    let mut archive = tar::Archive::new(Within { input, left: MOST_BYTES });
+    let mut entries = 0usize;
+    // What the archive says of the next entry before it.
+    let mut long_name: Option<Vec<u8>> = None;
+    for entry in archive.entries()?.raw(true) {
         let mut entry = entry?;
-        let named = entry.path()?.into_owned();
+        entries += 1;
+        if entries > MOST_ENTRIES { return Err(invalid("it has too many entries".into())); }
+        let kind = entry.header().entry_type();
+        if kind.is_gnu_longname() || kind.is_pax_local_extensions() {
+            if entry.size() > MOST_ATTRIBUTES { return Err(invalid("an entry's name is too long".into())); }
+            let mut text = Vec::new();
+            entry.read_to_end(&mut text)?;
+            if kind.is_gnu_longname() {
+                if text.last() == Some(&0) { text.pop(); }
+                long_name = Some(text);
+            } else {
+                for attribute in tar::PaxExtensions::new(&text) {
+                    let attribute = attribute?;
+                    match attribute.key_bytes() {
+                        b"path" => long_name = Some(attribute.value_bytes().to_vec()),
+                        b"size" => return Err(invalid("an entry has a size beside its own".into())),
+                        _ => {}
+                    }
+                }
+            }
+            continue;
+        }
+        // Of the archive as a whole, such as the commit it was made from.
+        if kind.is_pax_global_extensions() { continue; }
+        let named = match long_name.take() {
+            Some(name) => PathBuf::from(std::ffi::OsString::from_vec(name)),
+            None => entry.path()?.into_owned(),
+        };
+        let refused = |why: &str| invalid(format!("its entry {} {why}", named.display()));
         let mut path = PathBuf::new();
         for part in named.components() {
             match part {
                 Component::Normal(part) => path.push(part),
                 Component::CurDir => {}
-                _ => return Err(refused(&named, "is not below the build directory")),
+                _ => return Err(refused("is not below the build directory")),
             }
         }
-        bytes = bytes.saturating_add(entry.size());
-        entries += 1;
-        if bytes > MOST_BYTES || entries > MOST_ENTRIES { return Err(refused(&named, "is one too many: the archive is too large")); }
-        let kind = entry.header().entry_type();
         // Each directory above it is one that was made here: nothing here is a link.
         let out = dest.join(&path);
         if kind.is_dir() {
             fs::create_dir_all(&out)?;
         } else if kind.is_file() {
-            let parent = path.parent().ok_or_else(|| refused(&named, "has no name"))?;
+            let parent = path.parent().ok_or_else(|| refused("has no name"))?;
             fs::create_dir_all(dest.join(parent))?;
             let header = entry.header();
             let (program, time) = (header.mode()? & 0o100 != 0, header.mtime()?);
             let mut file = File::options().write(true).create_new(true).mode(if program { 0o755 } else { 0o644 }).open(&out)?;
-            if io::copy(&mut entry, &mut file)? != entry.size() { return Err(refused(&named, "is cut short")); }
+            if io::copy(&mut entry, &mut file)? != entry.size() { return Err(refused("is cut short")); }
             if let Some(time) = std::time::UNIX_EPOCH.checked_add(std::time::Duration::from_secs(time)) { file.set_modified(time)?; }
         } else {
-            return Err(refused(&named, "is neither a file nor a directory"));
+            return Err(refused("is neither a file nor a directory"));
         }
     }
     // What follows the archive's end is read, so that its compression is checked to the end.
     io::copy(&mut archive.into_inner(), &mut io::sink())?;
-    if entries == 0 { return Err(io::Error::new(io::ErrorKind::InvalidData, "it is empty")); }
+    if entries == 0 { return Err(invalid("it is empty".into())); }
     Ok(())
 }
 
@@ -201,6 +257,60 @@ mod tests {
         assert!(unpack(&whole[..2000], &dir.0).is_err());
     }
 
+    #[test]
+    fn a_long_name_is_read_as_the_archive_has_it_and_held_to_the_same_rules() {
+        const LONG: tar::EntryType = tar::EntryType::GNULongName;
+        const PAX: tar::EntryType = tar::EntryType::XHeader;
+        let long = format!("lib/{}/A.olean", "a".repeat(120));
+        let pax = |key: &str, value: &str| {
+            let rest = format!(" {key}={value}\n");
+            let len = (1..).find(|len: &usize| len.to_string().len() + rest.len() == *len).unwrap();
+            format!("{len}{rest}").into_bytes()
+        };
+        for (name, entries) in [
+            ("gnu", vec![("././@LongLink", LONG, "", 0o644, [long.as_bytes(), b"\0"].concat()), ("short", FILE, "", 0o644, b"x".to_vec())]),
+            ("pax", vec![("global", tar::EntryType::XGlobalHeader, "", 0o644, pax("comment", "c")), ("attributes", PAX, "", 0o644, pax("path", &long)), ("short", FILE, "", 0o644, b"x".to_vec())]),
+        ] {
+            let dir = Dir::new(name);
+            let entries: Vec<_> = entries.iter().map(|(n, k, l, m, c)| (*n, *k, *l, *m, &c[..])).collect();
+            unpack(&archive(&entries)[..], &dir.0).unwrap();
+            assert_eq!(fs::read(dir.0.join(&long)).unwrap(), b"x", "{name}");
+            assert!(!dir.0.join("short").exists());
+        }
+        let file = ("short", FILE, "", 0o644, b"x".to_vec());
+        for (name, before) in [
+            ("gnu-out", ("././@LongLink", LONG, "", 0o644, b"../../evil\0".to_vec())),
+            ("pax-out", ("attributes", PAX, "", 0o644, pax("path", "/tmp/evil"))),
+            ("pax-size", ("attributes", PAX, "", 0o644, pax("size", "5"))),
+            ("sparse", ("sparse", tar::EntryType::GNUSparse, "", 0o644, Vec::new())),
+            ("name-too-long", ("././@LongLink", LONG, "", 0o644, vec![b'a'; MOST_ATTRIBUTES as usize + 1])),
+        ] {
+            let dir = Dir::new(name);
+            let content = dir.0.join("content");
+            fs::create_dir(&content).unwrap();
+            let entries: Vec<_> = [&before, &file].into_iter().map(|(n, k, l, m, c)| (*n, *k, *l, *m, &c[..])).collect();
+            assert!(unpack(&archive(&entries)[..], &content).is_err(), "{name}");
+            assert_eq!(fs::read_dir(&content).unwrap().count(), 0, "{name}");
+        }
+    }
+
+    /// An archive is read to its last byte, also behind its end, and no further than the most it may have.
+    #[test]
+    fn what_follows_the_end_of_an_archive_counts_too() {
+        let mut read = Vec::new();
+        assert!(Within { input: io::repeat(0).take(11), left: 10 }.read_to_end(&mut read).is_err());
+        read.clear();
+        Within { input: io::repeat(0).take(10), left: 10 }.read_to_end(&mut read).unwrap();
+        struct Counted<'a, R>(R, &'a std::cell::Cell<u64>);
+        impl<R: Read> Read for Counted<'_, R> {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> { let n = self.0.read(buf)?; self.1.set(self.1.get() + n as u64); Ok(n) }
+        }
+        let dir = Dir::new("trailing");
+        let (whole, count) = (archive(&[("a", FILE, "", 0o644, b"x")]), std::cell::Cell::new(0));
+        unpack(Counted((&whole[..]).chain(io::repeat(0).take(1 << 20)), &count), &dir.0).unwrap();
+        assert_eq!(count.get(), whole.len() as u64 + (1 << 20));
+    }
+
     /// A release on a server of the test's own, which answers as many requests as there are `answers`.
     fn serve(answers: Vec<(&'static str, Vec<u8>)>) -> (String, std::thread::JoinHandle<()>) {
         use std::io::{BufRead, Write};
@@ -234,8 +344,9 @@ mod tests {
         let whole = gzip(&archive(&[("lib/lean/A.olean", FILE, "", 0o644, b"olean")]));
         let dir = Dir::new("release");
         let (url, server) = serve(vec![("200 OK", whole.clone())]);
-        // What a killed process left goes.
-        fs::create_dir_all(dir.0.join(".lake/leap-release-build/content/lib")).unwrap();
+        // What a killed process left goes, whatever it is.
+        fs::create_dir(dir.0.join(".lake")).unwrap();
+        fs::write(dir.0.join(".lake/leap-release-build"), "").unwrap();
         package(&dir, Ok(url.clone())).fetch().unwrap();
         server.join().unwrap();
         assert_eq!(fs::read(dir.0.join(".lake/build/lib/lean/A.olean")).unwrap(), b"olean");
