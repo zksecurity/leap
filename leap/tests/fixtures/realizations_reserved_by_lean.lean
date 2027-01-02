@@ -9,6 +9,7 @@ open Lean Meta Elab Tactic Command
 inductive DiscardedFirst where | mk (x : Nat)
 inductive ProvedOnly where | mk (x : Nat)
 inductive Kept where | mk (x : Nat)
+private inductive ProvedFirst where | mk (x : Nat)
 
 elab "ask " f:ident : tactic => do executeReservedNameAction ((← realizeGlobalConstNoOverload f) ++ `hinj)
 elab "#ask " f:ident : command => liftTermElabM do executeReservedNameAction ((← realizeGlobalConstNoOverload f) ++ `hinj)
@@ -34,3 +35,10 @@ theorem provedOnly : True := by ask ProvedOnly.mk; trivial
 #ask Kept.mk
 /-- info: true, exported true -/
 #guard_msgs in #has Kept.mk
+
+theorem provedFirst : True := by ask ProvedFirst.mk; trivial
+/-- info: false, exported true -/
+#guard_msgs in #has ProvedFirst.mk
+#ask ProvedFirst.mk
+/-- info: true, exported true -/
+#guard_msgs in #has ProvedFirst.mk

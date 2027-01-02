@@ -221,7 +221,8 @@ impl Realized {
             let module = modules.current.ok_or("proof has no module")?;
             for c in &e.effects.consts {
                 let i = e.m.env.unseen_index_of(c.name).ok_or("missing proof declaration")?;
-                exports.push(modules.exported_form(module, i).ok_or("missing proof export")?);
+                let export = e.proof_exports.get(&c.name).copied().or_else(|| modules.exported_form(module, i));
+                exports.push(export.ok_or("missing proof export")?);
             }
             let declarations = e.effects.consts.iter().collect::<Vec<_>>();
             crate::build::const_section::write_in(&e.m.st, &declarations, &e.m.env, Some(module))
@@ -248,12 +249,6 @@ impl Realized {
             let current = e.m.modules.as_ref().and_then(|ms| ms.current).ok_or("no current module")?;
             let decls = self.declarations(e)?;
             for (c, export) in decls.into_iter().zip(self.packet.exports.iter().copied()) {
-                // A main-branch attribute can realize a name first
-                // projected from this proof. Its public view takes
-                // precedence over the complete realization.
-                let on_main = e.command.main_projections.contains(&c.name);
-                let export = if on_main && e.module_file && !e.m.st.names.is_private(c.name)
-                    && matches!(c.kind, crate::env::Kind::Thm { .. }) { Exported::Axiom } else { export };
                 // An adoption makes the current module a holder, not
                 // the originating module. Both are one installation.
                 let held = !e.m.branch_hides(c.name) && e.m.env.unseen_index_of(c.name)
@@ -292,6 +287,10 @@ impl Realized {
 
     fn install(self, e: &mut Elab<Native>, mut lint: Option<&mut PendingCommandLint>, terms: &TermRoots, values: &[Obj]) -> Result<()> {
         use crate::elab::{Realization, RealizationRecord};
+        // A main-branch attribute can realize a name first projected from this proof. The main branch's public view
+        // takes precedence over the complete realization.
+        let projected: Vec<_> = self.names.iter().map(|&(i, ..)| terms.names[i])
+            .filter(|n| e.command.main_projections.contains(n)).collect();
         for (i, branch, private) in self.names {
             let n = terms.names[i];
             if let Some(lint) = &mut lint {
@@ -331,6 +330,9 @@ impl Realized {
         }
         for (n, owner) in self.owners {
             e.note_realization_owner(terms.names[n], terms.names[owner]);
+        }
+        for n in projected {
+            e.export_from_main_branch(n);
         }
         Ok(())
     }

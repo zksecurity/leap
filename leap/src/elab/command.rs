@@ -1461,6 +1461,21 @@ impl<C: Core> Elab<C> {
     /// The declaration `name` that `elab_declaration` gave `el` added, with its auxiliary constants, then its
     /// attributes applied.
     pub(super) fn file_declaration_add(&mut self, commands: &[Syntax], names: &[Name], sources: &[Syntax], el: R<super::decl::FinishedDefs>) -> R<()> {
+        let r = self.add_file_declaration(commands, names, sources, el);
+        if r.is_err() { self.leave_proof_branch(self.branch_decls.contains(&names[0])); }
+        r
+    }
+
+    /// The command goes on after a declaration, asynchronous theorem or not: on the main branch, without what was realized only
+    /// on a proof's, or for a command that a tactic runs in a proof, on that proof's, which keeps what other declarations than a
+    /// theorem realized.
+    fn leave_proof_branch(&mut self, async_theorem: bool) {
+        if !async_theorem && self.on_proof_branch() { return; }
+        self.end_proof_exports();
+        self.branch_realized.retain(|n| !self.command.async_realized.contains(n) || self.outer_realized.contains(n));
+    }
+
+    fn add_file_declaration(&mut self, commands: &[Syntax], names: &[Name], sources: &[Syntax], el: R<super::decl::FinishedDefs>) -> R<()> {
         // The command's reference: the declaration with its modifiers, or the `mutual` block (`elabMutualDef`'s).
         let command_ref = self.get_ref().clone();
         // The declaration enters the environment with its hints: its height is the environment's from here on, as
@@ -1481,6 +1496,7 @@ impl<C: Core> Elab<C> {
                 if let Some((abandoned, attrs)) = abandoned
                     && abandoned == name
                 {
+                    self.leave_proof_branch(true);
                     let previous = std::mem::replace(&mut self.decl_attrs, true);
                     let r = self.decl_modifiers(&commands[0], name, sources[0].arg(1).kind() == self.k.example, &command_ref)
                         .and_then(|()| self.apply_decl_attrs_at(name, &attrs, false))
@@ -1561,7 +1577,7 @@ impl<C: Core> Elab<C> {
         // matchers, precede the enclosing command's declaration attributes.
         if async_theorem { self.publish_pending_entries(); }
         // Attributes run on the main branch, without the realizations known only on the proof branch.
-        self.branch_realized.retain(|n| !self.command.async_realized.contains(n));
+        self.leave_proof_branch(async_theorem);
         // The declaration is the module's now: the commands after it see it.
         self.m.set_hidden(&[]);
         self.finish_file_groups(commands, names, sources, command_ref, async_theorem, el.groups, locals, lctx)

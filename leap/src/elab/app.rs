@@ -447,8 +447,11 @@ impl<C: Core> Elab<C> {
         self.effects.commands.extend(f.effects.3.iter().cloned());
         self.realized_undo.extend(f.realized.iter().copied());
         // The main branch's realizations of theorems that proofs made first.
-        for undo in f.realized.iter().filter(|undo| undo.export.is_some()) {
-            self.m.set_const_export(undo.name, crate::modules::Exported::Axiom);
+        for undo in &f.realized {
+            if let Some((before, now)) = undo.export {
+                self.m.set_const_export(undo.name, now);
+                if self.on_proof_branch() { self.proof_exports.insert(undo.name, before); }
+            }
         }
         self.replayed.extend(f.replayed.iter().copied());
         for &(n, branch, asynchronous) in &f.realized_now {
@@ -525,7 +528,10 @@ impl<C: Core> Elab<C> {
         let mut undone = Vec::new();
         while self.realized_undo.len() > s.realized {
             let super::RealizationUndo { name: n, branch, asynchronous, export, .. } = self.realized_undo.pop().expect("a realization mark past the checkpoint");
-            if let Some(export) = export { self.m.set_const_export(n, export); }
+            if let Some((before, _)) = export {
+                self.m.set_const_export(n, before);
+                self.proof_exports.remove(&n);
+            }
             if branch { self.branch_realized.insert(n); } else { self.branch_realized.remove(&n); }
             if asynchronous { self.command.async_realized.insert(n); } else { self.command.async_realized.remove(&n); }
             undone.push(n);
@@ -612,6 +618,7 @@ impl<C: Core> Elab<C> {
         self.refused_consts = s.refused_consts.clone();
         super::hygiene::restore_quotation(&s.quotation);
 
+        self.end_proof_exports();
         self.restore_environment_storage(&s.env);
         self.realized_undo.clear();
         self.branch_realized.clear();
