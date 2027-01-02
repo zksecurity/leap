@@ -1470,9 +1470,9 @@ impl<C: Core> Elab<C> {
     /// on a proof's, or for a command that a tactic runs in a proof, on that proof's, which keeps what other declarations than a
     /// theorem realized.
     fn leave_proof_branch(&mut self, async_theorem: bool) {
-        if !async_theorem && self.async_proof.is_some() { return; }
+        if !async_theorem && self.on_proof_branch() { return; }
         self.end_proof_exports();
-        self.branch_realized.retain(|n| !self.command.async_realized.contains(n));
+        self.branch_realized.retain(|n| !self.command.async_realized.contains(n) || self.outer_realized.contains(n));
     }
 
     fn add_file_declaration(&mut self, commands: &[Syntax], names: &[Name], sources: &[Syntax], el: R<super::decl::FinishedDefs>) -> R<()> {

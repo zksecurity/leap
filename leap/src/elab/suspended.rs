@@ -35,6 +35,7 @@ pub(super) struct SuspendedDeclaration<C: Core> {
     pending_matcher: Option<(decl::AuxDecl, Option<crate::info::Red>)>,
     branch_decls: rustc_hash::FxHashSet<Name>,
     branch_realized: rustc_hash::FxHashSet<Name>,
+    outer_realized: rustc_hash::FxHashSet<Name>,
     proof_exports: rustc_hash::FxHashMap<Name, crate::modules::Exported>,
     realized_undo: Vec<super::RealizationUndo>,
     replayed: Vec<Name>,
@@ -93,6 +94,10 @@ impl<C: Core> Elab<C> {
             pending_matcher: take(&mut self.pending_matcher),
             branch_decls: self.branch_decls.clone(),
             branch_realized: self.branch_realized.clone(),
+            outer_realized: {
+                let branch = if self.on_proof_branch() { self.branch_realized.clone() } else { Default::default() };
+                replace(&mut self.outer_realized, branch)
+            },
             // The command starts in the declaration's environment, whose exported view has these: only the declaration's end takes
             // them out of it.
             proof_exports: take(&mut self.proof_exports),
@@ -147,6 +152,7 @@ impl<C: Core> Elab<C> {
         self.pending_matcher = outer.pending_matcher;
         self.branch_decls.extend(outer.branch_decls);
         self.branch_realized.extend(outer.branch_realized);
+        self.outer_realized = outer.outer_realized;
         self.proof_exports.extend(outer.proof_exports);
         let realized = replace(&mut self.realized_undo, outer.realized_undo);
         self.realized_undo.extend(realized);

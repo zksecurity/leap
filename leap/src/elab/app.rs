@@ -450,7 +450,7 @@ impl<C: Core> Elab<C> {
         for undo in &f.realized {
             if let Some((before, now)) = undo.export {
                 self.m.set_const_export(undo.name, now);
-                if self.async_proof.is_some() || self.in_example { self.proof_exports.insert(undo.name, before); }
+                if self.on_proof_branch() { self.proof_exports.insert(undo.name, before); }
             }
         }
         self.replayed.extend(f.replayed.iter().copied());

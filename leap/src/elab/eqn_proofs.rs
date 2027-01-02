@@ -333,7 +333,7 @@ impl<C: Core> Elab<C> {
     /// The current proof or example has realization `n`, which the module doesn't export: the exported view of its branch has it
     /// as the main branch would, until the branch ends ([`Self::end_proof_exports`]). The exported forms before and now.
     fn export_from_proof_branch(&mut self, n: Name) -> Option<(Exported, Exported)> {
-        if !self.in_file || !self.module_file || (self.async_proof.is_none() && !self.in_example) || !self.command.async_realized.contains(&n)
+        if !self.in_file || !self.module_file || !self.on_proof_branch() || !self.command.async_realized.contains(&n)
             || self.proof_exports.contains_key(&n) { return None; }
         let c = self.m.env_get(n)?.clone();
         let owner = self.realization_owner(n, self.m.env().unseen_index_of(n))?;
@@ -349,6 +349,10 @@ impl<C: Core> Elab<C> {
         self.proof_exports.insert(n, before);
         Some((before, now))
     }
+
+    /// Whether the current environment is that of a proof or an example: in its elaboration, and in the commands that its
+    /// tactics run.
+    pub(in crate::elab) fn on_proof_branch(&self) -> bool { self.async_proof.is_some() || self.in_example }
 
     /// The branch of a proof or an example ends: the module exports what the proof realized in the form it has there.
     pub(in crate::elab) fn end_proof_exports(&mut self) {

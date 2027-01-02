@@ -897,6 +897,8 @@ pub struct Elab<C: Core> {
     pub(in crate::elab) linter_realized: rustc_hash::FxHashSet<Name>,
     /// The realizations on the current declaration's branch.
     pub(in crate::elab) branch_realized: rustc_hash::FxHashSet<Name>,
+    /// `branch_realized` of the proof or example in which a tactic runs the current command.
+    pub(in crate::elab) outer_realized: rustc_hash::FxHashSet<Name>,
     /// The realizations that the exported view has on the current proof's branch only, each with its exported form in the module.
     pub(in crate::elab) proof_exports: rustc_hash::FxHashMap<Name, crate::modules::Exported>,
     /// Where Lean code's environments got a constant of `branch_realized` that an earlier declaration's proof had
@@ -1291,6 +1293,7 @@ impl<C: Core> Elab<C> {
             unlinted_realizations: Default::default(),
             linter_realized: Default::default(),
             branch_realized: Default::default(),
+            outer_realized: Default::default(),
             proof_exports: Default::default(),
             reused_at: Default::default(),
             in_imported_realization: false,
@@ -1730,10 +1733,13 @@ impl<C: Core> Elab<C> {
         lean_meta::forget_terms::<C>();
         self.branch_decls.clear();
         self.proof_branch_starts.clear();
-        self.end_proof_exports();
-        self.branch_realized.clear();
-        self.reused_at.clear();
-        self.realized_undo.clear();
+        // A command that a tactic runs stays on the branch of the tactic's proof or example.
+        if !self.on_proof_branch() {
+            self.end_proof_exports();
+            self.branch_realized.clear();
+            self.reused_at.clear();
+            self.realized_undo.clear();
+        }
         self.replayed.clear();
         self.pending.clear();
         self.level_errors.clear();
