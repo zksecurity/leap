@@ -32,7 +32,7 @@ Performs two checks in one cached stock `lean --run` invocation against `Init`, 
    multiset of normalized raw layout calls in `PATH` (ignoring local variable names, comments, and line
    numbers).
 
-The `lean --run` query result is cached under `${XDG_CACHE_HOME:-~/.cache}/leap/lean-layouts/` keyed by the
+The `lean --run` query result is cached under `${XDG_CACHE_HOME:-~/.cache}/leap-gates/lean-layouts/` keyed by the
 toolchain string, `lean --version`, the query source, and the sorted list of queried type names.
 
 `seed` recomputes `type` rows and `LAYOUT_HASH`/`SITES_HASH` in `bench/gate/lean-layouts.tsv` from the
@@ -544,7 +544,7 @@ def parse_table(text: str) -> tuple[dict[str, str], list[tuple[str, list[str], s
 
 def cache_dir() -> Path:
     base = Path(os.environ.get("XDG_CACHE_HOME") or (Path.home() / ".cache"))
-    return base / "leap" / "lean-layouts"
+    return base / "leap-gates" / "lean-layouts"
 
 
 def parse_query_output(stdout: str) -> dict[str, tuple[str, str]]:
@@ -570,12 +570,14 @@ def query_lean_layouts(
         return {}
 
     ver_proc = subprocess.run(
-        ["elan", "run", "--install", toolchain, "lean", "--version"],
+        ["elan", "run", toolchain, "lean", "--version"],
         capture_output=True, text=True,
     )
     if ver_proc.returncode != 0:
         msg = (ver_proc.stderr or ver_proc.stdout).strip()
-        raise RuntimeError(f"lean --version failed for toolchain {toolchain}:\n{msg}")
+        raise RuntimeError(
+            f"toolchain {toolchain} is not installed (install with `elan toolchain install {toolchain}`):\n{msg}"
+        )
     lean_version = ver_proc.stdout.strip()
 
     key = hashlib.sha256(
@@ -592,7 +594,7 @@ def query_lean_layouts(
         lp.write_text(LEAN_QUERY_SRC)
         ip.write_text("\n".join(unique) + "\n")
         proc = subprocess.run(
-            ["elan", "run", "--install", toolchain, "lean", "--run", str(lp), str(ip)],
+            ["elan", "run", toolchain, "lean", "--run", str(lp), str(ip)],
             capture_output=True, text=True,
         )
         if proc.returncode != 0:

@@ -230,8 +230,10 @@ class LeanLayoutsTest(unittest.TestCase):
             first = LL.query_lean_layouts("leanprover/lean4:v4.37.0", ["Lean.ModuleData"], cache_root=cdir)
             second = LL.query_lean_layouts("leanprover/lean4:v4.37.0", ["Lean.ModuleData"], cache_root=cdir)
             self.assertEqual(first, second)
+            self.assertTrue(all("--install" not in c for c in calls), calls)
             lean_runs = [c for c in calls if "--run" in c]
             self.assertEqual(len(lean_runs), 1)
+        self.assertEqual(LL.cache_dir().parts[-2:], ("leap-gates", "lean-layouts"))
 
 
 if __name__ == "__main__":
