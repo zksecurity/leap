@@ -1,0 +1,1 @@
+- `omit` finds its section variables natively, which makes files that use it often faster to check.

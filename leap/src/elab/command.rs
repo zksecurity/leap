@@ -3838,7 +3838,7 @@ impl<C: Core> Elab<C> {
         } else if k == self.k.include {
             self.with_ref(c, |me| me.lean_builtin_command_syntax("Lean.Elab.Command.elabInclude", "include", false, c))?;
         } else if k == self.k.omit {
-            self.with_ref(c, |me| me.lean_builtin_command_syntax("Lean.Elab.Command.elabOmit", "omit", false, c))?;
+            self.with_ref(c, |me| me.elab_omit(c))?;
         } else if k == self.k.attribute {
             self.process_attribute(c)?;
         } else if k == self.k.set_option {

@@ -2085,6 +2085,70 @@ impl<C: Core> Elab<C> {
         })
     }
 
+    /// Lean's `elabOmit`: the section variables that an item of `omit` names, or whose type its instance pattern has, are left
+    /// out of the declarations that don't mention them.
+    pub(super) fn elab_omit(&mut self, c: &Syntax) -> R<()> {
+        use crate::meta::msg_data::MsgData;
+        enum Item { Name(Name), Type(Expr) }
+        self.command.scope.sync(&mut self.m);
+        self.reset();
+        let vars = self.command.scope.vars.clone();
+        let lctx = self.m.lctx();
+        let before = self.aux_decls.len();
+        let found = self.with_scope_level_names(|me| me.with_command_aux_names(|me| {
+            let (xs, autos) = me.elab_section_vars(&vars, vars.len(), None)?;
+            let depth = if me.m.opts().auto_implicit { autos.len() + 1 } else { 0 };
+            me.with_section_depth(depth, |me| {
+                let xs = me.add_auto_bound_inferring_names(autos, xs, &mut [])?;
+                let first = xs.len() - vars.len();
+                me.section_fvars = vars.iter().map(|v| v.uid).zip(xs[first..].iter().copied()).collect();
+                let items = c.arg(1).args().iter().map(|o| Ok(if let Some(id) = o.ident_name() {
+                    Item::Name(id)
+                } else if let Some(id) = o.arg(1).arg(0).ident_name() {
+                    Item::Name(id)
+                } else {
+                    let ty = o.arg(2);
+                    let t = me.without_err_to_sorry(|me| me.with_synthesize(|me| me.elab_term(&ty, None, true, true)))?;
+                    Item::Type(me.m.instantiate_mvars(t))
+                })).collect::<R<Vec<_>>>()?;
+                let (mut used, mut omitted) = (vec![false; items.len()], Vec::new());
+                for (i, &x) in xs.iter().enumerate() {
+                    let (name, ty) = { let d = me.m.fdecl(me.m.fvar_id(x)); (d.name, d.ty) };
+                    for (item, used) in items.iter().zip(&mut used) {
+                        let matches = match *item {
+                            Item::Name(id) => name == id,
+                            Item::Type(t) => {
+                                let saved = me.m.save();
+                                let r = me.m.is_def_eq(t, ty)?;
+                                me.m.restore(saved);
+                                r
+                            }
+                        };
+                        if !matches { continue; }
+                        let Some(var) = i.checked_sub(first) else {
+                            return me.throw_msg(crate::md!["invalid 'omit', `", MsgData::Name(name), "` has not been declared in the current scope"]);
+                        };
+                        omitted.push(vars[var].uid);
+                        *used = true;
+                        break;
+                    }
+                }
+                if let Some(i) = used.iter().position(|used| !used) {
+                    return me.throw_msg(crate::md!["`", MsgData::Syntax(c.arg(1).arg(i)), "` did not match any variables in the current scope"]);
+                }
+                Ok(omitted)
+            })
+        }));
+        self.section_fvars.clear();
+        self.m.set_lctx(lctx);
+        let omitted = found?;
+        self.publish_aux_decls_from(before)?;
+        let scope = &mut self.command.scope;
+        scope.includes.retain(|uid| !omitted.contains(uid));
+        scope.omits.extend(omitted);
+        Ok(())
+    }
+
     fn with_section_depth<T>(&mut self, depth: usize, f: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
         if depth == 0 {
             f(self)

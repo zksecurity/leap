@@ -1737,6 +1737,12 @@ fn bodies_of_syntax_commands_have_stocks_errors() {
     check_output_is_stocks("syntax_command_errors", include_str!("../fixtures/syntax_command_errors.lean"), "failed to infer `let` declaration type", 1);
 }
 
+/// `omit` leaves out the section variables that stock leaves out, and refuses what stock refuses.
+#[test]
+fn omit_finds_stocks_section_variables() {
+    check_output_is_stocks("omit_section_variables", include_str!("../fixtures/omit_section_variables.lean"), "`z` did not match any variables", 1);
+}
+
 /// A declaration that the kernel refuses has stock's errors, and leaves in the environment what stock leaves: a structure's default value, an
 /// opaque constant, a mutual block (#1460).
 #[test]
