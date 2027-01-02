@@ -12738,3 +12738,21 @@ finally:
         ],
     );
 }
+
+/// Lean code that replays the constants of an environment an earlier command made and went back from
+/// (`Environment.replayConsts`) has them in its environment: checked, with their code and their exported form (#1928).
+#[test]
+fn constants_of_an_earlier_command_are_replayed() {
+    check_project(&[
+        ("CompPoly.Bivariate.Bytes", include_str!("../fixtures/replayed_constants_base.lean")),
+        ("CompPoly.Bivariate.CMvEquiv", include_str!("../fixtures/replayed_constants.lean")),
+        ("CompPoly", include_str!("../fixtures/replayed_constants_importer.lean")),
+    ]);
+}
+
+/// Declarations of one name that Lean code makes in two environments are two constants: the compiler, `evalExpr` and
+/// `Meta` use the one of the environment they run in, also after going back to the first (#1929).
+#[test]
+fn a_name_declared_in_two_environments_is_two_constants() {
+    check_project(&[("CompPoly", include_str!("../fixtures/names_declared_in_two_environments.lean"))]);
+}
