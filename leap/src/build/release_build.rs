@@ -73,9 +73,9 @@ impl ReleaseBuild {
         fs::create_dir(staging).and_then(|()| fs::create_dir(&content)).map_err(|e| format!("{}: {e}", staging.display()))?;
         // By HTTPS alone, as nothing else tells whose the archive is, but for a server of this machine's own. What brings nearly nothing is
         // given up, and so is a server that says to come back much later.
-        let scheme = if url.starts_with("http://127.0.0.1:") { "=http" } else { "=https" };
+        let scheme = if is_local(url) { "=http" } else { "=https" };
         let out = curl().args(["--proto", scheme, "--proto-redir", scheme, "--speed-limit", "5000", "--speed-time", super::partial::stalled_after(),
-                "--max-filesize", &MOST_COMPRESSED.to_string(), "--silent", "--fail", "--retry", "3", "--retry-max-time", "60", "--output"])
+                "--max-time", "1800", "--max-filesize", &MOST_COMPRESSED.to_string(), "--silent", "--fail", "--retry", "3", "--retry-max-time", "60", "--output"])
             .arg(&archive).args(["--", url]).stdin(Stdio::null()).output().map_err(|e| format!("curl: {e}"))?;
         if !out.status.success() { return Err(format!("{url}: {} ({})", String::from_utf8_lossy(&out.stderr).trim(), out.status)); }
         // Its space is free again when it is unpacked, however this process ends.
@@ -89,6 +89,12 @@ impl ReleaseBuild {
         if !status.success() { return Err(format!("{url}: gzip: {status}")); }
         Ok(content)
     }
+}
+
+/// Whether `url` is of an HTTP server of this machine's own: nothing but a port between its address and the path.
+fn is_local(url: &str) -> bool {
+    url.strip_prefix("http://127.0.0.1:").and_then(|rest| rest.split_once('/'))
+        .is_some_and(|(port, _)| !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// The first `left` bytes of `input`, and an error if it has more.
@@ -111,7 +117,7 @@ fn invalid(why: String) -> io::Error { io::Error::new(io::ErrorKind::InvalidData
 /// sparse file into memory, however large.
 fn unpack(input: impl Read, dest: &Path) -> io::Result<()> {
     let mut archive = tar::Archive::new(Within { input, left: MOST_BYTES });
-    let mut entries = 0usize;
+    let (mut entries, mut kept) = (0usize, 0usize);
     // What the archive says of the next entry before it.
     let mut long_name: Option<Vec<u8>> = None;
     for entry in archive.entries()?.raw(true) {
@@ -123,6 +129,7 @@ fn unpack(input: impl Read, dest: &Path) -> io::Result<()> {
             if entry.size() > MOST_ATTRIBUTES { return Err(invalid("an entry's name is too long".into())); }
             let mut text = Vec::new();
             entry.read_to_end(&mut text)?;
+            if text.len() as u64 != entry.size() { return Err(invalid("it is cut short".into())); }
             if kind.is_gnu_longname() {
                 if text.last() == Some(&0) { text.pop(); }
                 long_name = Some(text);
@@ -132,6 +139,7 @@ fn unpack(input: impl Read, dest: &Path) -> io::Result<()> {
                     match attribute.key_bytes() {
                         b"path" => long_name = Some(attribute.value_bytes().to_vec()),
                         b"size" => return Err(invalid("an entry has a size beside its own".into())),
+                        key if key.starts_with(b"GNU.sparse.") => return Err(invalid("an entry is a sparse file".into())),
                         _ => {}
                     }
                 }
@@ -168,10 +176,11 @@ fn unpack(input: impl Read, dest: &Path) -> io::Result<()> {
         } else {
             return Err(refused("is neither a file nor a directory"));
         }
+        kept += 1;
     }
     // What follows the archive's end is read, so that its compression is checked to the end.
     io::copy(&mut archive.into_inner(), &mut io::sink())?;
-    if entries == 0 { return Err(invalid("it is empty".into())); }
+    if kept == 0 || long_name.is_some() { return Err(invalid("it is empty or cut short".into())); }
     Ok(())
 }
 
@@ -282,6 +291,7 @@ mod tests {
             ("gnu-out", ("././@LongLink", LONG, "", 0o644, b"../../evil\0".to_vec())),
             ("pax-out", ("attributes", PAX, "", 0o644, pax("path", "/tmp/evil"))),
             ("pax-size", ("attributes", PAX, "", 0o644, pax("size", "5"))),
+            ("pax-sparse", ("attributes", PAX, "", 0o644, pax("GNU.sparse.major", "1"))),
             ("sparse", ("sparse", tar::EntryType::GNUSparse, "", 0o644, Vec::new())),
             ("name-too-long", ("././@LongLink", LONG, "", 0o644, vec![b'a'; MOST_ATTRIBUTES as usize + 1])),
         ] {
@@ -292,6 +302,23 @@ mod tests {
             assert!(unpack(&archive(&entries)[..], &content).is_err(), "{name}");
             assert_eq!(fs::read_dir(&content).unwrap().count(), 0, "{name}");
         }
+    }
+
+    #[test]
+    fn an_archive_without_a_file_or_directory_is_no_build() {
+        for (name, entry) in [("global", ("g", tar::EntryType::XGlobalHeader)), ("name", ("././@LongLink", tar::EntryType::GNULongName))] {
+            let dir = Dir::new(&format!("no-file-{name}"));
+            assert!(unpack(&archive(&[(entry.0, entry.1, "", 0o644, b"")])[..], &dir.0).is_err(), "{name}");
+        }
+        let dir = Dir::new("dangling");
+        assert!(unpack(&archive(&[("a", FILE, "", 0o644, b"x"), ("././@LongLink", tar::EntryType::GNULongName, "", 0o644, b"b\0")])[..], &dir.0).is_err());
+    }
+
+    #[test]
+    fn only_a_server_of_this_machine_speaks_http() {
+        assert!(is_local("http://127.0.0.1:8080/releases/download/v1/p.tar.gz"));
+        for url in ["https://github.com/a/b", "http://github.com/a/b", "http://127.0.0.1:@evil.com/a", "http://127.0.0.1:80@evil.com/a", "http://127.0.0.1:80",
+            "http://127.0.0.1.evil.com:80/a", "http://127.0.0.1:/a"] { assert!(!is_local(url), "{url}"); }
     }
 
     /// An archive is read to its last byte, also behind its end, and no further than the most it may have.
