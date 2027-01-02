@@ -1215,13 +1215,36 @@ impl<H: Host> Functions<H> {
         }
     }
 
-    #[inline]
+    #[inline(always)]
     pub(crate) fn quick_sig_bytes(&self, id: usize) -> Option<&[u8]> {
         let n = self.imported.len();
         if id < n && !self.is_changed(id) {
             self.imported.quick_sig_bytes(id)
         } else {
             None
+        }
+    }
+
+    /// `(prim, own, host)` for a registered primitive without materializing untouched `Mapped` chunks.
+    #[inline(always)]
+    pub(crate) fn quick_prim(&self, id: usize) -> Option<(Prim<H>, Own, bool)> {
+        let n = self.imported.len();
+        if id < n {
+            if !self.is_changed(id) {
+                match &self.imported.storage {
+                    ImportedStorage::Eager(fns) => fns[id].kind.as_prim().map(|(p, own)| (p, own, fns[id].host)),
+                    ImportedStorage::Mapped { registered, .. } => {
+                        let (kind, host) = registered.get(&(id as u32))?;
+                        kind.as_prim().map(|(p, own)| (p, own, *host))
+                    }
+                }
+            } else {
+                let f = &self.changed[&(id as u32)];
+                f.kind.as_prim().map(|(p, own)| (p, own, f.host))
+            }
+        } else {
+            let f = &self.added[id - n];
+            f.kind.as_prim().map(|(p, own)| (p, own, f.host))
         }
     }
 
@@ -3790,9 +3813,26 @@ impl<H: Host> Rt<H> {
 
     /// Primitive `f`'s entry, once its arguments' ownership is known: the arguments it receives owned.
     fn resolve_primitive_entry(&mut self, f: u32) {
+        if !matches!(self.entry[f as usize], Entry::Slow) { return; }
+        if let Some((p, own, _)) = self.fns.quick_prim(f as usize)
+            && let Some(sig) = self.fns.quick_sig_bytes(f as usize)
+        {
+            let nparams = sig.len().saturating_sub(1);
+            if nparams > 64 { return; }
+            let mut owned = 0u64;
+            if own == Own::Borrow {
+                for (i, &b) in sig[1..].iter().enumerate() {
+                    let borrow = b & 0x80 != 0;
+                    if !borrow && crate::ir::ty_of_code(b & 0x7f).is_obj() {
+                        owned |= 1 << i;
+                    }
+                }
+            }
+            self.entry[f as usize] = Entry::Prim(p, owned);
+            return;
+        }
         let fun = &self.fns[f as usize];
         let Some((p, own)) = fun.kind.as_prim() else { return };
-        if !matches!(self.entry[f as usize], Entry::Slow) { return; }
         let Some(h) = &fun.head else { return };
         if h.params.len() > 64 { return; }
         let mut owned = 0u64;
@@ -3846,13 +3886,12 @@ impl<H: Host> Rt<H> {
         {
             return self.call_native(n, args);
         }
-        let fun = &self.fns[f as usize];
-        if let Some((p, own)) = fun.kind.as_prim() {
+        if let Some((p, own, host)) = self.fns.quick_prim(f as usize) {
             if self.trace {
-                eprintln!("[prim] {}", fun.name().to_string());
+                eprintln!("[prim] {}", self.fns[f as usize].name().to_string());
             }
             // A host function may run long without calls: charge what ran before it on entry, and it on return.
-            if self.fns[f as usize].host
+            if host
                 && let Some(p) = &mut self.profile
             {
                 p.enter_host(&self.frames, f);
@@ -3877,7 +3916,7 @@ impl<H: Host> Rt<H> {
                 }
             }
             let r = result?;
-            if self.fns[f as usize].host
+            if host
                 && let Some(p) = &mut self.profile
             {
                 p.sample(&self.frames);
@@ -3885,6 +3924,7 @@ impl<H: Host> Rt<H> {
             self.frames.pop();
             return Ok(r);
         }
+        let fun = &self.fns[f as usize];
         match &fun.kind {
             Kind::PrimBorrow(_) | Kind::PrimDecl(_) | Kind::PrimTyped(_) => unreachable!(),
             Kind::Alias(imp) => {
