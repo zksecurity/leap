@@ -1018,6 +1018,9 @@ impl ElabContext {
 }
 
 impl<C: Core> Elab<C> {
+    /// How many top-level theorems' proofs have begun or been deferred in this file.
+    pub(crate) fn proofs_begun(&self) -> u32 { self.proof_run_epochs }
+
     /// Allocate a globally unique monotonic kernel-check sequence/marker ID (unique across commands
     /// and escaped/replayed `IO.Ref` snapshot tasks).
     pub(in crate::elab) fn alloc_decl_kernel_seq(&mut self) -> u64 {

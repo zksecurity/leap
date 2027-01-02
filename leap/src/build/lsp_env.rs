@@ -273,6 +273,8 @@ pub(crate) struct LspSession {
     snapshots: Vec<CommandSnapshot>,
     /// The proofs that copies of this process elaborate; none where proofs stay in place.
     beside: Option<super::beside::Beside>,
+    /// Set in a twin of the file's process.
+    twin: Option<super::beside::Twin>,
     /// Snapshots an edit took back. Freeing the info trees of a long file takes longer than elaborating a short proof, so
     /// [`Self::push_snapshot`] frees them bit by bit.
     discarded: Vec<CommandSnapshot>,
@@ -1655,6 +1657,7 @@ impl LspSession {
             registered_parser_decls: Vec::new(),
             snapshots: vec![snap0],
             beside: super::beside::Beside::of_environment(),
+            twin: None,
             discarded: Vec::new(),
             collect_taken_back: false,
             header_key,
@@ -1708,6 +1711,10 @@ impl LspSession {
         debug_assert!(self.snapshots[..=keep].iter().all(|s| s.kernel_checked));
         let dropped_cmds = self.snapshots.len() - 1 > keep;
         self.collect_taken_back |= dropped_cmds;
+        if let Some(beside) = &mut self.beside {
+            let text = |i: usize| self.last_text.get(self.snapshots[i - 1].raw_end..self.snapshots[i].raw_end).unwrap_or("");
+            beside.taken_back((keep + 1..self.snapshots.len()).map(|i| super::beside::Beside::key(text(i))).collect());
+        }
         for mut taken in self.snapshots.drain(keep + 1..) {
             // Nothing may ask for its proof any more.
             taken.proof = None;
@@ -1820,7 +1827,8 @@ impl LspSession {
         self.cx.e.suppress_elab_errors = false;
         self.cx.e.defer_proof = false;
         self.cx.e.scheduled_proof = None;
-        let keep = self.beside.as_ref().and_then(|b| b.first_open()).map_or(keep, |open| keep.min(open - 1));
+        let open = self.snapshots.iter().position(|s| !s.kernel_checked && s.proof.as_ref().is_some_and(|d| d.answer.is_none()));
+        let keep = open.map_or(keep, |open| keep.min(open - 1));
         if let Some(beside) = &mut self.beside { beside.stop(); }
         let keep = self.rollback_to(keep, new_text, true).map_or(0, |(k, _)| k);
         let valid_end = self.snapshots[keep].raw_end.min(new_text.len());
@@ -1833,71 +1841,58 @@ impl LspSession {
     /// time it is kept, so freeing more than one here bounds them, however the elaboration ends.
     fn push_snapshot(&mut self, snap: CommandSnapshot) {
         self.snapshots.push(snap);
+        // What a twin frees was shared with the other process.
+        if self.twin.is_some() { return; }
         self.discarded.truncate(self.discarded.len().saturating_sub(4));
     }
 
-    /// Fork copies for the proofs that wait, as many as may run now.
-    fn copies(&mut self, file_map: &FileMap, end: bool) {
-        while let Some(batch) = self.beside.as_mut().and_then(|b| b.next(end)) {
-            let (ours, theirs) = std::os::unix::net::UnixStream::pair().expect("a copy's socket");
-            let parent = std::process::id() as i32;
-            let t0 = std::time::Instant::now();
-            match crate::lsp::worker::quiet(leap_sys::process::fork_process).expect("fork a copy of the worker") {
-                Some(pid) => {
-                    drop(theirs);
-                    if std::env::var_os("LEAP_LOG_STARTUP").is_some() {
-                        eprintln!("lsp copy {pid}: {} commands, {:.0} ms expected, fork {} us", batch.len(), batch.iter().map(|b| b.ms).sum::<f64>(), t0.elapsed().as_micros());
-                    }
-                    self.beside.as_mut().unwrap().started(pid, ours, &batch);
-                }
-                None => {
-                    drop(ours);
-                    leap_sys::process::set_pdeathsig_kill(parent);
-                    let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.run_copy(file_map, batch, theirs)));
-                    leap_sys::process::exit_now(if done.is_ok() { 0 } else { 101 });
-                }
-            }
-        }
-    }
-
-    /// A copy's work: the proofs of its commands, each from the state at its statement, then the commands' linters.
-    fn run_copy(&mut self, file_map: &FileMap, batch: Vec<super::beside::Waiting>, mut out: std::os::unix::net::UnixStream) {
-        let born = std::time::Instant::now();
+    /// Fork `count` twins before the next command, each of which goes on with the pass. Whether this process is one.
+    fn twins(&mut self, count: usize, rest: usize) -> bool {
+        let t0 = std::time::Instant::now();
+        let Some(twin) = self.beside.as_mut().expect("twins").fork(count, self.snapshots.len(), rest + 1) else {
+            if std::env::var_os("LEAP_LOG_STARTUP").is_some() { eprintln!("lsp forked {count} twins in {} us", t0.elapsed().as_micros()); }
+            return false;
+        };
         crate::instr::after_fork();
         lean_rt::obj::after_fork();
         crate::elab::allocator_after_fork();
         crate::env::after_fork();
         self.beside = None;
+        self.twin = Some(twin);
         if let Some(kernel) = self.cx.e.m.kernel.take() { kernel.close_inherited_in_fork(); }
         self.cx.e.m.kernel_waiting.clear();
+        self.cx.e.m.kernel_missed = false;
         self.cx.e.m.st.mark_fork();
-        self.cx.e.defer_proof = false;
         self.cx.e.tell_errors_so_far(OfRunningCommand { told: Box::new(|_| {}) });
-        let log = std::env::var_os("LEAP_LOG_STARTUP").is_some();
-        for w in &batch {
-            let t0 = std::time::Instant::now();
-            self.cx.e.m.kernel_missed = false;
-            let proof = self.snapshots[w.snapshot].proof.as_ref().expect("a deferred proof").proof.again();
-            let proved = proof.elaborate(&mut self.cx.e);
-            let proved = if self.cx.e.m.kernel_missed { Err("it asks the kernel".into()) } else { proved };
-            let t1 = t0.elapsed();
-            let (mut diagnostics, mut tokens, mut refs, mut t2) = (Vec::new(), None, None, t1);
-            if proved.is_ok() {
-                diagnostics = self.finish_proof(w.snapshot, file_map);
-                t2 = t0.elapsed();
-                (tokens, refs) = self.tokens_and_refs(w.snapshot);
-            }
-            // As after any command.
-            self.cx.e.reset();
-            let ms = |t: std::time::Duration| t.as_secs_f64() * 1e3;
-            if log {
-                eprintln!("lsp copy {}: snapshot {} proof {:.1} ms, linters {:.1} ms, tokens and references {:.1} ms, at {:.1} ms", std::process::id(), w.snapshot,
-                    ms(t1), ms(t2 - t1), ms(t0.elapsed() - t2), ms(born.elapsed()));
-            }
-            if log && let Err(reason) = &proved { eprintln!("lsp copy gives back snapshot {}: {reason}", w.snapshot); }
-            let answer = super::beside::Answer { snapshot: w.snapshot, proof: proved, diagnostics, tokens, refs, ms: ms(t0.elapsed()) };
-            if super::beside::send(&mut out, &answer).is_err() { return; }
+        true
+    }
+
+    /// In a twin: do the proof of the theorem at the last snapshot, unless another twin does. False when the file's process is gone.
+    fn prove(&mut self, file_map: &FileMap) -> bool {
+        let i = self.snapshots.len() - 1;
+        let twin = self.twin.as_ref().expect("a twin");
+        if !twin.takes(i) { return true; }
+        let (born, t0) = (twin.born, std::time::Instant::now());
+        self.cx.e.m.kernel_missed = false;
+        let proof = self.snapshots[i].proof.as_ref().expect("a deferred proof").proof.again();
+        let proved = proof.elaborate(&mut self.cx.e);
+        let proved = if std::mem::take(&mut self.cx.e.m.kernel_missed) { Err("it asks the kernel".into()) } else { proved };
+        let t1 = t0.elapsed();
+        let (mut diagnostics, mut tokens, mut refs, mut t2) = (Vec::new(), None, None, t1);
+        if proved.is_ok() {
+            diagnostics = self.finish_proof(i, file_map);
+            t2 = t0.elapsed();
+            (tokens, refs) = self.tokens_and_refs(i);
         }
+        // As after any command.
+        self.cx.e.reset();
+        let ms = |t: std::time::Duration| t.as_secs_f64() * 1e3;
+        if std::env::var_os("LEAP_LOG_STARTUP").is_some() {
+            eprintln!("lsp twin {}: snapshot {i} proof {:.1} ms, linters {:.1} ms, tokens and references {:.1} ms, at {:.1} ms{}", std::process::id(),
+                ms(t1), ms(t2 - t1), ms(t0.elapsed() - t2), ms(born.elapsed()), proved.as_ref().err().map_or(String::new(), |r| format!(", given back: {r}")));
+        }
+        let answer = super::beside::Answer { snapshot: i, proof: proved, diagnostics, tokens, refs, ms: ms(t0.elapsed()) };
+        self.twin.as_mut().unwrap().send(&answer).is_ok()
     }
 
     /// Put the proof of the theorem at snapshot `i` in the environment of this process, elaborated unless it is already, and run
@@ -1982,10 +1977,11 @@ impl LspSession {
     /// Put what the copies found out where the pass would have, and tell the client.
     fn take_answers(&mut self, wait: std::time::Duration, emit: &mut impl FnMut(ElaborateEvent)) {
         let Some(beside) = &mut self.beside else { return };
-        let (answers, lost) = beside.collect(wait);
-        for i in lost {
-            eprintln!("lsp: a copy ended without an answer for snapshot {i}");
-            if let Some(d) = self.snapshots[i].proof.as_mut() { d.answer = Some(Err("its copy ended".into())); }
+        let answers = beside.collect(wait);
+        let ended = !beside.any_running();
+        for a in &answers {
+            let text = self.doc_file_map.text().get(self.snapshots[a.snapshot - 1].raw_end..self.snapshots[a.snapshot].raw_end);
+            if let Some(text) = text { beside.took(super::beside::Beside::key(text), a.ms); }
         }
         for a in answers {
             let snap = &mut self.snapshots[a.snapshot];
@@ -1996,6 +1992,13 @@ impl LspSession {
             snap.diagnostics.clone_from(&a.diagnostics);
             if !a.diagnostics.is_empty() {
                 emit(ElaborateEvent::Diagnostics { diagnostics: a.diagnostics, is_incremental: true });
+            }
+        }
+        if ended {
+            for (i, snap) in self.snapshots.iter_mut().enumerate().filter(|(_, s)| !s.kernel_checked) {
+                let Some(d) = snap.proof.as_mut().filter(|d| d.answer.is_none()) else { continue };
+                eprintln!("lsp: no twin did the proof of snapshot {i}");
+                d.answer = Some(Err("no twin did it".into()));
             }
         }
     }
@@ -2019,11 +2022,34 @@ impl LspSession {
         file_map: &FileMap,
         version: i64,
         is_cancelled: &dyn Fn() -> bool,
+        emit: impl FnMut(ElaborateEvent),
+        on_command_parsed: impl FnMut(usize, usize, usize),
+        poll_action: impl FnMut(usize) -> Option<CooperativeAction>,
+        send_response: impl FnMut(crate::lsp::jsonrpc::RequestId, Result<String, String>),
+    ) -> ElaborateOutcome {
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(||
+            self.pass(file_map, version, is_cancelled, emit, on_command_parsed, poll_action, send_response)));
+        // A twin has nobody to go back to.
+        if self.twin.is_some() { leap_sys::process::exit_now(if outcome.is_ok() { 0 } else { 101 }); }
+        outcome.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn pass(
+        &mut self,
+        file_map: &FileMap,
+        version: i64,
+        is_cancelled: &dyn Fn() -> bool,
         mut emit: impl FnMut(ElaborateEvent),
         mut on_command_parsed: impl FnMut(usize, usize, usize),
         mut poll_action: impl FnMut(usize) -> Option<CooperativeAction>,
         mut send_response: impl FnMut(crate::lsp::jsonrpc::RequestId, Result<String, String>),
     ) -> ElaborateOutcome {
+        // The client hears of what the file's process does.
+        let is_twin = std::cell::Cell::new(false);
+        let mut emit = |event| if !is_twin.get() { emit(event) };
+        let mut on_command_parsed = |start, token_end, end| if !is_twin.get() { on_command_parsed(start, token_end, end) };
+        let mut poll_action = |end| if is_twin.get() { None } else { poll_action(end) };
         crate::lsp::start_pass(version);
         let pass_start = std::time::Instant::now();
         // What cancelling swallowed since the last pass would end this pass's first command.
@@ -2570,7 +2596,6 @@ impl LspSession {
                                 let last_idx = earliest_unlinted_snap!();
                                 return self.cancelled(last_idx, new_text, None);
                             }
-                            self.copies(file_map, true);
                             self.take_answers(std::time::Duration::from_millis(2), &mut emit);
                             service_coop!($end);
                             continue;
@@ -2712,6 +2737,24 @@ impl LspSession {
                 break;
             }
 
+            if self.beside.is_some() || self.twin.is_some() {
+                let stops = is_eoi || Frontend::is_terminal(&self.cx.ps, &stx) || self.cx.e.lints_in_place()
+                    || !self.cx.e.is_overlap_safe_command(&stx) || self.cx.e.declares_inductive(&stx);
+                // The file's process alone runs what has effects or asks the kernel.
+                if self.twin.is_some() && stops { return ElaborateOutcome::Fatal; }
+                if let Some(beside) = &mut self.beside {
+                    let key = super::beside::Beside::key(&new_text[self.snapshots.last().map_or(0, |s| s.raw_end)..cmd_raw_end]);
+                    let count = beside.wanted(key, eof - cmd_start);
+                    if stops { beside.stops_at(key); beside.on = false; }
+                    else if !beside.on && count > 0 && later.is_empty() && self.cx.e.m.kernel.as_ref().is_some_and(|k| !k.has_pending_imports())
+                        && self.twins(count, eof - cmd_start)
+                    {
+                        is_twin.set(true);
+                        pending_kernel.clear();
+                        pending_import_lints.clear();
+                    }
+                }
+            }
             if !later.is_empty() {
                 let wait = self.cx.e.lints_in_place() || !self.cx.e.is_overlap_safe_command(&stx) || self.cx.e.declares_inductive(&stx);
                 if wait && log_startup { eprintln!("lsp waits at {cmd_start}: {} commands later", later.len()); }
@@ -2738,12 +2781,12 @@ impl LspSession {
             self.cx.e.suppress_elab_errors = stx.has_missing()
                 && self.cx.e.scope_option("showPartialSyntaxErrors").as_deref() != Some("true");
 
+            let cmd_began = std::time::Instant::now();
             let t_cmd_elab0 = log_startup.then(std::time::Instant::now);
-            // The first command is the one that was edited: its proof stays here.
             let mut deferred_proof = None;
             let mut deferred = None;
-            self.cx.e.defer_proof = self.beside.as_ref().is_some_and(|b| b.width > 0) && !terminal
-                && (elaborated_commands > 0 || as_opened) && self.cx.e.m.kernel.as_ref().is_some_and(|k| !k.has_pending_imports());
+            self.cx.e.defer_proof = !terminal && (self.twin.is_some() || self.beside.as_ref().is_some_and(|b| b.on));
+            let proofs_before = self.cx.e.proofs_begun();
             let mut cmd_info = None;
             // Whether the command's linters had the kernel check its declarations: the kernel moved on.
             let mut lint_checked = false;
@@ -2842,6 +2885,10 @@ impl LspSession {
                         Ok(None) => extra_diags.push(fatal_header_diagnostic(file_map, cmd_start, "a deferred proof without its command".into())),
                         Err(x) => extra_diags.push(fatal_header_diagnostic(file_map, cmd_start, format!("{x:?}"))),
                     }
+                } else if last_handler && self.twin.is_some() {
+                    // The file's process reports it.
+                    self.cx.e.complete_command_info(0, &top_ref);
+                    let _ = self.cx.e.take_command_messages(&top_ref, parse_error);
                 } else if last_handler {
                     let lint_in_place = self.cx.e.lints_in_place();
                     self.cx.e.complete_command_info(0, &top_ref);
@@ -3041,6 +3088,7 @@ impl LspSession {
             }
 
             self.cx.e.defer_proof = false;
+            if self.twin.is_some() && self.cx.e.m.kernel_missed { return ElaborateOutcome::Fatal; }
             check_internal_failure!();
             let mut all_cmd_msgs = cmd_msgs.clone();
             all_cmd_msgs.extend(report_msgs.iter().cloned());
@@ -3168,11 +3216,15 @@ impl LspSession {
             }
             self.cached_doc = None;
             elaborated_commands += 1;
-            if self.snapshots[new_snap_idx].proof.is_some() {
-                let text = &new_text[cmd_start..cmd_raw_end];
-                self.beside.as_mut().expect("a deferred proof").wait_for(new_snap_idx, text);
+            if self.twin.is_some() {
+                later.clear();
+                if self.snapshots[new_snap_idx].proof.is_some() && !self.prove(file_map) { return ElaborateOutcome::Fatal; }
+                continue;
             }
-            self.copies(file_map, false);
+            if self.cx.e.proofs_begun() > proofs_before && self.snapshots[new_snap_idx].proof.is_none() && let Some(beside) = &mut self.beside {
+                let text = &new_text[self.snapshots[new_snap_idx - 1].raw_end..cmd_raw_end];
+                beside.took(super::beside::Beside::key(text), cmd_began.elapsed().as_secs_f64() * 1e3);
+            }
             self.take_answers(std::time::Duration::ZERO, &mut emit);
             advance_later!(false, cmd_raw_end);
 

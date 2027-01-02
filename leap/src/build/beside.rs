@@ -1,16 +1,17 @@
-//! Proofs beside a file's pass. The file's process elaborates of a theorem only its statement; copies of the process, forked
-//! while the pass goes on, elaborate the whole theorems and send back what the client is to hear of them. A copy takes its
-//! theorems from the last one to the first: it goes back to the state before each, as the process does after an edit, and
-//! elaborates it as it is always elaborated. So a proof sees what was there before its theorem, without the proofs above
-//! that nobody asked for, and what it changes is the copy's.
+//! Proofs beside a file's pass. Where a pass begins, the file's process forks copies of itself, its twins, and they all go
+//! through the commands below. Each does all of every command except a theorem's proof: that is done by the one twin that
+//! takes it, and the others go on behind the theorem's statement, as the file's process does. So a proof runs where it always
+//! runs, in the state behind its statement, and whatever it changes is its twin's. The twin sends the proof and what the
+//! client is to hear of the command to the file's process, which has the kernel check all proofs in the file's order.
 #![forbid(unsafe_code)]
 use crate::lsp::protocol::LeanDiagnostic;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
+use std::rc::Rc;
 use std::time::Duration;
 
-/// What a copy found out of the command of a snapshot.
+/// What a twin found out of the command of a snapshot.
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Answer {
     pub(super) snapshot: usize,
@@ -23,33 +24,49 @@ pub(super) struct Answer {
     pub(super) ms: f64,
 }
 
-/// A command whose proof waits for a copy.
-pub(super) struct Waiting {
-    pub(super) snapshot: usize,
-    pub(super) key: u64,
-    pub(super) ms: f64,
-}
-
-struct Copy {
+struct Running {
     pid: i32,
     stream: UnixStream,
     read: Vec<u8>,
-    /// The snapshots it owes an answer for.
-    owes: Vec<(usize, u64)>,
+}
+
+/// This process is a twin.
+pub(super) struct Twin {
+    out: UnixStream,
+    marks: Rc<leap_sys::mmap::SharedMarks>,
+    /// The snapshot of the first mark.
+    first: usize,
+    pub(super) born: std::time::Instant,
+}
+
+impl Twin {
+    pub(super) fn takes(&self, snapshot: usize) -> bool { self.marks.take(snapshot - self.first) }
+
+    pub(super) fn send(&mut self, answer: &Answer) -> std::io::Result<()> {
+        let bytes = bincode::serialize(answer).expect("an answer");
+        self.out.write_all(&(bytes.len() as u32).to_le_bytes())?;
+        self.out.write_all(&bytes)
+    }
 }
 
 #[derive(Default)]
 pub(super) struct Beside {
-    /// How many copies may run at once.
-    pub(super) width: usize,
-    pub(super) waiting: Vec<Waiting>,
-    running: Vec<Copy>,
-    /// How long the commands took, by their text.
+    /// How many twins may run.
+    width: usize,
+    running: Vec<Running>,
+    /// Whether the twins that were forked go through the command that comes now.
+    pub(super) on: bool,
+    /// How long the theorems took, by their text.
     times: FxHashMap<u64, f64>,
+    /// The commands, by their text, that no twin runs.
+    stops: FxHashSet<u64>,
+    /// The commands that an edit took back, from the first to the last, as the file had them.
+    ahead: Vec<u64>,
+    at: usize,
 }
 
-/// A copy takes at least this much work: making one costs some milliseconds here, and the pages that both then write.
-const WORTH_A_COPY: f64 = 60.0;
+/// Twins take at least this much work: making them costs some milliseconds here, and the pages that they then write.
+const WORTH_TWINS: f64 = 100.0;
 
 impl Beside {
     pub(super) fn of_environment() -> Option<Self> {
@@ -64,94 +81,95 @@ impl Beside {
         h.finish()
     }
 
-    pub(super) fn wait_for(&mut self, snapshot: usize, text: &str) {
-        let key = Self::key(text);
-        let ms = self.times.get(&key).copied().unwrap_or(text.len() as f64 * 0.03);
-        self.waiting.push(Waiting { snapshot, key, ms });
+    /// The commands that an edit takes back.
+    pub(super) fn taken_back(&mut self, keys: Vec<u64>) {
+        if !keys.is_empty() { (self.ahead, self.at) = (keys, 0); }
     }
 
-    /// The commands that the next copy takes: those that wait, once they are worth one, or at the file's `end` a share of
-    /// them. None while as many copies run as may.
-    pub(super) fn next(&mut self, end: bool) -> Option<Vec<Waiting>> {
-        let free = self.width.saturating_sub(self.running.len());
-        let ms: f64 = self.waiting.iter().map(|w| w.ms).sum();
-        if free == 0 || self.waiting.is_empty() || (!end && ms < WORTH_A_COPY) { return None; }
-        if !end { return Some(std::mem::take(&mut self.waiting)); }
-        let share = (ms / free as f64).max(WORTH_A_COPY / 2.0);
-        let (mut taken, mut sum) = (Vec::new(), 0.0);
-        while let Some(w) = self.waiting.pop() {
-            sum += w.ms;
-            taken.push(w);
-            if sum >= share { break; }
-        }
-        taken.reverse();
-        Some(taken)
+    pub(super) fn took(&mut self, key: u64, ms: f64) { self.times.insert(key, ms); }
+    pub(super) fn stops_at(&mut self, key: u64) { self.stops.insert(key); }
+
+    /// How many twins to fork before the command `key`, with `rest` bytes of the file from there on.
+    pub(super) fn wanted(&mut self, key: u64, rest: usize) -> usize {
+        self.at = self.at.min(self.ahead.len());
+        // An edited command is in the place of the one that was there.
+        if let Some(i) = self.ahead[self.at..].iter().position(|&k| k == key) { self.at += i; }
+        let ahead = &self.ahead[self.at..];
+        let work: Vec<f64> = if self.ahead.is_empty() { vec![rest as f64 * 0.03 / 4.0; 4] } else {
+            ahead.iter().take_while(|k| !self.stops.contains(k)).map(|k| self.times.get(k).copied().unwrap_or(0.0)).collect()
+        };
+        self.at += 1;
+        let (sum, longest) = work.iter().fold((0.0, 1.0f64), |(s, m), &w| (s + w, m.max(w)));
+        if sum < WORTH_TWINS || self.width == 0 { return 0; }
+        // More don't end sooner than the longest proof.
+        self.width.min((sum / longest).ceil() as usize)
     }
 
-    pub(super) fn started(&mut self, pid: i32, stream: UnixStream, batch: &[Waiting]) {
-        stream.set_nonblocking(true).expect("a copy's socket");
-        self.running.push(Copy { pid, stream, read: Vec::new(), owes: batch.iter().map(|w| (w.snapshot, w.key)).collect() });
+    pub(super) fn started(&mut self, pid: i32, stream: UnixStream) {
+        stream.set_nonblocking(true).expect("a twin's socket");
+        self.running.push(Running { pid, stream, read: Vec::new() });
+        self.on = true;
     }
 
-    pub(super) fn is_idle(&self) -> bool { self.running.is_empty() && self.waiting.is_empty() }
+    pub(super) fn any_running(&self) -> bool { !self.running.is_empty() }
 
-    /// The first snapshot without its answer.
-    pub(super) fn first_open(&self) -> Option<usize> {
-        self.waiting.iter().map(|w| w.snapshot).chain(self.running.iter().flat_map(|c| c.owes.iter().map(|o| o.0))).min()
-    }
-
-    /// The answers that came, waiting up to `wait` for one. Snapshots whose copy ended without one come back as `lost`.
-    pub(super) fn collect(&mut self, wait: Duration) -> (Vec<Answer>, Vec<usize>) {
-        let (mut answers, mut lost) = (Vec::new(), Vec::new());
-        if self.running.is_empty() { return (answers, lost); }
+    /// The answers that came, waiting up to `wait` for one.
+    pub(super) fn collect(&mut self, wait: Duration) -> Vec<Answer> {
+        let mut answers = Vec::new();
+        if self.running.is_empty() { return answers; }
         if !wait.is_zero() {
             let mut fds: Vec<_> = self.running.iter()
                 .map(|c| libc::pollfd { fd: std::os::fd::AsRawFd::as_raw_fd(&c.stream), events: libc::POLLIN, revents: 0 }).collect();
             let _ = leap_sys::process::poll_fds(&mut fds, wait.as_millis() as i32);
         }
-        let times = &mut self.times;
-        self.running.retain_mut(|copy| {
+        self.running.retain_mut(|twin| {
             let mut ended = false;
             let mut chunk = [0u8; 1 << 16];
             loop {
-                match copy.stream.read(&mut chunk) {
+                match twin.stream.read(&mut chunk) {
                     Ok(0) => { ended = true; break; }
-                    Ok(n) => copy.read.extend_from_slice(&chunk[..n]),
+                    Ok(n) => twin.read.extend_from_slice(&chunk[..n]),
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
                     Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
                     Err(_) => { ended = true; break; }
                 }
             }
             let mut at = 0;
-            while let Some(len) = copy.read.get(at..at + 4) {
+            while let Some(len) = twin.read.get(at..at + 4) {
                 let len = u32::from_le_bytes(len.try_into().unwrap()) as usize;
-                let Some(bytes) = copy.read.get(at + 4..at + 4 + len) else { break };
-                let answer: Answer = bincode::deserialize(bytes).expect("a copy's answer");
-                if let Some(i) = copy.owes.iter().position(|o| o.0 == answer.snapshot) {
-                    times.insert(copy.owes.remove(i).1, answer.ms);
-                }
-                answers.push(answer);
+                let Some(bytes) = twin.read.get(at + 4..at + 4 + len) else { break };
+                answers.push(bincode::deserialize(bytes).expect("a twin's answer"));
                 at += 4 + len;
             }
-            copy.read.drain(..at);
-            if ended {
-                lost.extend(copy.owes.drain(..).map(|o| o.0));
-                let _ = leap_sys::process::wait(copy.pid);
-            }
+            twin.read.drain(..at);
+            if ended { let _ = leap_sys::process::wait(twin.pid); }
             !ended
         });
-        (answers, lost)
+        answers
     }
 
-    /// End all copies: what they work on is of no use any more.
+    /// End all twins: what they work on is of no use any more.
     pub(super) fn stop(&mut self) {
-        self.waiting.clear();
-        for copy in self.running.drain(..) { leap_sys::process::kill_and_reap(copy.pid); }
+        self.on = false;
+        for twin in self.running.drain(..) { leap_sys::process::kill_and_reap(twin.pid); }
     }
-}
 
-pub(super) fn send(stream: &mut UnixStream, answer: &Answer) -> std::io::Result<()> {
-    let bytes = bincode::serialize(answer).expect("an answer");
-    stream.write_all(&(bytes.len() as u32).to_le_bytes())?;
-    stream.write_all(&bytes)
+    /// Fork `count` twins before the command of snapshot `first`, of which `commands` more can follow. In a twin, what it is.
+    pub(super) fn fork(&mut self, count: usize, first: usize, commands: usize) -> Option<Twin> {
+        self.stop();
+        let marks = Rc::new(leap_sys::mmap::SharedMarks::new(commands));
+        let parent = std::process::id() as i32;
+        for _ in 0..count {
+            let (ours, theirs) = UnixStream::pair().expect("a twin's socket");
+            match crate::lsp::worker::quiet(leap_sys::process::fork_process).expect("fork a twin of the worker") {
+                Some(pid) => self.started(pid, ours),
+                None => {
+                    leap_sys::process::set_pdeathsig_kill(parent);
+                    self.running.clear();
+                    return Some(Twin { out: theirs, marks, first, born: std::time::Instant::now() });
+                }
+            }
+        }
+        None
+    }
 }

@@ -257,6 +257,37 @@ impl<T: Copy> MapAllocation<T> {
     }
 }
 
+/// Marks that this process and the copies forked from it share: each can be taken once, by one of them.
+pub struct SharedMarks { marks: *const std::sync::atomic::AtomicU8, bytes: usize }
+
+impl SharedMarks {
+    /// `count` marks that nobody has taken.
+    pub fn new(count: usize) -> Self {
+        let bytes = count.max(1);
+        // SAFETY: a new anonymous mapping, owned by the value. Its pages read as zero.
+        let p = unsafe { libc::mmap(std::ptr::null_mut(), bytes, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED | libc::MAP_ANONYMOUS, -1, 0) };
+        assert!(p != libc::MAP_FAILED, "marks shared with copies: {}", io::Error::last_os_error());
+        Self { marks: p.cast(), bytes }
+    }
+
+    fn all(&self) -> &[std::sync::atomic::AtomicU8] {
+        // SAFETY: the mapping holds `bytes` initialized bytes until the value is dropped, and every process uses them as atomics.
+        unsafe { std::slice::from_raw_parts(self.marks, self.bytes) }
+    }
+
+    /// Take mark `i`: whether nobody had.
+    pub fn take(&self, i: usize) -> bool { self.all()[i].swap(1, std::sync::atomic::Ordering::AcqRel) == 0 }
+
+    pub fn taken(&self, i: usize) -> bool { self.all()[i].load(std::sync::atomic::Ordering::Acquire) != 0 }
+}
+
+impl Drop for SharedMarks {
+    fn drop(&mut self) {
+        // SAFETY: the mapping that `new` made, which nothing refers to any more.
+        unsafe { libc::munmap(self.marks.cast_mut().cast(), self.bytes); }
+    }
+}
+
 /// The host's page size, which `mmap`'s file offsets and `madvise`'s addresses are multiples of. x86-64 has 4 KiB pages;
 /// an AArch64 kernel is built with 4, 16 or 64 KiB ones and says which in the auxiliary vector (`AT_PAGESZ`).
 #[inline]
