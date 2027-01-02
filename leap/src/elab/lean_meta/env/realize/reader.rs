@@ -52,6 +52,10 @@ pub(in crate::elab::lean_meta) struct Attributes {
 }
 
 impl Attributes {
+    pub(in crate::elab::lean_meta) fn is_empty(&self) -> bool {
+        self.source.is_none() && self.names.is_empty() && self.entries.is_empty()
+    }
+
     fn refresh<C: Core>(rt: &mut Rt<H<C>>) -> Result<()> {
         let f = rt.find_str("Lean.attributeMapRef").ok_or("missing attribute registry")?;
         let reference = rt.call_objs(f, Vec::new()).map_err(|Trap(t)| t)?;

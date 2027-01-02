@@ -1911,7 +1911,7 @@ impl Exts {
     /// are captured in the kept-initializer image's writable-cells segment rather than in `Exts`).
     pub(super) fn is_clean_for_kept(&self) -> bool {
         self.persistent_registry.is_none()
-            && self.builtin_attributes.entries.is_empty()
+            && self.builtin_attributes.is_empty()
             && self.enclosing_scopes.is_empty()
             && self.closure_bind_cache.is_empty()
             && self.scoped_fids.is_empty()
