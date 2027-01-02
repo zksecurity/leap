@@ -2051,6 +2051,7 @@ impl LspSession {
         let mut on_command_parsed = |start, token_end, end| if !is_twin.get() { on_command_parsed(start, token_end, end) };
         let mut poll_action = |end| if is_twin.get() { None } else { poll_action(end) };
         crate::lsp::start_pass(version);
+        if let Some(beside) = &mut self.beside { beside.stop(); }
         let pass_start = std::time::Instant::now();
         // What cancelling swallowed since the last pass would end this pass's first command.
         crate::meta::forget_pending();
