@@ -1,1 +1,0 @@
-- Warm startups reuse the already-loaded toolchain dependency metadata, defer Lean `Import` object construction for unmapped modules, and memory-map `olean-entries.bin` without copying it twice, reducing startup time and memory.
