@@ -982,11 +982,12 @@ impl Programs {
         let base = load_manifest(&ws.base).key();
         this.base_key = base;
         let bundled_mask_path = super::exe_root().map(|r| r.join("programs/exe-base-mask.json"));
-        let base_cache_path = crate::elab::lean_meta::cache_dir().join(format!(
+        let base_cache_name = format!(
             "exe-base-mask-{}-{}.json",
             env!("LEAP_BUILD_ID"),
             hex(&base)
-        ));
+        );
+        let base_cache_path = crate::elab::lean_meta::trusted_cache_dir().join(&base_cache_name);
         let mut base_set = None;
         let read_mask_cache = |path: &Path| -> Option<FxHashMap<String, u8>> {
             let bytes = std::fs::read(path).ok()?;
@@ -1013,12 +1014,15 @@ impl Programs {
                     core_mask.insert(m.header.module.clone(), mask);
                 }
             }
-            if let Ok(bytes) = serde_json::to_vec(&BaseCache {
-                build_id: env!("LEAP_BUILD_ID").to_owned(),
-                base_key: base,
-                core_mask: core_mask.iter().map(|(k, &v)| (k.clone(), v)).collect(),
-            }) {
-                let _ = super::write_atomic(&base_cache_path, &bytes);
+            if crate::elab::lean_meta::trusts_run_cache()
+                && let Ok(bytes) = serde_json::to_vec(&BaseCache {
+                    build_id: env!("LEAP_BUILD_ID").to_owned(),
+                    base_key: base,
+                    core_mask: core_mask.iter().map(|(k, &v)| (k.clone(), v)).collect(),
+                })
+            {
+                let write_path = crate::elab::lean_meta::cache_dir().join(&base_cache_name);
+                let _ = super::write_atomic(&write_path, &bytes);
             }
             base_set = Some(loaded);
             core_mask

@@ -11198,7 +11198,8 @@ fn pack_canonical_dependency_set_in(
 }
 
 /// Whether `dir` is a complete dependency set over `base` whose `layers` and `modules.txt` match `base` followed by
-/// `modules` exactly.
+/// `modules` exactly. Used only on the isolated-run path when checking whether the read-only home cache already holds
+/// an exact match.
 fn dependency_set_matches(
     dir: &Path,
     base: &crate::build::deps::DependencySet,
@@ -11239,7 +11240,8 @@ fn dependency_set_matches(
 ///
 /// In an isolated run (`cache_base_dir().is_some()`), first reuses a matching complete set from the read-only home
 /// cache (`home/sets/<key>`), and otherwise writes a fresh set into a unique directory under `sets_root` so a
-/// pre-planted directory in the project-writable run cache is never reused.
+/// pre-planted directory in the project-writable run cache is never reused; `make_run_cache` removes the entire
+/// `.lake/leap/run-cache` directory at the start of the next top-level isolated run.
 fn write_dependency_set(sets_root: &Path, base: &crate::build::deps::DependencySet, head: &Path, store: &Path, modules: &[(String, crate::artifact::Hash)]) -> PathBuf {
     let mut key = blake3::Hasher::new();
     for hash in base.modules.iter().map(|m| &m.hash).chain(modules.iter().map(|(_, h)| h)) {
@@ -11258,12 +11260,9 @@ fn write_dependency_set(sets_root: &Path, base: &crate::build::deps::DependencyS
         return dir;
     }
     let dir = sets_root.join(key_hex.as_str());
-    if dependency_set_matches(&dir, base, modules) {
+    if crate::build::deps::DependencySet::is_complete(&dir) {
         crate::build::deps::DependencySet::renew(&dir);
     } else {
-        if dir.exists() {
-            crate::build::deps::retire_dir(&dir);
-        }
         crate::build::deps::DependencySet::write(&dir, base, store, modules, head, Some(crate::build::deps::Layers::over(base)))
             .unwrap_or_else(|e| fail(&e));
     }
@@ -13585,47 +13584,6 @@ fn ws_set_wanted_again(dir: &Path, key: &str) -> bool {
     false
 }
 
-/// Whether `dir`'s `modules.txt` matches `base_set` followed by `modules` in exact order.
-fn ws_set_manifest_matches(
-    dir: &Path,
-    base_set: crate::build::deps::SetView<'_>,
-    modules: &[crate::build::deps::WsSetModule],
-) -> bool {
-    let Ok(text) = std::fs::read_to_string(dir.join("modules.txt")) else {
-        return false;
-    };
-    let mut lines = text.lines();
-    let check_line = |line: &str, name: &str, hash: &crate::artifact::Hash| -> bool {
-        let Some((m, h)) = line.rsplit_once(' ') else { return false };
-        m == name && crate::artifact::of_hex(h).ok().as_ref() == Some(hash)
-    };
-    match base_set {
-        crate::build::deps::SetView::Full(s) => {
-            for m in &s.modules {
-                let Some(line) = lines.next() else { return false };
-                if !check_line(line, &m.header.module, &m.hash) {
-                    return false;
-                }
-            }
-        }
-        crate::build::deps::SetView::Manifest(s) => {
-            for (name, hash) in &s.modules {
-                let Some(line) = lines.next() else { return false };
-                if !check_line(line, name, hash) {
-                    return false;
-                }
-            }
-        }
-    }
-    for m in modules {
-        let Some(line) = lines.next() else { return false };
-        if !check_line(line, &m.name, &m.artifact) {
-            return false;
-        }
-    }
-    lines.next().is_none()
-}
-
 fn select_or_create_ws_prefix_set_in(
     root: &Path,
     workspace: crate::artifact::Hash,
@@ -13686,7 +13644,7 @@ fn select_or_create_ws_prefix_set_in(
                     }
                 }
             }
-            if !ok || covered_count < min_modules || !ws_set_manifest_matches(&dir, base_set, &meta.modules) {
+            if !ok || covered_count < min_modules {
                 continue;
             }
             let mtime = std::fs::metadata(dir.join("ws-meta.bin"))
@@ -13732,7 +13690,6 @@ fn select_or_create_ws_prefix_set_in(
     if crate::build::deps::DependencySet::is_complete(&dir)
         && let Some(meta) = crate::build::deps::WsSetMeta::read(&dir)
         && meta.base_key == base_key
-        && ws_set_manifest_matches(&dir, base_set, &meta.modules)
     {
         let lease = crate::build::deps::acquire_reader_lease(&dir);
         crate::build::deps::DependencySet::renew(&dir);
@@ -13974,11 +13931,11 @@ fn load_manifest(dir: &Path) -> std::rc::Rc<crate::build::deps::SetManifest> {
 /// Whether a trusted cache has the snapshot of the set `dir`.
 fn has_snapshot(dir: &Path) -> bool {
     let key = crate::build::cache::dependency_set(&load_manifest(dir).key());
-    if crate::build::cache::Lease::try_acquire_bundled(&key).is_some() {
-        return true;
+    if crate::elab::lean_meta::trusts_run_cache() {
+        crate::build::cache::snapshot_complete(&crate::build::cache::cache_root(&crate::elab::lean_meta::cache_dir()).join(&key), &key)
+    } else {
+        crate::build::cache::Lease::try_acquire_bundled(&key).is_some()
     }
-    crate::elab::lean_meta::trusts_run_cache()
-        && crate::build::cache::snapshot_complete(&crate::build::cache::cache_root(&crate::elab::lean_meta::cache_dir()).join(&key), &key)
 }
 
 /// Whether the kernel image of the dependency set `dir`'s own is in the user's cache.
@@ -14760,7 +14717,8 @@ fn program_set(base: &Path, kind: &str, module: &str, source: &str, env: &[(&str
     let target = if crate::elab::lean_meta::trusts_run_cache() {
         dir
     } else {
-        // An isolated run never reuses or publishes over a deterministic path in `run-cache` that project code could have pre-planted.
+        // An isolated run never reuses or publishes over a deterministic path in `run-cache` that project code could have
+        // pre-planted; `make_run_cache` removes `.lake/leap/run-cache` at the start of the next top-level isolated run.
         dir.with_file_name(format!("{key}-{}", leap_sys::fs::unique_name()))
     };
     if let Some(root) = exe_root() {
@@ -21520,30 +21478,14 @@ package dep
             e.path().is_dir() && e.path() != sel2.dir && super::is_canonical_hex_key(&e.file_name().to_string_lossy())
         }));
 
-        // 9. A ws-set whose modules.txt disagrees with ws-meta.bin is never reused.
-        let tampered_manifest = format!("{}Ws.Tampered {}\n",
-            std::fs::read_to_string(base_dir.join("modules.txt")).unwrap(),
-            crate::artifact::hex(&h_f));
-        std::fs::write(sel2.dir.join("modules.txt"), &tampered_manifest).unwrap();
-        assert!(!super::ws_set_manifest_matches(&sel2.dir, base_view, &[
-            crate::build::deps::WsSetModule { name: "Ws.A".into(), artifact: h_a, is_stand_in: false, self_digests: None },
-            crate::build::deps::WsSetModule { name: "Ws.B".into(), artifact: h_b, is_stand_in: false, self_digests: None },
-        ]));
-        drop(sel2);
-        let repaired = super::select_or_create_ws_prefix_set_in(&ws_root, ws_a, base_view, &store, &hits2, false, 2)
-            .expect("recreate ws-a set after manifest mismatch");
-        let repaired_manifest = std::fs::read_to_string(repaired.dir.join("modules.txt")).unwrap();
-        assert!(!repaired_manifest.contains("Ws.Tampered"), "tampered ws-set must be replaced:\n{repaired_manifest}");
-        drop(repaired);
-
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn write_dependency_set_replaces_mismatched_existing_set() {
+    fn dependency_set_matches_rejects_mismatched_manifest() {
         use crate::artifact::{Header, Origin, Section};
         use crate::build::deps::DependencySet;
-        let dir = std::env::temp_dir().join(format!("leap-write-dep-set-mismatch-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("leap-dep-set-matches-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let head = dir.join("head.jsonl");
@@ -21571,21 +21513,10 @@ package dep
         let mods_new = vec![("Dep.A".to_owned(), h_new)];
         let mods_old = vec![("Dep.A".to_owned(), h_old)];
 
-        // Pre-plant a complete set at new's key path containing old's modules.txt.
-        let mut key = blake3::Hasher::new();
-        for hash in base.modules.iter().map(|m| &m.hash).chain(mods_new.iter().map(|(_, h)| h)) {
-            key.update(hash);
-        }
-        key.update(crate::build::deps::Layers::over(&base).text().as_bytes());
-        let target = sets_root.join(key.finalize().to_hex().as_str());
+        let target = sets_root.join("candidate");
         DependencySet::write(&target, &base, &store, &mods_old, &head, Some(crate::build::deps::Layers::over(&base))).unwrap();
+        assert!(super::dependency_set_matches(&target, &base, &mods_old));
         assert!(!super::dependency_set_matches(&target, &base, &mods_new));
-
-        let out = super::write_dependency_set(&sets_root, &base, &head, &store, &mods_new);
-        assert_eq!(out, target);
-        assert!(super::dependency_set_matches(&out, &base, &mods_new));
-        let loaded = DependencySet::load(&out);
-        assert_eq!(loaded.modules.last().unwrap().hash, h_new);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

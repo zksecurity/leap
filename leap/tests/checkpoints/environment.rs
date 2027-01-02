@@ -12637,6 +12637,7 @@ fn isolated_run_rejects_project_written_cache_sidecars() {
     let (ok, text) = run_build(&["B"]);
     assert!(poison_ran.exists(), "attack 2 lakefile poison script did not run:\n{text}");
     assert!(!ok, "isolated build accepted outdated B via pre-planted run-cache/sets/<key>:\n{text}");
+    assert!(text.contains("Type mismatch") || text.contains("goal"), "expected kernel/elab failure on B (attack 2):\n{text}");
 
     // Attack 3: forge `set-index.bin` (both in `run-cache/sets/<key_v2>` and `run-cache/set-indices/`) replacing
     // `hash_v2` with `hash_v1` inside `set-index.bin` while keeping `modules.txt`'s hash valid.
@@ -12681,6 +12682,7 @@ fn isolated_run_rejects_project_written_cache_sidecars() {
     let (ok, text) = run_build(&["B"]);
     assert!(poison_ran.exists(), "attack 3 lakefile poison script did not run:\n{text}");
     assert!(!ok, "isolated build accepted outdated B via forged set-index.bin:\n{text}");
+    assert!(text.contains("Type mismatch") || text.contains("goal"), "expected kernel/elab failure on B (attack 3):\n{text}");
 
     // Sanity check: restoring `Dep.A` to `True` succeeds in the isolated run using the read-only home cache.
     let _ = fs::remove_file(&poison_script);

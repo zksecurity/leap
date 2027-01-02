@@ -1219,11 +1219,11 @@ pub(crate) fn dependency_set(set: &crate::artifact::Hash) -> String {
 /// Whether a trusted cache has the kernel image of the dependency set `set` (its key).
 pub(crate) fn has_kernel_image(cache: &Path, set: &crate::artifact::Hash) -> bool {
     let key = KernelImageKeys::dependencies().key(set);
-    if Lease::try_acquire_bundled(&key).is_some() {
-        return true;
+    if crate::elab::lean_meta::trusts_run_cache() {
+        snapshot_complete(&cache_root(cache).join(&key), &key)
+    } else {
+        Lease::try_acquire_bundled(&key).is_some()
     }
-    crate::elab::lean_meta::trusts_run_cache()
-        && snapshot_complete(&cache_root(cache).join(&key), &key)
 }
 
 /// Kernel images, keyed by the dependency set they replay with a version: the binary that replays them (whose kernel

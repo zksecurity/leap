@@ -487,18 +487,21 @@ pub(super) fn load_base_world(
         return Ok(ExeWorld::with_base(flat));
     }
 
-    let cache_dir = crate::elab::lean_meta::cache_dir();
-    let cache_path = cache_dir.join(format!(
+    let cache_name = format!(
         "exe-world-base-v4-{}-{}.bin",
         env!("LEAP_BUILD_ID"),
         hex(&eff_base_key)
-    ));
-    if let Ok(flat) = FlatBaseWorld::from_file(&cache_path, env!("LEAP_BUILD_ID"), &eff_base_key) {
+    );
+    let read_cache_path = crate::elab::lean_meta::trusted_cache_dir().join(&cache_name);
+    if let Ok(flat) = FlatBaseWorld::from_file(&read_cache_path, env!("LEAP_BUILD_ID"), &eff_base_key) {
         return Ok(ExeWorld::with_base(flat));
     }
 
     let flat = build_base_world(ws_base, &eff_base_key, jobs)?;
-    let _ = crate::cli::write_atomic(&cache_path, flat.as_bytes());
+    if crate::elab::lean_meta::trusts_run_cache() {
+        let write_cache_path = crate::elab::lean_meta::cache_dir().join(&cache_name);
+        let _ = crate::cli::write_atomic(&write_cache_path, flat.as_bytes());
+    }
     Ok(ExeWorld::with_base(flat))
 }
 
