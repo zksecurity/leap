@@ -33,6 +33,8 @@ pub(crate) fn check_declaration(
 ) -> (Terms, Store, Result<()>) {
     assert!(!context.live(), "a declaration checks in the context captured when it was declared");
     let base = t.checkpoint();
+    let mut config = limits.config.scoped();
+    let mut replay_peak = 0;
     let mut discarded = None;
     let mut exhausted = false;
     let mut refusal = None;
@@ -42,7 +44,7 @@ pub(crate) fn check_declaration(
         let expand = store.proof_eta == ProofEta::Expand;
         let frozen = t.frozen();
         let mut en = Engine::new(
-            limits.config,
+            config,
             t,
             Some(&frozen),
             env,
@@ -79,6 +81,19 @@ pub(crate) fn check_declaration(
                 let frames = en.budget.frames_exhausted();
                 (t, store) = en.into_parts();
                 let Err(error) = r else { break Ok(()) };
+                if config.replay(&error, store.diverged) {
+                    // Start again in pooled order, including wide inference.
+                    // A clean bounded pass can examine additional arguments.
+                    drop(error);
+                    let (clean, peak, poll) = rewind_pass(&mut t, base, store, context, limits, None);
+                    store = clean;
+                    replay_peak = peak;
+                    if let Err(interrupted) = poll {
+                        break Err(interrupted);
+                    }
+                    exhausted = false;
+                    continue;
+                }
                 if refusal.is_some() || matches!(error.exception(), KernelException::Interrupted) {
                     break Err(error);
                 }
@@ -124,9 +139,7 @@ pub(crate) fn check_declaration(
     } else {
         r
     };
-    if let Some(capacity) = discarded {
-        store.record_discarded_peak(capacity);
-    }
+    store.record_discarded_peak(replay_peak.max(discarded.unwrap_or(0)));
     let r = match r {
         Ok(()) => Ok(()),
         Err(error) => {

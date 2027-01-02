@@ -1214,10 +1214,10 @@ private abbrev zeroRankFindInput (out : _root_.Sum (ZeroRankFamilies × parse.In
     parse.Input := match out with
   | .inl (_, input, _) | .inr (_, input, _) => input
 
-private theorem zero_rank_find_outer_eq {all aux us ps k_np inds ctors}
+private theorem zero_rank_find_outer_eq {all aux us ps div k_np inds ctors}
     (n : inductive.Nested) :
     ∀ it input target store template found out,
-      inductive.Nested.zero_rank_nested_family_loop0_loop0 all aux us ps it n input k_np target inds ctors
+      inductive.Nested.zero_rank_nested_family_loop0_loop0 all aux us ps it n input div k_np target inds ctors
         store template found = Result.ok out → GenCtxFrame (zeroRankFindInput out) input := by
   partial_induct inductive.Nested.zero_rank_nested_family_loop0_loop0
   intro loop ih it input target store template found out h
@@ -1232,9 +1232,9 @@ private abbrev zeroRankCtorInput (out : _root_.Sum
     parse.Input := match out with
   | .inl (input, _, _) | .inr (_, input) => input
 
-private theorem zero_rank_ctor_input {all input n np target inds j it j' key ps ty nps ni cs rec refl nest names ret il safe partial_ id nps' ni' cs'} :
+private theorem zero_rank_ctor_input {all input n div np target inds j it j' key ps ty nps ni cs rec refl nest names ret il safe partial_ id nps' ni' cs'} :
     ∀ iter ctors out,
-      inductive.Nested.zero_rank_nested_family_loop0_loop1 all iter n input np target inds ctors j it j'
+      inductive.Nested.zero_rank_nested_family_loop0_loop1 all iter n input div np target inds ctors j it j'
         key ps ty nps ni cs rec refl nest names ret il safe partial_ id nps' ni' cs' = Result.ok out →
       zeroRankCtorInput out = input := by
   partial_induct inductive.Nested.zero_rank_nested_family_loop0_loop1
@@ -1244,19 +1244,19 @@ private theorem zero_rank_ctor_input {all input n np target inds j it j' key ps 
     | exact ih _ _ _ h
     | (cases Result.ok_injective h; rfl)
 
-private theorem zero_rank_family_outer_eq {i o n np all aux us ps target target' r}
-    (h : inductive.Nested.zero_rank_nested_family n i np all aux us ps target = Result.ok (r, o, target')) :
+private theorem zero_rank_family_outer_eq {i o n div divOut np all aux us ps target target' r}
+    (h : inductive.Nested.zero_rank_nested_family n i div np all aux us ps target = Result.ok (r, o, divOut, target')) :
     GenCtxFrame o i := by
-  have found {it input target store template pairs out inds ctors}
-      (h : inductive.Nested.zero_rank_nested_family_loop0_loop0 all aux us ps it n input np target inds ctors
+  have found {it input div target store template pairs out inds ctors}
+      (h : inductive.Nested.zero_rank_nested_family_loop0_loop0 all aux us ps it n input div np target inds ctors
         store template pairs = Result.ok out) : GenCtxFrame (zeroRankFindInput out) input :=
     zero_rank_find_outer_eq n _ _ _ _ _ _ _ h
-  have ctorFrame {iter input target inds ctors j it j' key ps ty nps ni cs rec refl nest names ret il safe partial_ id nps' ni' cs' out}
-      (h : inductive.Nested.zero_rank_nested_family_loop0_loop1 all iter n input np target inds ctors j it j'
+  have ctorFrame {iter input div target inds ctors j it j' key ps ty nps ni cs rec refl nest names ret il safe partial_ id nps' ni' cs' out}
+      (h : inductive.Nested.zero_rank_nested_family_loop0_loop1 all iter n input div np target inds ctors j it j'
         key ps ty nps ni cs rec refl nest names ret il safe partial_ id nps' ni' cs' = Result.ok out) :
       zeroRankCtorInput out = input := zero_rank_ctor_input _ _ _ h
   have loopFrame : ∀ it input (inds : alloc.vec.Vec inductive.Ind) (ctors : alloc.vec.Vec inductive.Ctor) out,
-      inductive.Nested.zero_rank_nested_family_loop0 all aux us ps it n input np target inds ctors = Result.ok out →
+      inductive.Nested.zero_rank_nested_family_loop0 all aux us ps it n input div np target inds ctors = Result.ok out →
       GenCtxFrame out.2.1 input := by
     partial_induct inductive.Nested.zero_rank_nested_family_loop0
     intro loop ih it input inds ctors out h0
@@ -1269,8 +1269,8 @@ private theorem zero_rank_family_outer_eq {i o n np all aux us ps target target'
   unwind h
   exact loopFrame _ _ _ _ _ h
 
-private theorem check_zero_rank_loop_input (result : U32) : ∀ (n : inductive.Nested) (i : parse.Input) (g : Usize) out,
-    inductive.Nested.check_zero_rank_loop n i result g = Result.ok out → out.2.1 = i := by
+private theorem check_zero_rank_loop_input (result : U32) (div : Bool) : ∀ (n : inductive.Nested) (i : parse.Input) (g : Usize) out,
+    inductive.Nested.check_zero_rank_loop n i result div g = Result.ok out → out.2.1 = i := by
   partial_induct inductive.Nested.check_zero_rank_loop
   intro loop ih n i g out h
   unwind h
@@ -1278,30 +1278,30 @@ private theorem check_zero_rank_loop_input (result : U32) : ∀ (n : inductive.N
     | exact ih _ _ _ _ h
     | (cases Result.ok_injective h; rfl)
 
-private theorem check_zero_rank_loop_input' {n : inductive.Nested} {i : parse.Input} {result : U32} {g : Usize} {out}
-    (h : inductive.Nested.check_zero_rank_loop n i result g = Result.ok out) : out.2.1 = i :=
-  check_zero_rank_loop_input result _ _ _ _ h
+private theorem check_zero_rank_loop_input' {n : inductive.Nested} {i : parse.Input} {result : U32} {div : Bool} {g : Usize} {out}
+    (h : inductive.Nested.check_zero_rank_loop n i result div g = Result.ok out) : out.2.1 = i :=
+  check_zero_rank_loop_input result div _ _ _ _ h
 
 private theorem check_zero_rank_inner_loop1_outer_eq (ngroups : Usize) (groupOf : std.collections.hash.map.HashMap U32 Usize
     rustc_hash.FxBuildHasher alloc.alloc.Global) (n : inductive.Nested) :
-    ∀ it input edges out,
-      inductive.Nested.check_zero_rank_inner_loop1 it n input ngroups groupOf edges = Result.ok out →
-      GenCtxFrame out.2 input := by
+    ∀ it input div edges out,
+      inductive.Nested.check_zero_rank_inner_loop1 it n input div ngroups groupOf edges = Result.ok out →
+      GenCtxFrame out.2.1 input := by
   partial_induct inductive.Nested.check_zero_rank_inner_loop1
-  intro loop ih it input edges out h
+  intro loop ih it input div edges out h
   unwind h using [zero_rank_family_outer_eq]
   all_goals first
-    | (have frame := ih _ _ _ _ h; chain_gen_frame)
+    | (have frame := ih _ _ _ _ _ h; chain_gen_frame)
     | (cases Result.ok_injective h; chain_gen_frame)
 
-private theorem check_zero_rank_inner_outer_eq {n : inductive.Nested} {i : parse.Input} {r}
-    (h : inductive.Nested.check_zero_rank_inner n i = Result.ok r) : GenCtxFrame r.2 i := by
+private theorem check_zero_rank_inner_outer_eq {n : inductive.Nested} {i : parse.Input} {div : Bool} {r}
+    (h : inductive.Nested.check_zero_rank_inner n i div = Result.ok r) : GenCtxFrame r.2.1 i := by
   unfold inductive.Nested.check_zero_rank_inner at h
   unwind h
-  exact check_zero_rank_inner_loop1_outer_eq _ _ _ _ _ _ _ h
+  exact check_zero_rank_inner_loop1_outer_eq _ _ _ _ _ _ _ _ h
 
-private theorem check_zero_rank_outer_eq {i o n result r}
-    (h : inductive.Nested.check_zero_rank n i result = Result.ok (r, o)) : GenCtxFrame o i := by
+private theorem check_zero_rank_outer_eq {i o n result div divOut r}
+    (h : inductive.Nested.check_zero_rank n i result div = Result.ok (r, o, divOut)) : GenCtxFrame o i := by
   unfold inductive.Nested.check_zero_rank at h
   unwind h using [check_zero_rank_loop_input', check_zero_rank_inner_outer_eq]
   all_goals (cases Result.ok_injective h; chain_gen_frame)
@@ -1334,8 +1334,8 @@ theorem nested_restore_recursors_context_eq {ns : inductive.Nested} {s s' : pars
   (nested_restore_recursors_outer_eq hrr).2.2
 
 /-- `inductive.Nested.check_zero_rank` leaves `context` and `generations` unchanged. -/
-theorem check_zero_rank_context_eq {i o : parse.Input} {n : inductive.Nested} {result : U32} {r}
-    (h : inductive.Nested.check_zero_rank n i result = Result.ok (r, o)) :
+theorem check_zero_rank_context_eq {i o : parse.Input} {n : inductive.Nested} {result : U32} {div divOut : Bool} {r}
+    (h : inductive.Nested.check_zero_rank n i result div = Result.ok (r, o, divOut)) :
     o.context = i.context ∧ o.generations = i.generations :=
   (check_zero_rank_outer_eq h).2.2
 
@@ -1363,8 +1363,8 @@ theorem nested_restore_recursors_block_input_frame {ns : inductive.Nested} {s s'
   blockInputFrame_of_outer_extra h.1.1 h.2.1
 
 /-- `inductive.Nested.check_zero_rank` preserves `BlockInputFrame`. -/
-theorem check_zero_rank_block_input_frame {i o : parse.Input} {n : inductive.Nested} {result : U32} {r}
-    (h : inductive.Nested.check_zero_rank n i result = Result.ok (r, o)) :
+theorem check_zero_rank_block_input_frame {i o : parse.Input} {n : inductive.Nested} {result : U32} {div divOut : Bool} {r}
+    (h : inductive.Nested.check_zero_rank n i result div = Result.ok (r, o, divOut)) :
     BlockInputFrame i o :=
   have h0 := check_zero_rank_outer_eq h
   blockInputFrame_of_outer_extra h0.1.1 h0.2.1

@@ -10,6 +10,7 @@ meta import LeapRefinement.Host.ReadsCores
 
 @[expose] public section
 
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_7 Kernel.scope_backend.Storage.nodes_equal_loop
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_7 Kernel.scope_backend.Storage.packed_ref
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_7 Kernel.scope_backend.Storage.packed_ref_slow
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_7 Kernel.scope_backend.Storage.polymorphic_at
@@ -21,5 +22,4 @@ derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_7 Kernel.scope_backen
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_7 Kernel.scope_backend.Storage.view_packed.closure.Insts.CoreOpsFunctionFnOnceTupleU32ArrayU322.call_once
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_7 Kernel.snapshot.Staged.rename
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_7 Kernel.snapshot.encode.new_hint_entries_loop0_loop0
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_7 Kernel.snapshot.encode.write_hints_fresh_loop0
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L001_7

@@ -331,6 +331,7 @@ pub struct MetaHost<C: Core> {
     simp_runs: Vec<simp::ActiveRun>,
     /// Native simproc tables by their immutable roots and their default-set interpretation. Source states are held.
     simprocs_cache: rustc_hash::FxHashMap<([usize; 4], bool), (Obj<lean_rt::views::MetaSimpSimprocs>, std::rc::Rc<simp::SimprocsOf>)>,
+    /// Default-simproc classification cache keyed by `(simproc_bases Rc ptr, MetaSimpSimprocs address)` while retaining key objects.
     simproc_defaults: simp::SimprocDefaults,
     /// Cached `Sum Simproc DSimproc` callbacks from `builtinSimprocDeclsRef.procs` for the natively-ported
     /// `Lean.Meta.Grind` builtin simprocs, keyed by the immutable `BuiltinSimprocs` object pointer.
@@ -493,6 +494,14 @@ thread_local! {
     static CORE_STATE_ACTIVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+fn swap_core_state_cell(
+    cell: &std::cell::RefCell<Option<Obj<lean_rt::view::StRef<lean_rt::views::CoreState>>>>,
+    state: Option<Obj<lean_rt::view::StRef<lean_rt::views::CoreState>>>,
+) -> Option<Obj<lean_rt::view::StRef<lean_rt::views::CoreState>>> {
+    CORE_STATE_ACTIVE.with(|active| active.set(state.is_some()));
+    cell.replace(state)
+}
+
 impl<C: Core> MetaHost<C> {
     pub(super) fn core_state(&self) -> Option<Obj<lean_rt::view::StRef<lean_rt::views::CoreState>>> {
         self.core_state.borrow().clone()
@@ -502,8 +511,7 @@ impl<C: Core> MetaHost<C> {
         &self,
         state: Option<Obj<lean_rt::view::StRef<lean_rt::views::CoreState>>>,
     ) -> Option<Obj<lean_rt::view::StRef<lean_rt::views::CoreState>>> {
-        CORE_STATE_ACTIVE.with(|active| active.set(state.is_some()));
-        self.core_state.replace(state)
+        swap_core_state_cell(&self.core_state, state)
     }
 }
 
@@ -732,31 +740,634 @@ impl<C: Core> TaskContext<C> {
     }
 
     /// Exchange the running task's context with this one, except the world.
+    /// Destructures `MetaHost` and `TaskCalls` exhaustively so adding a field to `MetaHost`
+    /// fails to compile until its per-task handling is explicitly classified.
     fn exchange(&mut self, rt: &mut Rt<MetaHost<C>>, finished: bool) {
         use std::mem::swap;
-        let h = &mut rt.host;
-        let c = &mut self.calls;
-        macro_rules! fields { ($($f:ident),* $(,)?) => { $(swap(&mut h.$f, &mut c.$f);)* } }
-        fields!(tasks, core_depth, in_diagnostic_run, realize_scope, proof_run_epoch, simp_runs, parsing, info_conv, realizing, command, lean_frames, command_aux, adds_native, eval_envs,
-            eval_envs_held, term_states, unfold_failure, fresh_marks, message_scope, forward_depth, formatting_message, format_names,
-            unfold_reducible_caches, converted);
-        c.linting = rt.io.set_linting(c.linting);
+        let MetaHost {
+            // Exchanged with `self.calls` below.
+            tasks,
+            core_depth,
+            in_diagnostic_run,
+            realize_scope,
+            proof_run_epoch,
+            simp_runs,
+            parsing,
+            core_state,
+            info_conv,
+            realizing,
+            command,
+            lean_frames,
+            command_aux,
+            adds_native,
+            eval_envs,
+            eval_envs_held,
+            term_states,
+            unfold_failure,
+            fresh_marks,
+            message_scope,
+            forward_depth,
+            formatting_message,
+            format_names,
+            unfold_reducible_caches,
+            converted,
+            // Cleared on every task switch (caches tied to the running task's term/mvar world).
+            reducible_target_cache,
+            live_inst_cache,
+            direct_inst_cache,
+            find_neg_cache,
+            // Exchanged via `self.elaboration` / `rt.host.elab_held()` below, or in `switch_task` (`free_task`).
+            elab: _,
+            free_task: _,
+            hs,
+            sync,
+            // Synchronous per-call guards (`observe_has_tag`, `messages::logging`) that do not
+            // yield to or await tasks, so no task switch occurs while they are non-default.
+            has_tag_depth: _,
+            thrown_environment: _,
+            // Shared across tasks on the same runtime: immutable tables, startup/image state,
+            // content-keyed caches, command-level state, and module-wide counters.
+            console_to_process: _,
+            names: _,
+            native_names: _,
+            persistent_name_memo: _,
+            name_memo: _,
+            ident_raws: _,
+            source: _,
+            source_text: _,
+            file_name_obj: _,
+            dynamic_imports: _,
+            waiting_root: _,
+            proofs: _,
+            diagnostic_file: _,
+            term_fns: _,
+            info_epoch: _,
+            info_empty_mctx: _,
+            info_body_name: _,
+            info_elab_ext_indices: _,
+            info_elaborators_key: _,
+            info_elaborators: _,
+            boxed_fn_cache: _,
+            can_unfold_elabs: _,
+            frozen_mctxs: _,
+            info_projection: _,
+            info_history: _,
+            completion: _,
+            deprecated_args: _,
+            linter_instructions: _,
+            linter_time: _,
+            macros: _,
+            macro_extension: _,
+            macro_state: _,
+            tactic_extension: _,
+            tactic_state: _,
+            term_extension: _,
+            term_entries: _,
+            lacks_term_state: _,
+            term_mark: _,
+            handler_state_version: _,
+            do_builtins: _,
+            core_macro_kinds: _,
+            core_tactic_kinds: _,
+            tactics: _,
+            commands: _,
+            terms: _,
+            keyed_attrs: _,
+            core_tactics: _,
+            core_modules: _,
+            fns: _,
+            exts: _,
+            reducibility: _,
+            ematch_unassigned: _,
+            alpha_share_dummy: _,
+            alpha_share_scratch: _,
+            smart_unfolding_cache: _,
+            option_diff_cache: _,
+            simp_reducible_cfg_cache: _,
+            simp_method_const_cache: _,
+            simp_bases_cache: _,
+            simp_closest_cache: _,
+            simproc_bases_cache: _,
+            // Keyed by `(simproc_bases Rc ptr, MetaSimpSimprocs address)` while retaining cached key objects.
+            simproc_defaults: _,
+            runs: _,
+            diagnostic_runs: _,
+            realize_overflow_runs: _,
+            proof_run_counts: _,
+            proof_overflow_runs: _,
+            run_lmvar_counts: _,
+            diagnostic_run_lmvar_counts: _,
+            proof_run_lmvar_counts: _,
+            im: _,
+            simp_counts: _,
+            simprocs_cache: _,
+            builtin_grind_simprocs: _,
+            simp_congr_cache: _,
+            simp_state_caches: _,
+            grind_simprocs: _,
+            grind_symbol_prios: _,
+            grind_attr_simprocs: _,
+            grind_ext_names: _,
+            grind_parents: _,
+            sync_instr: _,
+            lean_parsers: _,
+            overlays: _,
+            record_exts: _,
+            macro_stacks: _,
+            reserved_preds: _,
+            sync_kernel_refusals: _,
+            log_at_kernel_refusal: _,
+            suspended_calls: _,
+            applied_parser_effects: _,
+            lean_commands: _,
+            forwarding_parser_entries: _,
+            file_setup: _,
+            frontend_option_decls: _,
+            options_memo: _,
+            native_lib: _,
+            native_stale: _,
+            parser_collectors: _,
+            pending_inits: _,
+            builtin_inits: _,
+            program_inits: _,
+            initialized_images: _,
+            initializer_failures: _,
+            imported_regular_inits: _,
+            imported_regular_inits_ready: _,
+            imported_fns_len: _,
+            pending_at_start: _,
+            active_image_scope: _,
+            frame_options: _,
+            keyed_configs: _,
+            empty_lctx: _,
+            section_vars: _,
+            open_decls_cache: _,
+            outer_scopes: _,
+            opened: _,
+            last_cmd_stx: _,
+            scope_frame: _,
+            macro_methods: _,
+            expanded_macro_decls: _,
+        } = &mut rt.host;
+        let TaskCalls {
+            tasks: c_tasks,
+            core_depth: c_core_depth,
+            in_diagnostic_run: c_in_diagnostic_run,
+            realize_scope: c_realize_scope,
+            proof_run_epoch: c_proof_run_epoch,
+            simp_runs: c_simp_runs,
+            parsing: c_parsing,
+            core_state: c_core_state,
+            info_conv: c_info_conv,
+            realizing: c_realizing,
+            command: c_command,
+            lean_frames: c_lean_frames,
+            command_aux: c_command_aux,
+            branch_view,
+            adds_native: c_adds_native,
+            eval_envs: c_eval_envs,
+            eval_envs_held: c_eval_envs_held,
+            term_states: c_term_states,
+            unfold_failure: c_unfold_failure,
+            fresh_marks: c_fresh_marks,
+            message_scope: c_message_scope,
+            forward_depth: c_forward_depth,
+            formatting_message: c_formatting_message,
+            format_names: c_format_names,
+            unfold_reducible_caches: c_unfold_reducible_caches,
+            converted: c_converted,
+            linting,
+        } = &mut self.calls;
+        swap(tasks, c_tasks);
+        swap(core_depth, c_core_depth);
+        swap(in_diagnostic_run, c_in_diagnostic_run);
+        swap(realize_scope, c_realize_scope);
+        swap(proof_run_epoch, c_proof_run_epoch);
+        swap(simp_runs, c_simp_runs);
+        swap(parsing, c_parsing);
+        swap(info_conv, c_info_conv);
+        swap(realizing, c_realizing);
+        swap(command, c_command);
+        swap(lean_frames, c_lean_frames);
+        swap(command_aux, c_command_aux);
+        swap(adds_native, c_adds_native);
+        swap(eval_envs, c_eval_envs);
+        swap(eval_envs_held, c_eval_envs_held);
+        swap(term_states, c_term_states);
+        swap(unfold_failure, c_unfold_failure);
+        swap(fresh_marks, c_fresh_marks);
+        swap(message_scope, c_message_scope);
+        swap(forward_depth, c_forward_depth);
+        swap(formatting_message, c_formatting_message);
+        swap(format_names, c_format_names);
+        swap(unfold_reducible_caches, c_unfold_reducible_caches);
+        swap(converted, c_converted);
+        *linting = rt.io.set_linting(*linting);
         // Native code holds the cell; the task's Lean caller is its value.
-        c.core_state = h.replace_core_state(c.core_state.take());
-        // The engine's view of the module's constants is the running native call's.
-        h.elab_held().m.swap_branch_view(&mut c.branch_view);
-        h.reducible_target_cache = None;
-        h.live_inst_cache = None;
-        h.direct_inst_cache.clear();
-        h.find_neg_cache.clear();
+        *c_core_state = swap_core_state_cell(core_state, c_core_state.take());
+        *reducible_target_cache = None;
+        *live_inst_cache = None;
+        direct_inst_cache.clear();
+        find_neg_cache.clear();
         let e = &mut self.elaboration;
-        h.hs.exchange_task_bindings(&mut e.bindings);
-        swap(&mut h.sync, &mut e.sync);
+        hs.exchange_task_bindings(&mut e.bindings);
+        swap(sync, &mut e.sync);
         crate::meta::swap_pending(&mut e.pending);
-        let el = h.elab_held();
+        // The engine's view of the module's constants is the running native call's.
+        let el = rt.host.elab_held();
+        el.m.swap_branch_view(branch_view);
         el.swap_task_term(&mut e.term);
         el.m.swap_task_registers(&mut e.registers);
         el.m.switch_task_caches(&mut e.registers, finished);
+    }
+}
+
+/// Which realization/command scope is being entered through [`SavedScopeHost`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ScopeHostMode {
+    /// `realize::isolated_scope`: runs a single realization or query in an isolated view.
+    Isolated,
+    /// `realize::activate_command`: enters a frozen command context (deferred linters, proof owner, reader).
+    Command,
+    /// `realize::run_in_command_scope`: runs an entire `IO.processCommandsIncrementally` session.
+    CommandSession,
+}
+
+struct SavedCommandSessionHost {
+    scope_frame: Option<scopes::CommandFrame>,
+    outer_scopes: Vec<scopes::OuterList>,
+    opened: scopes::Opened,
+    open_decls_cache: Option<(std::sync::Arc<Vec<crate::elab::OpenDecl>>, Obj<lean_rt::view::List<lean_rt::views::OpenDecl>>)>,
+    section_vars: Option<((Vec<crate::syntax::Syntax>, Vec<crate::name::Name>), (Obj<lean_rt::view::Array<lean_rt::views::Syntax>>, Obj<lean_rt::view::Array<lean_rt::views::Name>>))>,
+    lean_commands: u32,
+    applied_parser_effects: Vec<(crate::parse::state::Entry, crate::parse::module::Kind)>,
+    message_scope: Option<messages::Caller>,
+    term_states: boundary::TermStates,
+    macro_stacks: term_reader::MacroStacks,
+    fresh_marks: Vec<(u64, Obj<lean_rt::view::StRef<lean_rt::views::CoreState>>, messages::SavedScope, crate::core::RecursionDepth)>,
+    command_aux: usize,
+    sync_kernel_refusals: Vec<(Obj, String)>,
+    log_at_kernel_refusal: Option<String>,
+    info_projection: Option<info::Projection>,
+    info_history: crate::meta::projection::History,
+    info_conv: Option<Box<info::Conv>>,
+    expanded_macro_decls: Vec<crate::name::Name>,
+    source_text: Option<(Arc<str>, Obj<lean_rt::view::Str>)>,
+    last_cmd_stx: Option<(Obj<lean_rt::view::Str>, crate::syntax::Syntax, Obj<lean_rt::views::Syntax>)>,
+    converted: syntax::Converted,
+}
+
+/// Host state saved when entering `isolated_scope`, `activate_command`, or `run_in_command_scope`.
+/// [`enter`](Self::enter) destructures [`MetaHost`] exhaustively and [`exit`](Self::exit)
+/// destructures `self` and [`SavedCommandSessionHost`] exhaustively (no `..`), so adding a field
+/// to `MetaHost` fails to compile until its scope isolation is explicitly decided and restored.
+#[must_use]
+pub(super) struct SavedScopeHost<C: Core> {
+    names: handles::Handles,
+    sync: state::Sync<C>,
+    reducibility: boundary::Reducibility,
+    grind_simprocs: grind::Simprocs,
+    command: bool,
+    forward_depth: usize,
+    lean_frames: usize,
+    core_state: Option<Obj<lean_rt::view::StRef<lean_rt::views::CoreState>>>,
+    realizing: Vec<Option<crate::name::Name>>,
+    adds_native: Option<String>,
+    forwarding_parser_entries: bool,
+    realize_scope: Option<Option<std::rc::Rc<std::cell::RefCell<RealizeRunScope>>>>,
+    session: Option<SavedCommandSessionHost>,
+}
+
+impl<C: Core> SavedScopeHost<C> {
+    pub(super) fn enter(host: &mut MetaHost<C>, mvars: usize, lmvars: usize, mode: ScopeHostMode) -> Self {
+        let MetaHost {
+            // Managed by the caller's `with_replaced_elab` / `view.swap`.
+            elab: _,
+            exts: _,
+            // Swapped across all three scope modes.
+            hs,
+            sync,
+            reducibility,
+            grind_simprocs,
+            command,
+            forward_depth,
+            lean_frames,
+            core_state,
+            realizing,
+            adds_native,
+            forwarding_parser_entries,
+            // Swapped only in `Isolated` (which increments realization nesting depth).
+            realize_scope,
+            // Swapped only in `CommandSession` (full nested `processCommandsIncrementally` pipeline).
+            scope_frame,
+            outer_scopes,
+            opened,
+            open_decls_cache,
+            section_vars,
+            lean_commands,
+            applied_parser_effects,
+            message_scope,
+            term_states,
+            macro_stacks,
+            fresh_marks,
+            command_aux,
+            sync_kernel_refusals,
+            log_at_kernel_refusal,
+            info_projection,
+            info_history,
+            info_conv,
+            expanded_macro_decls,
+            source_text,
+            last_cmd_stx,
+            converted,
+            // Swapped right alongside `Leap.fileRef` in `run_in_command_scope`.
+            source: _,
+            file_name_obj: _,
+            diagnostic_file: _,
+            // --- Immutable runtime tables and startup/image state ---
+            console_to_process: _,
+            im: _,
+            fns: _,
+            core_modules: _,
+            names: _,
+            native_names: _,
+            persistent_name_memo: _,
+            name_memo: _,
+            ident_raws: _,
+            term_fns: _,
+            info_empty_mctx: _,
+            info_body_name: _,
+            info_elab_ext_indices: _,
+            boxed_fn_cache: _,
+            do_builtins: _,
+            keyed_attrs: _,
+            ematch_unassigned: _,
+            alpha_share_dummy: _,
+            alpha_share_scratch: _,
+            simp_method_const_cache: _,
+            builtin_grind_simprocs: _,
+            grind_ext_names: _,
+            grind_parents: _,
+            record_exts: _,
+            file_setup: _,
+            frontend_option_decls: _,
+            native_lib: _,
+            native_stale: _,
+            parser_collectors: _,
+            pending_inits: _,
+            builtin_inits: _,
+            program_inits: _,
+            initialized_images: _,
+            initializer_failures: _,
+            imported_regular_inits: _,
+            imported_regular_inits_ready: _,
+            imported_fns_len: _,
+            pending_at_start: _,
+            active_image_scope: _,
+            empty_lctx: _,
+            macro_methods: _,
+            // --- Caches checked by immutable object key, stamp, or configuration ---
+            info_elaborators_key: _,
+            info_elaborators: _,
+            can_unfold_elabs: _, // pooled scratch elaborators whose `ElabContext` is overwritten on every pop
+            frozen_mctxs: _, // arena of frozen MetavarContexts indexed by handle
+            live_inst_cache: _, // keyed by mvar context pointer + revision
+            direct_inst_cache: _, // keyed by mvar context pointer + expr addr
+            find_neg_cache: _, // keyed by expr addr
+            completion: _, // LSP completion index, invalidated by stamp
+            macros: _,
+            macro_extension: _,
+            macro_state: _,
+            tactic_extension: _,
+            tactic_state: _,
+            term_extension: _,
+            term_entries: _,
+            lacks_term_state: _,
+            term_mark: _,
+            handler_state_version: _,
+            core_macro_kinds: _,
+            core_tactic_kinds: _,
+            tactics: _,
+            commands: _,
+            terms: _,
+            reducible_target_cache: _,
+            unfold_reducible_caches: _, // keyed by env/config pointer; swapped per task in TaskCalls
+            smart_unfolding_cache: _,
+            option_diff_cache: _,
+            simp_reducible_cfg_cache: _,
+            simp_bases_cache: _,
+            simp_closest_cache: _,
+            simproc_bases_cache: _,
+            simprocs_cache: _,
+            // Keyed by `(simproc_bases Rc ptr, MetaSimpSimprocs address)` while retaining cached key objects.
+            simproc_defaults: _,
+            simp_congr_cache: _,
+            simp_state_caches: _,
+            grind_symbol_prios: _,
+            grind_attr_simprocs: _,
+            lean_parsers: _,
+            overlays: _,
+            reserved_preds: _,
+            options_memo: _,
+            frame_options: _,
+            keyed_configs: _,
+            // --- Live per-call, task, and module state intentionally inherited or balanced by caller ---
+            free_task: _, // scope id the free task entered on; a nested `with_replaced_elab` gets a distinct scope id
+            tasks: _, // stack of active `Host::task_begin` marks, balanced by task_begin/task_end
+            suspended_calls: _, // global count of suspended tasks inside native calls, balanced by SuspendedCalls guard
+            core_depth: _, // nesting depth of core tactic calls, balanced per call
+            in_diagnostic_run: _, // inherited so realizations triggered during diagnostics keep using diagnostic_runs
+            proof_run_epoch: _, // inherited by realizations inside a proof body (cleared explicitly by with_owner_context)
+            simp_runs: _, // stack of active native simp runs, balanced per simp call
+            parsing: _, // active parser call stack, balanced per parse call
+            eval_envs: _, // stack of active `evalConst` environments, balanced per evalConst
+            eval_envs_held: _, // roots keeping `eval_envs` alive for the current task
+            unfold_failure: _, // single-slot exception returned by `custom_can_unfold`, taken immediately by caller
+            formatting_message: _, // balanced save/restore around message formatting
+            format_names: _, // scratch name-resolution cache for the active message formatting call
+            has_tag_depth: _, // balanced increment/decrement in `Lean.MessageData.hasTag`
+            thrown_environment: _, // balanced save/restore while logging a Lean exception
+            // Monotonic counters and module-wide accumulators/owners.
+            runs: _,
+            diagnostic_runs: _,
+            realize_overflow_runs: _,
+            proof_run_counts: _,
+            proof_overflow_runs: _,
+            run_lmvar_counts: _,
+            diagnostic_run_lmvar_counts: _,
+            proof_run_lmvar_counts: _,
+            info_epoch: _,
+            core_tactics: _,
+            simp_counts: _,
+            sync_instr: _,
+            linter_instructions: _,
+            linter_time: _,
+            deprecated_args: _,
+            dynamic_imports: _,
+            waiting_root: _,
+            proofs: _,
+        } = host;
+
+        let mut names = handles::Handles::default();
+        hs.swap_context(&mut names);
+        let sync_fns = sync.f;
+        let saved_sync = std::mem::replace(sync, state::Sync::for_isolated_scope(sync_fns, mvars, lmvars));
+        let saved_core_state = swap_core_state_cell(core_state, None);
+        let saved_realize_scope = (mode == ScopeHostMode::Isolated).then(|| {
+            let depth = realize_scope.as_ref().map_or(1, |s| s.borrow().depth + 1);
+            realize_scope.replace(std::rc::Rc::new(std::cell::RefCell::new(RealizeRunScope {
+                depth,
+                runs: 0,
+                lmvar_counts: Vec::new(),
+            })))
+        });
+        let session = (mode == ScopeHostMode::CommandSession).then(|| SavedCommandSessionHost {
+            scope_frame: scope_frame.take(),
+            outer_scopes: std::mem::take(outer_scopes),
+            opened: std::mem::take(opened),
+            open_decls_cache: open_decls_cache.take(),
+            section_vars: section_vars.take(),
+            lean_commands: std::mem::replace(lean_commands, 0),
+            applied_parser_effects: std::mem::take(applied_parser_effects),
+            message_scope: message_scope.take(),
+            term_states: std::mem::take(term_states),
+            macro_stacks: std::mem::take(macro_stacks),
+            fresh_marks: std::mem::take(fresh_marks),
+            command_aux: std::mem::replace(command_aux, 0),
+            sync_kernel_refusals: std::mem::take(sync_kernel_refusals),
+            log_at_kernel_refusal: log_at_kernel_refusal.take(),
+            info_projection: info_projection.take(),
+            info_history: std::mem::take(info_history),
+            info_conv: info_conv.take(),
+            expanded_macro_decls: std::mem::take(expanded_macro_decls),
+            source_text: source_text.take(),
+            last_cmd_stx: last_cmd_stx.take(),
+            converted: std::mem::take(converted),
+        });
+        Self {
+            names,
+            sync: saved_sync,
+            reducibility: std::mem::take(reducibility),
+            grind_simprocs: std::mem::take(grind_simprocs),
+            command: std::mem::replace(command, false),
+            forward_depth: std::mem::replace(forward_depth, 0),
+            lean_frames: std::mem::replace(lean_frames, 0),
+            core_state: saved_core_state,
+            realizing: std::mem::take(realizing),
+            adds_native: adds_native.take(),
+            forwarding_parser_entries: std::mem::replace(forwarding_parser_entries, false),
+            realize_scope: saved_realize_scope,
+            session,
+        }
+    }
+
+    fn restore_fields(self, host: &mut MetaHost<C>) -> handles::Handles {
+        let Self {
+            names,
+            sync,
+            reducibility,
+            grind_simprocs,
+            command,
+            forward_depth,
+            lean_frames,
+            core_state,
+            realizing,
+            adds_native,
+            forwarding_parser_entries,
+            realize_scope,
+            session,
+        } = self;
+        if let Some(prev) = realize_scope {
+            host.realize_scope = prev;
+        }
+        if let Some(s) = session {
+            let SavedCommandSessionHost {
+                scope_frame,
+                outer_scopes,
+                opened,
+                open_decls_cache,
+                section_vars,
+                lean_commands,
+                applied_parser_effects,
+                message_scope,
+                term_states,
+                macro_stacks,
+                fresh_marks,
+                command_aux,
+                sync_kernel_refusals,
+                log_at_kernel_refusal,
+                info_projection,
+                info_history,
+                info_conv,
+                expanded_macro_decls,
+                source_text,
+                last_cmd_stx,
+                converted,
+            } = s;
+            host.converted = converted;
+            host.last_cmd_stx = last_cmd_stx;
+            host.source_text = source_text;
+            host.expanded_macro_decls = expanded_macro_decls;
+            host.info_conv = info_conv;
+            host.info_history = info_history;
+            host.info_projection = info_projection;
+            host.log_at_kernel_refusal = log_at_kernel_refusal;
+            host.sync_kernel_refusals = sync_kernel_refusals;
+            host.command_aux = command_aux;
+            host.fresh_marks = fresh_marks;
+            host.macro_stacks = macro_stacks;
+            host.term_states = term_states;
+            host.message_scope = message_scope;
+            host.applied_parser_effects = applied_parser_effects;
+            host.lean_commands = lean_commands;
+            host.section_vars = section_vars;
+            host.open_decls_cache = open_decls_cache;
+            host.opened = opened;
+            host.outer_scopes = outer_scopes;
+            host.scope_frame = scope_frame;
+        }
+        host.forwarding_parser_entries = forwarding_parser_entries;
+        host.adds_native = adds_native;
+        host.realizing = realizing;
+        host.replace_core_state(core_state);
+        host.lean_frames = lean_frames;
+        host.forward_depth = forward_depth;
+        host.command = command;
+        host.grind_simprocs = grind_simprocs;
+        host.reducibility = reducibility;
+        host.sync.end_declaration();
+        host.sync = sync;
+        names
+    }
+
+    pub(super) fn exit(self, host: &mut MetaHost<C>) {
+        let mut names = self.restore_fields(host);
+        host.hs.swap_context(&mut names);
+        names.end_declaration();
+    }
+
+    pub(super) fn exit_command_session(self, rt: &mut Rt<MetaHost<C>>, isolate_locals: bool) {
+        let mut names = self.restore_fields(&mut rt.host);
+        if isolate_locals {
+            rt.host.clear_volatile_caches();
+            rt.host.hs.forget_variable_memos();
+            rt.host.hs.sweep_unused_local_entries();
+            if !rt.tasks.has_pending()
+                && rt.host.suspended_calls.get() == 0
+                && other_fibers_idle(rt)
+                && rt.host.hs.has_no_open_local_handles(rt.host.elab_ref().m.st_ref())
+            {
+                rt.host.hs.swap_context(&mut names);
+                names.end_declaration();
+                rt.host.hs.forget_variable_conversions();
+            } else {
+                names.end_declaration();
+                rt.elab().m.keep_command_locals();
+            }
+        } else {
+            rt.host.hs.swap_context(&mut names);
+            names.end_declaration();
+        }
     }
 }
 
@@ -9517,12 +10128,13 @@ impl<C: Core> Elab<C> {
             };
             let rt = &mut meta.rt;
             let setup_ref = top_ref.clone();
+            let in_file = rt.elab().in_file;
             let inner = env::with_command_context(
                 rt,
                 frozen_env.borrow(),
+                in_file,
                 move |elab, outer| {
                     elab.command = command;
-                    elab.in_file = outer.in_file;
                     elab.file_text = outer.file_text.clone();
                     std::mem::swap(&mut elab.file_lines, &mut outer.file_lines);
                     std::mem::swap(&mut elab.project_options, &mut outer.project_options);
@@ -12882,5 +13494,157 @@ mod region_header_cache_tests {
         assert!(dir.path().join("mathlib-c.pack").exists());
         assert!(!dir.path().join("mathlib-b.pack").exists());
         assert!(!dir.path().join("toolchain.pack").exists());
+    }
+
+    #[test]
+    fn saved_scope_host_round_trips_all_modes_and_preserves_converted_syntax() {
+        let (mut rt, _im) = load_rt::<crate::meta::Meta>(Images::new(Vec::new()), None);
+        let mut elab = Elab::new(crate::meta::Meta::new(
+            crate::env::Store::empty(),
+            crate::env::Env::new(Vec::new()),
+            Default::default(),
+        ));
+        let kind_name = elab.m.st.names.of("test.kind");
+        let macro_name = elab.m.st.names.of("test.macro");
+        let realizing_name = elab.m.st.names.of("test.realizing");
+        let outer_node = crate::syntax::Syntax::node(
+            kind_name,
+            vec![crate::syntax::Syntax::atom("outer")],
+        );
+        let inner_node = crate::syntax::Syntax::node(
+            macro_name,
+            vec![crate::syntax::Syntax::atom("inner")],
+        );
+        let outer_src = persistent_source("def outer := 1\n");
+        let inner_src = persistent_source("def inner := 2\n");
+        fn empty_phm<K, V>() -> Obj<lean_rt::views::PhmNode<K, V>> {
+            Obj::<lean_rt::views::PhmNode<K, V>>::entries(Obj::array_of(
+                (0..32).map(|_| Obj::<lean_rt::views::PhmEntry<K, V, lean_rt::views::PhmNode<K, V>>>::null()),
+            ))
+        }
+        fn empty_pa<T>() -> Obj<lean_rt::views::PersistentArray<T>> {
+            Obj::<lean_rt::views::PersistentArray<T>>::new(
+                Obj::<lean_rt::views::PersistentArrayNode<T>>::leaf(Obj::array_of(std::iter::empty())),
+                Obj::array_of(std::iter::empty()),
+                Obj::small(0),
+                5,
+                Obj::small(0),
+            )
+        }
+        let dummy_core = rt.new_ref(Obj::<lean_rt::views::CoreState>::new(
+            Obj::scalar(0),
+            Obj::small(0),
+            Obj::<lean_rt::views::NameGenerator>::new(Obj::<lean_rt::views::Name>::of_str("_uniq"), Obj::small(1)),
+            Obj::<lean_rt::views::DeclNameGenerator>::new(
+                Obj::<lean_rt::views::Name>::anonymous_impl(),
+                Obj::small(1),
+                Obj::list_of(std::iter::empty()),
+            ),
+            Obj::scalar(0),
+            Obj::<lean_rt::views::CoreCache>::new(empty_phm(), empty_phm()),
+            Obj::scalar(0),
+            Obj::<lean_rt::views::MessageLog>::new(empty_pa(), empty_pa(), Obj::<lean_rt::views::TreeImpl<_, _>>::leaf()),
+            Obj::<lean_rt::views::InfoState>::new(true, empty_phm(), empty_phm(), empty_pa()),
+            Obj::array_of(std::iter::empty()),
+        ));
+
+        rt.with_replaced_elab(&mut elab, |rt| {
+            rt.host.source = outer_src.clone();
+            // Populate `converted` directly via `to_lean_owned` (non-empty `args`, `last_cmd_stx` unset)
+            // so the post-exit identity check exercises `converted` itself rather than `last_cmd_stx`.
+            let before_obj = syntax::to_lean_owned(&mut rt.host, &outer_node);
+            assert!(syntax::to_lean_owned(&mut rt.host, &outer_node).borrow().same(before_obj.borrow()));
+
+            for mode in [ScopeHostMode::Isolated, ScopeHostMode::Command, ScopeHostMode::CommandSession] {
+                rt.host.command = true;
+                rt.host.forward_depth = 3;
+                rt.host.lean_frames = 2;
+                let _ = rt.host.replace_core_state(Some(dummy_core.clone()));
+                rt.host.realizing = vec![Some(realizing_name)];
+                rt.host.adds_native = Some("testAttr".into());
+                rt.host.forwarding_parser_entries = true;
+                rt.host.realize_scope = Some(std::rc::Rc::new(std::cell::RefCell::new(RealizeRunScope {
+                    depth: 4,
+                    runs: 7,
+                    lmvar_counts: vec![1, 2],
+                })));
+                rt.host.lean_commands = 5;
+                rt.host.command_aux = 9;
+                rt.host.log_at_kernel_refusal = Some("outer refusal".into());
+                rt.host.expanded_macro_decls = vec![macro_name];
+                rt.host.source_text = Some((std::sync::Arc::from("def outer := 1\n"), outer_src.clone()));
+                rt.host.last_cmd_stx = Some((outer_src.clone(), outer_node.clone(), before_obj.clone()));
+
+                let saved = SavedScopeHost::enter(&mut rt.host, 1, 2, mode);
+
+                // Every mode clears the shared per-scope host state.
+                assert!(!rt.host.command);
+                assert_eq!(rt.host.forward_depth, 0);
+                assert_eq!(rt.host.lean_frames, 0);
+                assert!(rt.host.core_state().is_none());
+                assert!(!CORE_STATE_ACTIVE.with(std::cell::Cell::get));
+                assert!(rt.host.realizing.is_empty());
+                assert!(rt.host.adds_native.is_none());
+                assert!(!rt.host.forwarding_parser_entries);
+
+                // `realize_scope` advances depth only in `Isolated`.
+                let depth_inside = rt.host.realize_scope.as_ref().unwrap().borrow().depth;
+                assert_eq!(depth_inside, if mode == ScopeHostMode::Isolated { 5 } else { 4 });
+
+                // Command-session fields are cleared only in `CommandSession`.
+                if mode == ScopeHostMode::CommandSession {
+                    assert_eq!(rt.host.lean_commands, 0);
+                    assert_eq!(rt.host.command_aux, 0);
+                    assert!(rt.host.log_at_kernel_refusal.is_none());
+                    assert!(rt.host.expanded_macro_decls.is_empty());
+                    assert!(rt.host.source_text.is_none());
+                    assert!(rt.host.last_cmd_stx.is_none());
+
+                    // Converting a non-empty syntax node on another source text inside a nested
+                    // CommandSession resets the inner `converted` table and must not disturb the
+                    // outer command's `converted` cache.
+                    let prev_src = std::mem::replace(&mut rt.host.source, inner_src.clone());
+                    let _ = syntax::to_lean_owned(&mut rt.host, &inner_node);
+                    rt.host.source = prev_src;
+                } else {
+                    assert_eq!(rt.host.lean_commands, 5);
+                    assert_eq!(rt.host.command_aux, 9);
+                    assert_eq!(rt.host.log_at_kernel_refusal.as_deref(), Some("outer refusal"));
+                }
+
+                // Mutate inside the nested scope to confirm `exit` restores rather than preserves inner writes.
+                rt.host.command = true;
+                rt.host.forward_depth = 99;
+                rt.host.lean_frames = 88;
+                rt.host.forwarding_parser_entries = true;
+                if mode == ScopeHostMode::CommandSession {
+                    rt.host.lean_commands = 42;
+                    rt.host.command_aux = 77;
+                }
+
+                saved.exit(&mut rt.host);
+
+                assert!(rt.host.command);
+                assert_eq!(rt.host.forward_depth, 3);
+                assert_eq!(rt.host.lean_frames, 2);
+                assert!(rt.host.core_state().is_some());
+                assert!(CORE_STATE_ACTIVE.with(std::cell::Cell::get));
+                assert_eq!(rt.host.realizing, vec![Some(realizing_name)]);
+                assert_eq!(rt.host.adds_native.as_deref(), Some("testAttr"));
+                assert!(rt.host.forwarding_parser_entries);
+                assert_eq!(rt.host.realize_scope.as_ref().unwrap().borrow().depth, 4);
+                assert_eq!(rt.host.lean_commands, 5);
+                assert_eq!(rt.host.command_aux, 9);
+                assert_eq!(rt.host.log_at_kernel_refusal.as_deref(), Some("outer refusal"));
+                assert_eq!(rt.host.expanded_macro_decls, vec![macro_name]);
+                assert!(rt.host.source_text.is_some());
+                assert!(rt.host.last_cmd_stx.is_some());
+                // Outer non-empty syntax node still hits `converted` directly (bypassing `last_cmd_stx`)
+                // and returns the exact same Lean object after the nested scope exits.
+                let after_obj = syntax::to_lean_owned(&mut rt.host, &outer_node);
+                assert!(after_obj.borrow().same(before_obj.borrow()));
+            }
+            let _ = rt.host.replace_core_state(None);
+        });
     }
 }

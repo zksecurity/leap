@@ -36,7 +36,7 @@ import tempfile
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
-GENERATORS = ['instances', 'universes', 'matches', 'macros', 'views']
+GENERATORS = ['instances', 'universes', 'matches', 'macros', 'views', 'conversion']
 DECLARATIONS = 100
 TIMEOUT = 300
 JOBS = 4

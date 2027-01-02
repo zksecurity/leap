@@ -14,6 +14,7 @@ meta import LeapRefinement.Host.SameCores
 
 derive_same_for LeapRefinement.Host.Twin.Bodies.L001_1 Kernel.env.Environment.intern_name_in
 derive_same_for LeapRefinement.Host.Twin.Bodies.L001_1 Kernel.env.Environment.num_name_in_loop
+derive_same_for LeapRefinement.Host.Twin.Bodies.L001_1 Kernel.env.Environment.rewind_package_names
 derive_same_for LeapRefinement.Host.Twin.Bodies.L001_1 Kernel.env.Environment.str_name_in_loop
 derive_same_for LeapRefinement.Host.Twin.Bodies.L001_1 Kernel.env.Environment.taken
 derive_same_for LeapRefinement.Host.Twin.Bodies.L001_1 Kernel.error.duplicate_mutual
@@ -23,5 +24,4 @@ derive_same_for LeapRefinement.Host.Twin.Bodies.L001_1 Kernel.flat.Image.from_ma
 derive_same_for LeapRefinement.Host.Twin.Bodies.L001_1 Kernel.inductive.Nested.constructor_origin
 derive_same_for LeapRefinement.Host.Twin.Bodies.L001_1 Kernel.inductive.fresh_universe.closure.Insts.CoreOpsFunctionFnOnceTupleShared0U32Bool.call_once
 derive_same_for LeapRefinement.Host.Twin.Bodies.L001_1 Kernel.inductive.literal_has_occ
-derive_same_for LeapRefinement.Host.Twin.Bodies.L001_1 Kernel.inductive.offset
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L001_1

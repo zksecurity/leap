@@ -468,7 +468,7 @@ set_option hygiene false in
 configuration. -/
 local macro "quotient_refused_ex " t:term : tactic => `(tactic| (
   have returned := (body_lift_ok run).1
-  refine ⟨fun _ => ⟨(⟨0#u64, ()⟩ : limits.Config), returned⟩, fun _ _ => ?_⟩
+  refine ⟨fun _ => ⟨(⟨0#u64, false, ()⟩ : limits.Config), returned⟩, fun _ _ => ?_⟩
   first
     | obtain ⟨-, rfl⟩ := Prod.mk.inj (Result.ok_injective returned)
     | (obtain ⟨_, _, returned⟩ := bind_eq_ok returned
@@ -8556,11 +8556,11 @@ private theorem declare_names_any_src {it : core.slice.iter.Iter U32} {ev : env.
     (hdecls : ∀ fm, (alloc.sync.Arc.deref ev.decls).flat = some fm →
       FlatBaseOK PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord (alloc.sync.Arc.deref fm).entries)
     (hq : AllReplies (LegalReply pureClosures own) q)
-    (h : (Twin.Body.StdModel.any.i703758602.LeapRefinement.Host.Twin.Bodies.L046_0 it ev).eval
-      (Twin.Body.StdModel.any.i703758602.LeapRefinement.Host.Twin.Bodies.L046_0 it ev).entry q = .ok (r, rest)) :
+    (h : (Twin.Body.StdModel.any.i703758602.LeapRefinement.Host.Twin.Bodies.L045_0 it ev).eval
+      (Twin.Body.StdModel.any.i703758602.LeapRefinement.Host.Twin.Bodies.L045_0 it ev).entry q = .ok (r, rest)) :
     core.slice.iter.Iter.Insts.CoreIterTraitsIteratorIteratorSharedAT.any
       declaration.Input.declare.closure.Insts.CoreOpsFunctionFnMutTupleShared0U32Bool it ev = .ok r := by
-  rw [Twin.Body.StdModel.any.i703758602.LeapRefinement.Host.Twin.Bodies.L046_0.eq_body] at h
+  rw [Twin.Body.StdModel.any.i703758602.LeapRefinement.Host.Twin.Bodies.L045_0.eq_body] at h
   have hmain : (∀ fm, (alloc.sync.Arc.deref ev.decls).flat = some fm →
         FlatBaseOK PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord (alloc.sync.Arc.deref fm).entries) →
       AllReplies (LegalReply pureClosures own) q →

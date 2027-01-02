@@ -983,6 +983,37 @@ pub struct Elab<C: Core> {
 }
 
 
+/// Module identity and file mode of an [`Elab`]. Intentionally omits `Default` so every
+/// temporary elaborator inherits from its parent ([`ElabContext::of`]) or specifies `in_file`
+/// explicitly rather than silently falling back to unchecked non-file mode.
+#[derive(Clone, Copy)]
+pub struct ElabContext {
+    pub module: Name,
+    pub main_module: Option<Name>,
+    pub module_file: bool,
+    pub in_file: bool,
+}
+
+impl ElabContext {
+    /// Capture the module identity and file mode of `parent`.
+    pub fn of<C: Core>(parent: &Elab<C>) -> Self {
+        Self {
+            module: parent.module,
+            main_module: parent.main_module,
+            module_file: parent.module_file,
+            in_file: parent.in_file,
+        }
+    }
+
+    /// Install this context onto an existing elaborator (e.g. a pooled scratch elaborator).
+    pub fn apply<C: Core>(self, elab: &mut Elab<C>) {
+        elab.module = self.module;
+        elab.main_module = self.main_module;
+        elab.module_file = self.module_file;
+        elab.in_file = self.in_file;
+    }
+}
+
 impl<C: Core> Elab<C> {
     /// Allocate a globally unique monotonic kernel-check sequence/marker ID (unique across commands
     /// and escaped/replayed `IO.Ref` snapshot tasks).
@@ -1146,7 +1177,7 @@ impl<C: Core> Elab<C> {
 
     pub fn new(mut m: C) -> Self {
         let k = Kinds::new(&mut m.st().names);
-        Self::with_kinds(m, k)
+        Self::with_kinds(m, k, ElabContext { module: Name::ANON, main_module: None, module_file: false, in_file: false })
     }
 
     /// Monotonically unique generation for variable-arena / trail resets across `Elab` instances.
@@ -1159,8 +1190,9 @@ impl<C: Core> Elab<C> {
         self.reset_generation = Self::next_reset_generation();
     }
 
-    /// An elaborator on `m` with the syntax kinds `k`, interned in `m`'s name table.
-    pub fn with_kinds(m: C, k: Kinds) -> Self {
+    /// An elaborator on `m` with syntax kinds `k` (interned in `m`'s name table) and explicit
+    /// module/file context `ctx` (no default for `in_file`).
+    pub fn with_kinds(m: C, k: Kinds, ctx: ElabContext) -> Self {
         let module_marks = ModuleMarks::default();
         Elab {
             reset_generation: Self::next_reset_generation(),
@@ -1197,7 +1229,7 @@ impl<C: Core> Elab<C> {
             environment_scopes: Default::default(),
             closed_opening: None,
             new_entries: Default::default(),
-            in_file: false,
+            in_file: ctx.in_file,
             isolated_realization: false,
             owns_command_locals: false,
             isolated_flushed_consts: 0,
@@ -1239,8 +1271,8 @@ impl<C: Core> Elab<C> {
             simproc_fired: Default::default(),
             omega_heads: Default::default(),
             trace_omega: { static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *V.get_or_init(|| std::env::var_os("LEAP_TRACE_OMEGA").is_some()) },
-            module: Name::ANON,
-            main_module: None,
+            module: ctx.module,
+            main_module: ctx.main_module,
             errors: Vec::new(),
             trace: { static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *V.get_or_init(|| std::env::var_os("LEAP_TRACE").is_some()) },
             discarding_errors: 0,
@@ -1312,7 +1344,7 @@ impl<C: Core> Elab<C> {
             in_example: false,
             command_records: 0,
             command_exporting: false,
-            module_file: false,
+            module_file: ctx.module_file,
             pending_matcher: None,
             in_pattern: false,
             holes_as_synthetic_opaque: false,
