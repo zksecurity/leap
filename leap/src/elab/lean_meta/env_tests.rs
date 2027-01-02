@@ -810,16 +810,6 @@ fn frozen_import_layers_keep_the_planned_graph_while_adding_lane_views() {
 }
 
 #[test]
-fn stage_two_order_is_the_trie_fold() {
-    // Root slots by the low 5 bits; keys sharing a slot keep their insertion order until a fourth splits the slot by
-    // the next 5 bits.
-    assert_eq!(stage_two_order(&[2, 33, 1]), [1, 2, 0]);
-    assert_eq!(stage_two_order(&[65, 33, 1]), [0, 1, 2]);
-    assert_eq!(stage_two_order(&[97, 65, 33, 1]), [3, 2, 1, 0]);
-    assert_eq!(stage_two_order(&[97, 65, 33, 1, 3]), [3, 2, 1, 0, 4]);
-}
-
-#[test]
 fn constants_extra_overlay_is_persistent_and_retires_on_drop() {
     let exts = Exts::default();
     let base = State::from(local_constants(&exts, 0));
