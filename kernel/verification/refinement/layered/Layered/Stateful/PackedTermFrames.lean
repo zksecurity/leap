@@ -16,6 +16,8 @@ open Layered.Terms Layered.Check Layered.Session Layered.Sim
 
 namespace Layered.Stateful
 
+variable {lease : StoreLease}
+
 /-! ### Shared handle/name well-formedness bundles for `inductive.{Ind,Ctor,Nested}` -/
 
 /-- Expression and level handles of an `inductive.Ind` lie in range of `t`. -/
@@ -51,13 +53,12 @@ structure NestedTermsWF (nst : inductive.Nested) (t : term.Terms) : Prop where
     p.1.val < termLen t.scope ∧ p.2.val < termLen t.scope
 
 /-- Extending the terms with their backing kept transports the common read facts. -/
-theorem RepStoreCore.of_terms_growth {s : parse.Input} {t : term.Terms}
-    {rows : U32 → Option env.Decl} (core : RepStoreCore s rows)
+theorem RepStoreCoreAt.of_terms_growth {s : parse.Input} {t : term.Terms}
+    {rows : U32 → Option env.Decl} (core : RepStoreCoreAt lease s rows)
     (terms : TermsPhysOK t) (names : TermNamesIn t s.env.names)
     (termPrefix : TermsPrefix s.t t) (backing : TermsBackingKept s.t t)
     (levelMap : t.u.map.base.flat = s.t.u.map.base.flat) :
-    RepStoreCore { s with t } rows := by
-  have kept : EnvBackingKept s.env s.env := by simp [EnvBackingKept]
+    RepStoreCoreAt lease { s with t } rows := by
   exact {
     envRows := core.envRows
     keys := core.keys
@@ -67,7 +68,7 @@ theorem RepStoreCore.of_terms_growth {s : parse.Input} {t : term.Terms}
     envHandles := envHandlesIn_mono_terms core.terms.store.terms.store terms.store.terms.store
       core.terms.levels.mem terms.levels.mem core.envHandles termPrefix
     quotValid := core.quotValid
-    unleased := Unleased.of_backing core.unleased kept backing
+    unleased := lease.terms core.unleased backing
     compactNone := core.compactNone
     depsTail := core.depsTail
     hintBasesUnpacked := backing.hintBasesUnpacked core.hintBasesUnpacked
@@ -262,7 +263,7 @@ theorem RepStoreCore.of_decl_update {inp inp' : parse.Input}
 
 /-- A scope-only term extension preserves the storage representation and the base image. -/
 theorem BlockPackedFrame.of_scope_growth {s : parse.Input} {sc : scope_backend.Storage}
-    {rows : U32 → Option env.Decl} (core : RepStoreCore s rows)
+    {rows : U32 → Option env.Decl} (core : RepStoreCoreAt lease s rows)
     (terms : TermsPhysOK { s.t with scope := sc })
     (termPrefix : TermsPrefix s.t { s.t with scope := sc })
     (backing : TermsBackingKept s.t { s.t with scope := sc })
@@ -478,10 +479,10 @@ theorem terms_node_storage_frame {t t' : term.Terms} {node : expr_ast.Node} {out
   exact node_write_storage_frame phys (node_write call) (fun _ _ => rfl)
 
 theorem terms_node_store_core {s : parse.Input} {t' : term.Terms} {node : expr_ast.Node} {out : U32}
-    {rows : U32 → Option env.Decl} (core : RepStoreCore s rows)
+    {rows : U32 → Option env.Decl} (core : RepStoreCoreAt lease s rows)
     (names : NodeNamesIn (arenaLen s.env.names) node)
     (call : term.Terms.node s.t node = .ok (out, t')) :
-    ArenasExtend s { s with t := t' } ∧ RepStoreCore { s with t := t' } rows ∧
+    ArenasExtend s { s with t := t' } ∧ RepStoreCoreAt lease { s with t := t' } rows ∧
       BlockPackedFrame s { s with t := t' } ∧ out.val < termLen t'.scope := by
   obtain ⟨terms, pre, kept, bases, utf8, termNames, bounded⟩ :=
     terms_node_storage_frame core.terms call
@@ -491,9 +492,9 @@ theorem terms_node_store_core {s : parse.Input} {t' : term.Terms} {node : expr_a
 
 /-- Building a constant uses the packed frame of the underlying node write. -/
 theorem terms_constant_store_core {s : parse.Input} {t' : term.Terms} {n out : U32}
-    {us : Slice U32} {rows : U32 → Option env.Decl} (core : RepStoreCore s rows)
+    {us : Slice U32} {rows : U32 → Option env.Decl} (core : RepStoreCoreAt lease s rows)
     (bound : n.val < arenaLen s.env.names) (call : term.Terms.constant s.t n us = .ok (out, t')) :
-    ArenasExtend s { s with t := t' } ∧ RepStoreCore { s with t := t' } rows ∧
+    ArenasExtend s { s with t := t' } ∧ RepStoreCoreAt lease { s with t := t' } rows ∧
       BlockPackedFrame s { s with t := t' } ∧ out.val < termLen t'.scope := by
   unfold term.Terms.constant at call
   obtain ⟨levels, _, call⟩ := bind_eq_ok call
@@ -502,15 +503,15 @@ theorem terms_constant_store_core {s : parse.Input} {t' : term.Terms} {n out : U
 private theorem terms_apps_loop_store_core {rows : U32 → Option env.Decl} :
     ∀ (iter : core.slice.iter.Iter U32) (s : parse.Input) (f : U32) (out : U32 × term.Terms),
       term.Terms.apps_loop iter s.t f = .ok out →
-      RepStoreCore s rows → f.val < termLen s.t.scope →
+      RepStoreCoreAt lease s rows → f.val < termLen s.t.scope →
       let next := { s with t := out.2 }
-      ArenasExtend s next ∧ RepStoreCore next rows ∧ BlockPackedFrame s next ∧
+      ArenasExtend s next ∧ RepStoreCoreAt lease next rows ∧ BlockPackedFrame s next ∧
         out.1.val < termLen next.t.scope := by
   have work : ∀ (iter : core.slice.iter.Iter U32) (t : term.Terms) (f : U32) (out : U32 × term.Terms),
       term.Terms.apps_loop iter t f = .ok out →
-      ∀ s : parse.Input, s.t = t → RepStoreCore s rows → f.val < termLen s.t.scope →
+      ∀ s : parse.Input, s.t = t → RepStoreCoreAt lease s rows → f.val < termLen s.t.scope →
       let next := { s with t := out.2 }
-      ArenasExtend s next ∧ RepStoreCore next rows ∧ BlockPackedFrame s next ∧
+      ArenasExtend s next ∧ RepStoreCoreAt lease next rows ∧ BlockPackedFrame s next ∧
         out.1.val < termLen next.t.scope := by
     partial_induct term.Terms.apps_loop
     intro loop ih iter t f out call s eq core bound
@@ -532,9 +533,9 @@ private theorem terms_apps_loop_store_core {rows : U32 → Option env.Decl} :
 
 /-- Building an application spine composes the packed frame of each node write. -/
 theorem terms_apps_store_core {s : parse.Input} {t' : term.Terms} {f out : U32}
-    {args : Slice U32} {rows : U32 → Option env.Decl} (core : RepStoreCore s rows)
+    {args : Slice U32} {rows : U32 → Option env.Decl} (core : RepStoreCoreAt lease s rows)
     (bound : f.val < termLen s.t.scope) (call : term.Terms.apps s.t f args = .ok (out, t')) :
-    ArenasExtend s { s with t := t' } ∧ RepStoreCore { s with t := t' } rows ∧
+    ArenasExtend s { s with t := t' } ∧ RepStoreCoreAt lease { s with t := t' } rows ∧
       BlockPackedFrame s { s with t := t' } ∧ out.val < termLen t'.scope := by
   unfold term.Terms.apps at call
   obtain ⟨iter, _, call⟩ := bind_eq_ok call
@@ -542,11 +543,11 @@ theorem terms_apps_store_core {s : parse.Input} {t' : term.Terms} {f out : U32}
 
 private theorem intern_name_store_core {s : parse.Input} {ev : env.Environment}
     {rows : U32 → Option env.Decl} {key : env.NameKey} {buf buf' : String} {n : U32}
-    (phys : RepStoreCore s rows) (keysOK : NameKeysOK ev)
+    (phys : RepStoreCoreAt lease s rows) (keysOK : NameKeysOK ev)
     (names : ArenaExtends s.env.names ev.names) (keys : ArenaExtends s.env.name_keys ev.name_keys)
     (nameBound : n.val < arenaLen ev.names) (nonroot : key ≠ .Root)
     (run : env.Environment.intern_name_in s.env key buf true = .ok (n, ev, buf')) :
-    ArenasExtend s { s with env := ev } ∧ RepStoreCore { s with env := ev } rows ∧
+    ArenasExtend s { s with env := ev } ∧ RepStoreCoreAt lease { s with env := ev } rows ∧
       BlockPackedFrame s { s with env := ev } ∧
       arenaLen s.env.names ≤ arenaLen ev.names ∧ n.val < arenaLen ev.names := by
   obtain ⟨names', keys', map', intern', cached, ledger, label, shape, cache, nameLeases, nameBase,
@@ -573,7 +574,7 @@ private theorem intern_name_store_core {s : parse.Input} {ev : env.Environment}
     envNames := envNamesIn_mono_names phys.keys.tables.1 keysOK.tables.1 phys.envNames namePrefix
     envHandles := phys.envHandles
     quotValid := phys.quotValid
-    unleased := phys.unleased.of_backing backing self.terms
+    unleased := lease.intern phys.unleased phys.keys nonroot run backing
     compactNone := phys.compactNone
     depsTail := phys.depsTail
     hintBasesUnpacked := phys.hintBasesUnpacked
@@ -593,10 +594,10 @@ private theorem intern_name_store_core {s : parse.Input} {ev : env.Environment}
 
 theorem str_name_store_core {s : parse.Input} {ev : env.Environment}
     {rows : U32 → Option env.Decl} {parent n : U32} {part : Str}
-    (phys : RepStoreCore s rows) (parentBound : parent.val < arenaLen s.env.names)
+    (phys : RepStoreCoreAt lease s rows) (parentBound : parent.val < arenaLen s.env.names)
     (utf8 : ∃ str, strToUTF8? part = some str)
     (call : env.Environment.str_name s.env parent part = .ok (n, ev)) :
-    ArenasExtend s { s with env := ev } ∧ RepStoreCore { s with env := ev } rows ∧
+    ArenasExtend s { s with env := ev } ∧ RepStoreCoreAt lease { s with env := ev } rows ∧
       BlockPackedFrame s { s with env := ev } ∧
       arenaLen s.env.names ≤ arenaLen ev.names ∧ n.val < arenaLen ev.names := by
   obtain ⟨keysOK, names, keys, _, nameBound, _⟩ :=
@@ -606,9 +607,9 @@ theorem str_name_store_core {s : parse.Input} {ev : env.Environment}
 
 private theorem num_name_store_core {s : parse.Input} {ev : env.Environment}
     {rows : U32 → Option env.Decl} {parent n : U32} {part : num_bigint.biguint.BigUint}
-    (phys : RepStoreCore s rows) (parentBound : parent.val < arenaLen s.env.names)
+    (phys : RepStoreCoreAt lease s rows) (parentBound : parent.val < arenaLen s.env.names)
     (call : env.Environment.num_name s.env parent part = .ok (n, ev)) :
-    ArenasExtend s { s with env := ev } ∧ RepStoreCore { s with env := ev } rows ∧
+    ArenasExtend s { s with env := ev } ∧ RepStoreCoreAt lease { s with env := ev } rows ∧
       BlockPackedFrame s { s with env := ev } ∧
       arenaLen s.env.names ≤ arenaLen ev.names ∧ n.val < arenaLen ev.names := by
   obtain ⟨keysOK, names, keys, _, nameBound, _⟩ :=
@@ -619,9 +620,9 @@ private theorem num_name_store_core {s : parse.Input} {ev : env.Environment}
 private theorem replacePrefixStoreCore (rows : U32 → Option env.Decl) (ev : env.Environment)
     (old new : U32) :
     ∀ n (out : Option U32 × env.Environment), env.Environment.replace_prefix ev n old new = .ok out →
-    ∀ s : parse.Input, s.env = ev → RepStoreCore s rows → new.val < arenaLen ev.names →
+    ∀ s : parse.Input, s.env = ev → RepStoreCoreAt lease s rows → new.val < arenaLen ev.names →
       let next := { s with env := out.2 }
-      ArenasExtend s next ∧ RepStoreCore next rows ∧ BlockPackedFrame s next ∧
+      ArenasExtend s next ∧ RepStoreCoreAt lease next rows ∧ BlockPackedFrame s next ∧
         ∀ ans, out.1 = some ans → ans.val < arenaLen next.env.names := by
   partial_induct env.Environment.replace_prefix
   intro loop ih n out run s envEq core target
@@ -673,9 +674,9 @@ private theorem replacePrefixStoreCore (rows : U32 → Option env.Decl) (ev : en
 /-- Prefix replacement preserves the packed name backing and returns a live name when it succeeds. -/
 theorem replace_prefix_store_core {s : parse.Input} {ev : env.Environment}
     {rows : U32 → Option env.Decl} {n old new : U32} {ans : Option U32}
-    (phys : RepStoreCore s rows) (target : new.val < arenaLen s.env.names)
+    (phys : RepStoreCoreAt lease s rows) (target : new.val < arenaLen s.env.names)
     (run : env.Environment.replace_prefix s.env n old new = .ok (ans, ev)) :
-    ArenasExtend s { s with env := ev } ∧ RepStoreCore { s with env := ev } rows ∧
+    ArenasExtend s { s with env := ev } ∧ RepStoreCoreAt lease { s with env := ev } rows ∧
       BlockPackedFrame s { s with env := ev } ∧
       ∀ value, ans = some value → value.val < arenaLen ev.names :=
   replacePrefixStoreCore rows s.env old new n (ans, ev) run s rfl phys target

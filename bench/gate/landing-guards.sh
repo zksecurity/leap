@@ -50,3 +50,8 @@ if [ -n "$(git diff --name-only "$checked" "$head" -- leap/lean-sysroot/include/
 fi
 python3 -B "$remote/../gate/lean-h-abi.py" "${abi_flags[@]}" "$head" >&2 ||
   { echo "land: Lean C ABI parity check failed (above): update capi.rs, externs.rs, or exe_lean_h.rs for every lean.h export/inline" >&2; exit 1; }
+# Lean constant names referenced in Rust must exist in the target stock toolchain (catches version renames and typos).
+if [ -n "$(git diff --name-only "$checked" "$head" -- leap/lean-meta/lean-toolchain leap/src leap/lean-rt/src leap/lean-native/src bench/gate/lean-consts.py)" ]; then
+  python3 -B "$remote/../gate/lean-consts.py" "$head" >&2 ||
+    { echo "land: Lean constant names in Rust do not exist in the target toolchain (above): update the names for this Lean version" >&2; exit 1; }
+fi
