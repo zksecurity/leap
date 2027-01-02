@@ -703,6 +703,11 @@ impl DeclarationIndices {
         self.next = self.next.max(index as usize + 1);
     }
 
+    /// Whether native ID `id` is this scope's: a realization's has none of those made before it (`starting_at`).
+    fn in_scope(&self, id: u32) -> bool {
+        id as usize >= self.reserved || self.get(id).is_some()
+    }
+
     /// The index of native metavariable `id`, whose declaration has index `lean` from Lean: none for one that is not
     /// numbered yet, or that Lean declared elsewhere alone.
     fn index(&self, id: u32, lean: u32) -> Option<usize> {
@@ -777,6 +782,11 @@ impl<C: Core> Sync<C> {
             return false;
         }
         super::phm::phm_extension(base.decls(), m.decls(), &|x, y| x.eq(y), &|_| false, IMPORT_LIMIT, &mut 0)
+    }
+
+    /// Whether the engine's metavariable `i` (universe metavariable with `level`) is one of the running scope.
+    pub(super) fn mvar_in_scope(&self, i: u32, level: bool) -> bool {
+        if level { &self.level_indices } else { &self.expr_indices }.in_scope(i)
     }
 
     /// Whether `addr` is tracked in `versions`, `held`, or `compressed`.

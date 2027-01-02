@@ -1421,12 +1421,12 @@ pub(super) fn mvar_of_name<C: Core>(h: &mut MetaHost<C>, name: Ref<'_, lean_rt::
     h.hs.named_mvar(name, level).or_else(|| own_mvar(h, name, level))
 }
 
-/// The engine's metavariable whose own name is `name`, when that has no meaning here yet.
+/// The running scope's engine metavariable whose own name is `name`, when that has no meaning here yet.
 fn own_mvar<C: Core>(h: &mut MetaHost<C>, name: Ref<'_, lean_rt::views::Name>, level: bool) -> Option<u32> {
     let lean_rt::views::NameView::Num(n) = name.view() else { return None };
     let i = n.i().to_machine::<u32>()?;
     let m = &h.elab_held().m;
-    if i as usize >= if level { m.num_lmvars() } else { m.num_mvars() } { return None; }
+    if i as usize >= if level { m.num_lmvars() } else { m.num_mvars() } || !h.sync.mvar_in_scope(i, level) { return None; }
     let named = if level { &h.hs.lmvar_name } else { &h.hs.mvar_name }.contains_key(&i);
     let prefix = if level { "_leap_lmvar" } else { "_leap_mvar" };
     let own = !named && matches!(n.pre().view(), lean_rt::views::NameView::Str(p) if p.pre().is_scalar() && p.str().as_str() == prefix);
