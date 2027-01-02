@@ -501,6 +501,8 @@ pub trait Core: 'static {
     fn set_local_kind(&mut self, x: u32, kind: crate::meta::LocalKind);
     /// Replace the type and value of `x`'s declaration (Lean's `LocalContext.modifyLocalDecl`); returns the old ones.
     fn set_local_type_value(&mut self, x: u32, ty: Expr, val: Option<Expr>) -> (Expr, Option<Expr>);
+    /// How many times that was done.
+    fn local_edits(&self) -> u64;
     /// The fresh names Lean's implementation of the engine's work so far would have drawn (`Meta::lean_fresh`).
     fn lean_fresh(&self) -> u64;
     /// Count `n` more fresh names that Lean's implementation of the engine's current work draws.
@@ -1969,6 +1971,9 @@ impl Core for Meta {
     }
     fn set_local_type_value(&mut self, x: u32, ty: Expr, val: Option<Expr>) -> (Expr, Option<Expr>) {
         Meta::set_local_type_value(self, x, ty, val)
+    }
+    fn local_edits(&self) -> u64 {
+        self.local_edits
     }
     fn lean_fresh(&self) -> u64 {
         self.lean_fresh

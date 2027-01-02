@@ -1856,7 +1856,7 @@ pub struct Meta {
     trail: Vec<Undo>,
     diagnostic_versions: diagnostic_state::Versions,
     /// How many times a local's type and value were replaced (`set_local_type_value`), which no trail records.
-    local_edits: u64,
+    pub(crate) local_edits: u64,
     /// Changes of declaration ownership in the append-only expression metavariable store.
     /// Each entry gives the first index and the declaration that owns the following range.
     tactic_owners: Vec<(u32, usize)>,

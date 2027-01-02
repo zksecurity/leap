@@ -429,6 +429,8 @@ pub(super) struct LocalContexts {
     /// The Lean local contexts of `ctx_of` by the address of their last `decls` slot.
     by_last_slot: FxHashMap<usize, Vec<usize>>,
     steps: ContextSteps,
+    /// The engine's count of locals changed in place (`Core::local_edits`) that all this was made at.
+    edits: u64,
     /// The variables engine contexts give IDs with several declarations: `(reset_gen, log_len, mapped)`.
     alternatives: FxHashMap<u32, (u64, usize, std::rc::Rc<Vec<(NameKey, u32)>>)>,
     /// Converted context prefixes, shared by their predecessor and immutable declaration ID.
@@ -1469,6 +1471,13 @@ pub(super) fn diagnostic_reader<C: Core>(
     Ok(ctx.into_obj())
 }
 
+/// Forget the conversions of local contexts when a local was changed in place since: each can have its old type.
+fn forget_edited_locals<C: Core>(rt: &mut Rt<MetaHost<C>>) {
+    let (el, sync) = rt.host.elab_and_sync();
+    let edits = el.m.local_edits();
+    if sync.locals.edits != edits { sync.locals = LocalContexts { edits, ..Default::default() }; }
+}
+
 /// Engine context `c`, which Lean has as `l`, is the one before it extended by the last declaration of `l`.
 fn remember_step<C: Core>(rt: &mut Rt<MetaHost<C>>, c: Ctx, l: Ref<'_, lean::LocalContext>) {
     let (el, sync) = rt.host.elab_and_sync();
@@ -1480,6 +1489,7 @@ fn remember_step<C: Core>(rt: &mut Rt<MetaHost<C>>, c: Ctx, l: Ref<'_, lean::Loc
 
 /// The Lean `LocalContext` of engine context `c`, owned independently of the cache.
 pub fn lean_lctx<C: Core>(rt: &mut Rt<MetaHost<C>>, c: Ctx) -> R<Obj<lean::LocalContext>> {
+    forget_edited_locals(rt);
     if let Some(l) = rt.host.sync.locals.lctx_of.get(&c.0) {
         return Ok(l.clone());
     }
@@ -1950,6 +1960,7 @@ pub fn to_ctx<C: Core>(rt: &mut Rt<MetaHost<C>>, l: Ref<'_>) -> R<Ctx> {
     to_ctx_typed(rt, l)
 }
 pub fn to_ctx_typed<C: Core>(rt: &mut Rt<MetaHost<C>>, l: Ref<'_, lean::LocalContext>) -> R<Ctx> {
+    forget_edited_locals(rt);
     if let Some(&(_, c)) = rt.host.sync.locals.ctx_of.get(&l.addr()) {
         name_alternatives(rt, c);
         return Ok(c);
@@ -2506,9 +2517,10 @@ pub fn callback_context<C: Core>(rt: &mut Rt<MetaHost<C>>, roots: &[Expr], lctx:
     let r = hand_over(rt, obj, &terms)?;
     rt.host.sync.remove_version(1);
     cover(rt, contexts);
-    if check::enabled() { check::reach(rt, "a callback's context", roots, lctx); }
     // The frame's synchronized depth ends with it (`stash_callback`).
-    Ok(at_engine_depth(rt, r)?.0)
+    let r = at_engine_depth(rt, r)?.0;
+    if check::enabled() { check::callback(rt, r.borrow(), roots, lctx); }
+    Ok(r)
 }
 
 /// A native step that Lean code called (`Simp.Methods.discharge?` from a simproc) runs in its caller's context, the
@@ -2653,7 +2665,7 @@ pub(super) fn run_callback_context<C: Core>(rt: &mut Rt<MetaHost<C>>, env: usize
     };
     if check::enabled() {
         let c = rt.elab().m.lctx();
-        check::reach(rt, "a simp run's callback context", roots, c);
+        check::callback(rt, r.borrow(), roots, c);
     }
     let sync = &mut rt.host.sync;
     let floor_index = sync.versions.len() - 1;
@@ -2722,7 +2734,7 @@ pub(super) fn frame_context<C: Core>(rt: &mut Rt<MetaHost<C>>, roots: &[Expr], l
     let mut version = rt.host.sync.versions.last().expect("the frame's context").retained();
     version.point = None;
     rt.host.sync.frames.push(FrameStart { version, mark, scope });
-    if check::enabled() { check::frame(rt, "a frame's context", roots, lctx); }
+    if check::enabled() { check::frame(rt, m.borrow(), roots, lctx); }
     Ok(m)
 }
 

@@ -1130,7 +1130,7 @@ fn with_frames(f: impl FnOnce(&mut Rt<MetaHost<crate::meta::Meta>>) + Send + 'st
 fn frame_of(rt: &mut Rt<MetaHost<crate::meta::Meta>>, roots: &[Expr], c: Ctx) -> Obj<lean::MetavarContext> {
     let caller = rt.host.sync.suspend();
     let m = frame_context(rt, roots, c).unwrap();
-    assert_eq!(check::difference(rt, roots, c, true), Ok(()));
+    assert_eq!(check::difference(rt, m.borrow(), roots, c, true), Ok(()));
     resume(rt, caller);
     m
 }
@@ -1235,14 +1235,15 @@ fn the_check_finds_a_wrong_context() {
         let c = m.lctx();
         m.assign(j, prop);
         rt.host.sync.suspend();
-        frame_context(rt, &[b, sort], c).unwrap();
-        assert_eq!(check::difference(rt, &[b, sort], c, true), Ok(()));
+        let start = frame_context(rt, &[b, sort], c).unwrap();
+        assert_eq!(check::difference(rt, start.borrow(), &[b, sort], c, true), Ok(()));
         let whole = rt.host.sync.versions.last().unwrap().retained();
         let mut wrong = |rt: &mut Rt<MetaHost<crate::meta::Meta>>, what: &str, roots: &[Expr], change: &mut dyn FnMut(&mut Rt<MetaHost<crate::meta::Meta>>, &mut Version<<crate::meta::Meta as crate::core::Core>::Point>)| {
             let mut version = whole.retained();
             change(rt, &mut version);
+            let context = version.context().to_owned();
             *rt.host.sync.versions.last_mut().unwrap() = version;
-            assert!(check::difference(rt, roots, c, true).is_err(), "{what}");
+            assert!(check::difference(rt, context.borrow(), roots, c, true).is_err(), "{what}");
         };
         let erase = |rt: &mut Rt<MetaHost<crate::meta::Meta>>, v: &mut Version<_>, field: usize, level: Option<u32>, i: u32| {
             let id = level.map_or_else(|| mvar_name(&mut rt.host, i), |l| super::super::handles::level_name(&mut rt.host, l));
@@ -1257,6 +1258,23 @@ fn the_check_finds_a_wrong_context() {
             let user = super::super::syntax::lean_name_owned(&mut rt.host, name);
             v.obj = Some(erase_user_name(v.context().copy_ctor(), user.borrow()));
         });
+        wrong(rt, "a user name that no goal has", &[], &mut |rt, v| {
+            let (user, id) = (Obj::<lean::Name>::of_str("other"), mvar_name(&mut rt.host, i));
+            v.obj = Some(add_user_name(v.context().copy_ctor(), user, id.borrow()));
+        });
+        wrong(rt, "a user name of an earlier goal", &[], &mut |rt, v| {
+            let (user, id) = (super::super::syntax::lean_name_owned(&mut rt.host, name), mvar_name(&mut rt.host, i));
+            v.obj = Some(add_user_name(v.context().copy_ctor(), user, id.borrow()));
+        });
+        wrong(rt, "an open metavariable it doesn't have", &[], &mut |_, v| { v.open.insert(k); });
+        wrong(rt, "a value of a universe it doesn't have", &[], &mut |rt, v| {
+            let l = rt.elab().m.new_lmvar();
+            let LNode::MVar(l) = rt.elab().m.st.lv.get(l) else { unreachable!() };
+            let (id, zero) = (super::super::handles::level_name(&mut rt.host, l), super::super::handles::level(&mut rt.host, crate::level::Level(0)));
+            v.obj = Some(assign_level(v.context().copy_ctor(), id.borrow(), zero));
+        });
+        wrong(rt, "another depth", &[], &mut |_, v| v.obj = Some(with_depth(v.context().copy_ctor(), 3, 0)));
+        wrong(rt, "a counter behind its goals", &[], &mut |_, v| v.obj = Some(with_counters(v.context().copy_ctor(), 0, 0)));
         wrong(rt, "an assignment since", &[], &mut |rt, _| rt.elab().m.assign(i, prop));
         assert_ne!(k, i);
     });
@@ -1424,7 +1442,7 @@ fn frames_continue_the_last_ones_context() {
                 let roots = [terms[random(terms.len())]];
                 let caller = rt.host.sync.suspend();
                 let got = frame_context(rt, &roots, c).unwrap();
-                assert_eq!(check::difference(rt, &roots, c, true), Ok(()), "step {step}");
+                assert_eq!(check::difference(rt, got.borrow(), &roots, c, true), Ok(()), "step {step}");
                 resume(rt, caller);
                 // The same made from nothing.
                 let f = rt.host.sync.f;
