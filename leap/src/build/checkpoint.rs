@@ -2633,23 +2633,19 @@ impl<'a> Zygote<'a> {
             self.module_digests[j] = Some(md);
             return Some(md);
         }
-        let self_d = if j < self.layout.dep_end {
-            super::interface::SelfDigests::opaque(hash)
-        } else {
-            row
-                .and_then(|r| r.get("selfDigests"))
-                .and_then(|v| serde_json::from_value::<super::interface::SelfDigests>(v.clone()).ok())
-                .or_else(|| {
-                    let row = self.stripe.load(j, false)?;
-                    row.get("selfDigests").and_then(|v| serde_json::from_value(v.clone()).ok())
-                })
-                .or_else(|| {
-                    let art = Artifact::open(self.cx.artifacts.store_of(&hash), &hash).ok()?;
-                    let data: ModuleData = crate::json::from_slice_deep(art.section(Section::Module).ok()?).ok()?;
-                    data.self_digests
-                })
-                .unwrap_or_else(|| super::interface::SelfDigests::opaque(hash))
-        };
+        let self_d = row
+            .and_then(|r| r.get("selfDigests"))
+            .and_then(|v| serde_json::from_value::<super::interface::SelfDigests>(v.clone()).ok())
+            .or_else(|| {
+                let row = self.stripe.load(j, false)?;
+                row.get("selfDigests").and_then(|v| serde_json::from_value(v.clone()).ok())
+            })
+            .or_else(|| {
+                let art = Artifact::open(self.cx.artifacts.store_of(&hash), &hash).ok()?;
+                let data: ModuleData = crate::json::from_slice_deep(art.section(Section::Module).ok()?).ok()?;
+                data.self_digests
+            })
+            .unwrap_or_else(|| super::interface::SelfDigests::opaque(hash));
         let mut edges = Vec::with_capacity(self.layout.imports[j].len());
         for i in 0..self.layout.imports[j].len() {
             let dep_idx = self.layout.imports[j][i].0;
@@ -3012,11 +3008,7 @@ impl<'a> Zygote<'a> {
                         None
                     };
                     if let Some((cand, from_iface, iface_key)) = found {
-                        let self_d = if k < layout.dep_end {
-                            super::interface::SelfDigests::opaque(cand.artifact)
-                        } else {
-                            cand.self_digests.unwrap_or_else(|| super::interface::SelfDigests::opaque(cand.artifact))
-                        };
+                        let self_d = cand.self_digests.unwrap_or_else(|| super::interface::SelfDigests::opaque(cand.artifact));
                         let trans_d = trans_info.map(|(_, t)| t).unwrap_or(super::interface::TransDigests {
                             pub_hash: [0; 32], meta_hash: [0; 32], all_hash: [0; 32], legacy_hash: [0; 32],
                         });
@@ -3146,11 +3138,7 @@ impl<'a> Zygote<'a> {
                     let e = try_lookup(&ik)?;
                     (e, true, Some(ik))
                 };
-                let self_d = if k < layout.dep_end {
-                    super::interface::SelfDigests::opaque(entry.artifact)
-                } else {
-                    entry.self_digests.unwrap_or_else(|| super::interface::SelfDigests::opaque(entry.artifact))
-                };
+                let self_d = entry.self_digests.unwrap_or_else(|| super::interface::SelfDigests::opaque(entry.artifact));
                 let trans_d = trans_info.map(|(_, t)| t).unwrap_or(super::interface::TransDigests {
                     pub_hash: [0; 32], meta_hash: [0; 32], all_hash: [0; 32], legacy_hash: [0; 32],
                 });
@@ -6640,11 +6628,7 @@ pub(super) fn precompute_user_cache(
             None
         };
         if let Some((cand, from_iface, iface_key)) = found {
-            let self_d = if k < layout.dep_end {
-                super::interface::SelfDigests::opaque(cand.artifact)
-            } else {
-                cand.self_digests.unwrap_or_else(|| super::interface::SelfDigests::opaque(cand.artifact))
-            };
+            let self_d = cand.self_digests.unwrap_or_else(|| super::interface::SelfDigests::opaque(cand.artifact));
             let trans_d = trans_info.map(|(_, t)| t).unwrap_or(super::interface::TransDigests {
                 pub_hash: [0; 32], meta_hash: [0; 32], all_hash: [0; 32], legacy_hash: [0; 32],
             });
@@ -6774,11 +6758,7 @@ pub(super) fn precompute_user_cache(
                     let e = try_lookup(&ik)?;
                     (e, true, Some(ik))
                 };
-                let self_d = if k < layout.dep_end {
-                    super::interface::SelfDigests::opaque(entry.artifact)
-                } else {
-                    entry.self_digests.unwrap_or_else(|| super::interface::SelfDigests::opaque(entry.artifact))
-                };
+                let self_d = entry.self_digests.unwrap_or_else(|| super::interface::SelfDigests::opaque(entry.artifact));
                 let trans_d = trans_info.map(|(_, t)| t).unwrap_or(super::interface::TransDigests {
                     pub_hash: [0; 32], meta_hash: [0; 32], all_hash: [0; 32], legacy_hash: [0; 32],
                 });
@@ -6831,6 +6811,14 @@ fn exact_required_mask_from(
         return (true, mask);
     }
     let mut mask = vec![false; n];
+    // Dependency-package modules built in this invocation are packed into a manifest-exact
+    // dependency set afterwards, so any interface-keyed dependency hit must be kernel-repacked
+    // or renewed over the current imports before completion.
+    for k in layout.deps..layout.dep_end {
+        if selected[k] {
+            mask[k] = true;
+        }
+    }
     let Some(targets) = targets else {
         return (false, mask);
     };
@@ -8351,6 +8339,13 @@ mod tests {
         let (all_set, mask_all) = exact_required_mask_from(&layout, &selected, true, None);
         assert!(all_set);
         assert_eq!(mask_all, vec![false, true, true, true, true, true]);
+
+        // Unpacked dependency-package modules (deps..dep_end) always require exact manifests
+        // even when no executable target is requested, so dependency-set packing sees exact keys.
+        let dep_layout = Layout { dep_end: 3, ..layout };
+        let (all_dep, mask_dep) = exact_required_mask_from(&dep_layout, &selected, false, None);
+        assert!(!all_dep);
+        assert_eq!(mask_dep, vec![false, true, true, false, false, false]);
     }
 
     #[test]

@@ -1,0 +1,1 @@
+- After an edit inside a dependency package, downstream modules that cannot observe the change are not elaborated again.
