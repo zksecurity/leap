@@ -1832,7 +1832,10 @@ pub(super) mod tests {
                 let more = [&more.to_le_bytes()[..], &columns[8..]].concat();
                 assert!(decode_registry(&more, &base, registry.len(), |_| Ok(())).is_err());
             }
-            for size in [0, parts[0], registry.len() - 1, registry.len() + 1] { assert!(decode_registry(&columns, &base, size, |_| Ok(())).is_err(), "{size}"); }
+            for size in (0..registry.len()).step_by(7).chain([parts[0], registry.len() - 1, registry.len() + 1]) {
+                let mut given = 0;
+                assert!(decode_registry(&columns, &base, size, |bytes| { given += bytes.len(); Ok(()) }).is_err() && given <= size, "{given} of {size}");
+            }
         }
         let columns = encode_registry(&registry, &[]).unwrap();
         assert!(encode_registry(&registry[..registry.len() - 1], &[]).is_none());

@@ -73,7 +73,7 @@ fn sections(image: &[u8]) -> Result<Vec<Section>, String> {
     };
     if image.get(..8) != Some(IMAGE_MAGIC.as_slice()) { return Err("not a flat kernel image".into()); }
     let count = usize::try_from(word(SECTION_COUNT)?).map_err(|_| "a section count out of range".to_string())?;
-    let directory_end = count.checked_mul(32).and_then(|n| n.checked_add(DIRECTORY)).ok_or("a section count out of range")?;
+    let directory_end = count.checked_mul(32).and_then(|n| n.checked_add(DIRECTORY)).filter(|&end| end <= image.len()).ok_or("a section count out of range")?;
     let mut out = Vec::with_capacity(count);
     for k in 0..count {
         let at = DIRECTORY + 32 * k;
