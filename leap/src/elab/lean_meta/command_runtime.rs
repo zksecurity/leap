@@ -19,7 +19,7 @@ pub(in crate::elab) struct CommandRuntime {
     images: Images,
     artifacts: env::BuildImports,
     build_modules: crate::shared::Shared<rustc_hash::FxHashSet<String>>,
-    dependencies: crate::shared::Shared<FxHashMap<String, super::DependencyImage>>,
+    dependencies: crate::shared::Shared<FxHashMap<String, std::sync::Arc<super::DependencyImage>>>,
     expected_extensions: FxHashMap<usize, String>,
     initialized_images: std::sync::Arc<Vec<(usize, Vec<u32>)>>,
     startup_roots: Option<Vec<String>>,

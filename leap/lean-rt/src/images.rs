@@ -32,6 +32,15 @@ pub struct Module {
     pub is_module: Option<bool>,
 }
 
+/// One direct import edge of a deferred artifact module, kept in plain Rust until a `ModuleData` is materialized.
+#[derive(Clone, Copy)]
+pub struct DeferredImport {
+    pub module: Ref<'static, crate::views::Name>,
+    pub all: bool,
+    pub public: bool,
+    pub meta: bool,
+}
+
 /// A module's IR (`Section::Ir`), mapped on first access rather than at import.
 ///
 /// Artifact files stay in place for the process lifetime via the dependency set's shared advisory
@@ -40,10 +49,33 @@ pub struct Module {
 pub struct DeferredIr {
     /// Content fingerprint (`region::section_fingerprint`), matching the mapped region's `Region::fingerprint`.
     pub fingerprint: [u8; 32],
-    /// Prebuilt `ModuleData.imports` array, avoiding mapping `Section::Ir` during import traversal.
-    pub imports: Persistent,
+    /// Direct imports in plain Rust, avoiding Lean `Import` heap allocation until a `ModuleData` is needed.
+    pub imports: Vec<DeferredImport>,
+    /// Lazily materialized Lean `Array Lean.Import`, built at most once on first [`Module::imports_array`] call.
+    imports_obj: OnceLock<Persistent>,
     /// Map the IR region, called at most once, on the first thread that reads it: a `ModuleData` root.
     pub map: Box<dyn Fn() -> Region + Send + Sync>,
+}
+
+impl DeferredIr {
+    pub fn new(
+        fingerprint: [u8; 32],
+        imports: Vec<DeferredImport>,
+        map: Box<dyn Fn() -> Region + Send + Sync>,
+    ) -> Self {
+        Self { fingerprint, imports, imports_obj: OnceLock::new(), map }
+    }
+
+    fn imports_array(&self) -> Ref<'static> {
+        self.imports_obj
+            .get_or_init(|| {
+                Persistent::array(self.imports.iter().map(|imp| {
+                    let name = Persistent::of(imp.module.lasting()).expect("persistent import module name");
+                    Persistent::ctor_with_scalars(0, [name], &[imp.all as u8, imp.public as u8, imp.meta as u8])
+                }))
+            })
+            .get()
+    }
 }
 
 /// Provided IR: either already mapped (e.g. from a startup pack or legacy artifact) or deferred.
@@ -110,9 +142,25 @@ impl Module {
     /// This module's `ModuleData.imports` array, without mapping a deferred `Section::Ir`.
     pub fn imports_array(&self) -> Ref<'static> {
         if let Some(d) = &self.deferred_ir {
-            d.imports.get()
+            d.imports_array()
         } else {
             self.ir.get().expect("mapped IR region").root().field(module_data::IMPORTS)
+        }
+    }
+
+    /// Visit each direct import `(module_name, is_meta)` without mapping a deferred `Section::Ir` or
+    /// materializing Lean `Import` heap objects.
+    pub fn for_each_import(&self, mut f: impl FnMut(Ref<'static>, bool)) {
+        if let Some(d) = &self.deferred_ir {
+            for imp in &d.imports {
+                f(imp.module.erase(), imp.meta);
+            }
+        } else {
+            let imports = self.ir.get().expect("mapped IR region").root().field(module_data::IMPORTS);
+            for k in 0..imports.array_size() {
+                let imp = imports.array_get(k).downcast::<crate::views::Import>().expect("ModuleData import");
+                f(imp.module().erase(), imp.is_meta());
+            }
         }
     }
 
@@ -173,6 +221,9 @@ pub type ImageEntries = FxHashMap<Arc<str>, Vec<(usize, [Option<Persistent>; 2])
 /// Packed record byte length for one lazy extension entry location (`module: u32, private: u8, part: u8, offset: u64`).
 pub const LAZY_LOCATION_LEN: usize = 4 + 1 + 1 + 8;
 
+/// Shared read-only byte backing for a lazy extension directory (either owned bytes or a read-only `mmap`).
+pub type LazyBytes = Arc<dyn AsRef<[u8]> + Send + Sync>;
+
 struct LazyExt {
     offset: usize,
     count: usize,
@@ -180,12 +231,12 @@ struct LazyExt {
 }
 
 struct LazyDirectory {
-    raw: Arc<[u8]>,
+    raw: LazyBytes,
     entries: FxHashMap<Arc<str>, LazyExt>,
 }
 
 struct LazyIrDirectory {
-    raw: Arc<[u8]>,
+    raw: LazyBytes,
     entries: FxHashMap<Arc<str>, (usize, usize)>,
 }
 
@@ -599,7 +650,7 @@ impl Images {
         let Some(slot) = lazy.entries.get(ext) else {
             return Ok(Some(Vec::new()));
         };
-        self.decode_lazy_entry_loc_rows(&lazy.raw, slot.offset, slot.count)
+        self.decode_lazy_entry_loc_rows((*lazy.raw).as_ref(), slot.offset, slot.count)
             .map(Some)
             .map_err(region::Error::Format)
     }
@@ -731,7 +782,7 @@ impl Images {
         };
         let res = slot
             .resolved
-            .get_or_init(|| self.decode_lazy_entry_rows(&lazy.raw, slot.offset, slot.count));
+            .get_or_init(|| self.decode_lazy_entry_rows((*lazy.raw).as_ref(), slot.offset, slot.count));
         Some(match res {
             Ok(rows) => Ok(rows.as_slice()),
             Err(msg) => Err(region::Error::Format(msg.clone())),
@@ -749,7 +800,7 @@ impl Images {
             for (name, slot) in &lazy.entries {
                 let res = slot
                     .resolved
-                    .get_or_init(|| self.decode_lazy_entry_rows(&lazy.raw, slot.offset, slot.count));
+                    .get_or_init(|| self.decode_lazy_entry_rows((*lazy.raw).as_ref(), slot.offset, slot.count));
                 let rows = res.as_ref().map_err(|e| region::Error::Format(e.clone()))?;
                 out.insert(Arc::clone(name), rows.clone());
             }
@@ -824,7 +875,7 @@ impl Images {
             let mut out = ImageEntries::with_capacity_and_hasher(lazy.entries.len(), Default::default());
             for (name, &(offset, count)) in &lazy.entries {
                 let rows = self
-                    .decode_lazy_ir_rows(&lazy.raw, offset, count)
+                    .decode_lazy_ir_rows((*lazy.raw).as_ref(), offset, count)
                     .map_err(region::Error::Format)?;
                 out.insert(Arc::clone(name), rows);
             }
@@ -859,7 +910,7 @@ impl Images {
                 return Ok(None);
             };
             let Some((part, loc_offset)) = self
-                .lookup_lazy_ir_loc(&lazy.raw, offset, count, module)
+                .lookup_lazy_ir_loc((*lazy.raw).as_ref(), offset, count, module)
                 .map_err(region::Error::Format)?
             else {
                 return Ok(None);
@@ -1023,7 +1074,7 @@ impl Images {
     /// Install a verified lazy entry directory (`LOEI0002`) so individual extensions are resolved on first query.
     pub fn set_lazy_entry_directory(
         &mut self,
-        raw: Arc<[u8]>,
+        raw: LazyBytes,
         entries: FxHashMap<Arc<str>, (usize, usize)>,
         ir_entries: FxHashMap<Arc<str>, (usize, usize)>,
     ) {
@@ -1105,24 +1156,37 @@ impl Images {
                     (ir, ir_sig, path, has_ir_part, olean)
                 }
             };
-            let imports = match &ir {
-                ProvidedIr::Mapped(r) => r.root().field(module_data::IMPORTS),
-                ProvidedIr::Deferred(d) => d.imports.get(),
+            let next_import = match &ir {
+                ProvidedIr::Mapped(r) => {
+                    let imports = r.root().field(module_data::IMPORTS);
+                    (next..imports.array_size()).find_map(|i| {
+                        let raw = imports.array_get(i).field(0);
+                        let addr = raw.addr();
+                        // Already-seen import names in admitted images skip `NameKey` hashing and `Name` shape downcasts.
+                        if seen_addrs.contains(&addr) {
+                            return None;
+                        }
+                        if seen.contains(&crate::name::AnyNameRef(raw)) {
+                            seen_addrs.insert(addr);
+                            return None;
+                        }
+                        let m = raw.downcast::<crate::views::Name>().expect("import module name");
+                        Some((i + 1, m))
+                    })
+                }
+                ProvidedIr::Deferred(d) => (next..d.imports.len()).find_map(|i| {
+                    let m = d.imports[i].module;
+                    let addr = m.addr();
+                    if seen_addrs.contains(&addr) {
+                        return None;
+                    }
+                    if seen.contains(&crate::name::AnyNameRef(m.erase())) {
+                        seen_addrs.insert(addr);
+                        return None;
+                    }
+                    Some((i + 1, m))
+                }),
             };
-            let next_import = (next..imports.array_size()).find_map(|i| {
-                let raw = imports.array_get(i).field(0);
-                let addr = raw.addr();
-                // Already-seen import names in admitted images skip `NameKey` hashing and `Name` shape downcasts.
-                if seen_addrs.contains(&addr) {
-                    return None;
-                }
-                if seen.contains(&crate::name::AnyNameRef(raw)) {
-                    seen_addrs.insert(addr);
-                    return None;
-                }
-                let m = raw.downcast::<crate::views::Name>().expect("import module name");
-                Some((i + 1, m))
-            });
             if let Some((next, m)) = next_import {
                 stack.push((n, Some((ir, ir_sig, path, has_ir_part, olean)), next));
                 stack.push((m, None, 0));
@@ -1595,22 +1659,21 @@ mod tests {
         let maps = Arc::new([AtomicUsize::new(0), AtomicUsize::new(0)]);
         let mut images = Images::imported(vec![dir.clone()], &[root_name], &mut |name| {
             let (idx, path, fp, imps) = if name == "DefDep" {
-                (0, dep_path.clone(), dep_fp, Persistent::empty_array())
+                (0, dep_path.clone(), dep_fp, Vec::new())
             } else {
-                let imp_p = Persistent::of(mk_import(dep_name).persist()).unwrap();
-                (1, root_path.clone(), root_fp, Persistent::array([imp_p].into_iter()))
+                (1, root_path.clone(), root_fp, vec![DeferredImport { module: dep_name, all: false, public: true, meta: false }])
             };
             let maps = Arc::clone(&maps);
             let path_o = path.clone();
             Some(Provided {
-                ir: Some(ProvidedIr::Deferred(DeferredIr {
-                    fingerprint: fp,
-                    imports: imps,
-                    map: Box::new(move || {
+                ir: Some(ProvidedIr::Deferred(DeferredIr::new(
+                    fp,
+                    imps,
+                    Box::new(move || {
                         maps[idx].fetch_add(1, Ordering::Relaxed);
                         region::read(&path, &[]).unwrap()
                     }),
-                })),
+                ))),
                 olean: ProvidedOlean::Deferred(DeferredOlean {
                     fingerprint: fp,
                     map: Box::new(move || [region::read(&path_o, &[]).unwrap(); 3]),
@@ -1640,7 +1703,7 @@ mod tests {
             raw.extend_from_slice(&off.to_le_bytes());
         }
         images.set_lazy_entry_directory(
-            Arc::from(raw),
+            Arc::new(raw),
             FxHashMap::default(),
             FxHashMap::from_iter([(Arc::from("irExt"), (0, 2))]),
         );

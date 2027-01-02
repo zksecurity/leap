@@ -1,6 +1,6 @@
 //! The locations of each extension's exported arrays in the immutable dependency images.
 #![forbid(unsafe_code)]
-use lean_rt::images::{ImageEntries, Images, LAZY_LOCATION_LEN};
+use lean_rt::images::{ImageEntries, Images, LAZY_LOCATION_LEN, LazyBytes};
 use lean_rt::obj::Persistent;
 use lean_rt::region::{Region, RegionRange};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -364,13 +364,13 @@ fn decode_matching_prefix(
     Some((p, directory, ir_directory))
 }
 
-fn decode_lazy(
-    raw: Vec<u8>,
+fn decode_lazy_bytes(
+    raw: LazyBytes,
     key: blake3::Hash,
     expected_mods: usize,
-) -> Option<(Arc<[u8]>, LazyToc, LazyToc)> {
+) -> Option<(LazyBytes, LazyToc, LazyToc)> {
     let (dir_toc, ir_toc) = {
-        let payload = verify_framing(&raw, Some(key))?;
+        let payload = verify_framing((*raw).as_ref(), Some(key))?;
         let (dirs_slice, dirs_off_in_payload, mut mods_slice) = parse_flat_header(payload)?;
         let mod_count = take_u32(&mut mods_slice)? as usize;
         if mod_count != expected_mods || mods_slice.len() != mod_count.checked_mul(LOEI_MOD_LEN)? {
@@ -385,7 +385,15 @@ fn decode_lazy(
         }
         (dir_toc, ir_toc)
     };
-    Some((Arc::from(raw), dir_toc, ir_toc))
+    Some((raw, dir_toc, ir_toc))
+}
+
+fn decode_lazy(
+    raw: Vec<u8>,
+    key: blake3::Hash,
+    expected_mods: usize,
+) -> Option<(LazyBytes, LazyToc, LazyToc)> {
+    decode_lazy_bytes(Arc::new(raw), key, expected_mods)
 }
 
 /// Find the longest cached prefix of `fps` across `search_dirs` by checking only direct
@@ -538,8 +546,12 @@ fn populate(images: &mut Images) -> Result<(), lean_rt::region::Error> {
     images.startup_prefix_key_salt = Some(env!("LEAP_IMAGE_CACHE_ID"));
     for root in &search_dirs {
         let cand = root.join(&dir_name).join("olean-entries.bin");
-        if let Ok(raw) = std::fs::read(&cand)
-            && let Some((raw_arc, dir_toc, ir_toc)) = decode_lazy(raw, key, n)
+        // `olean-entries.bin` is published only by atomic rename (`replace_parts`), so mapping it read-only
+        // avoids copying its ~1.3 MiB payload twice into anonymous heap pages while running the exact same
+        // 64-byte key and BLAKE3 content checksum verification before trusting any offset.
+        if let Ok(file) = std::fs::File::open(&cand)
+            && let Ok(mmap) = crate::artifact::map_immutable(&file)
+            && let Some((raw_arc, dir_toc, ir_toc)) = decode_lazy_bytes(Arc::new(mmap), key, n)
         {
             images.set_lazy_entry_directory(raw_arc, dir_toc, ir_toc);
             return Ok(());
@@ -776,13 +788,13 @@ mod tests {
         assert_eq!(ir_toc.len(), 1);
         let (ext_off, ext_cnt) = dir_toc["ext"];
         assert_eq!(ext_cnt, 1);
-        let ext_loc = decode_loc(&raw_arc[ext_off..ext_off + LOEI_LOC_LEN]).expect("loc");
+        let ext_loc = decode_loc(&(*raw_arc).as_ref()[ext_off..ext_off + LOEI_LOC_LEN]).expect("loc");
         assert_eq!(ext_loc.module, 0);
         assert!(ext_loc.private);
         assert_eq!(ext_loc.array(&new, None).map(|p| p.get().addr()), Some(new[0].begin + 128));
         let (ir_off, ir_cnt) = ir_toc["Lean.IR.declMapExt"];
         assert_eq!(ir_cnt, 1);
-        let ir_dec = decode_loc(&raw_arc[ir_off..ir_off + LOEI_LOC_LEN]).expect("ir loc");
+        let ir_dec = decode_loc(&(*raw_arc).as_ref()[ir_off..ir_off + LOEI_LOC_LEN]).expect("ir loc");
         assert_eq!(ir_dec.ir_array(&ir_new, None).map(|p| p.get().addr()), Some(ir_new.begin + 128));
 
         // Wrong key, wrong module count, and tampered frame must all be rejected up front.
@@ -796,7 +808,7 @@ mod tests {
         let (_, oob_raw) = serialize_flat(248);
         let (oob_arc, oob_toc, _) = decode_lazy(oob_raw, key, 1).expect("framed oob");
         let (oob_off, _) = oob_toc["ext"];
-        let oob_loc = decode_loc(&oob_arc[oob_off..oob_off + LOEI_LOC_LEN]).expect("loc");
+        let oob_loc = decode_loc(&(*oob_arc).as_ref()[oob_off..oob_off + LOEI_LOC_LEN]).expect("loc");
         assert!(oob_loc.array(&new, None).is_none());
 
         // Prefix matching and corruption rejection.
@@ -823,6 +835,24 @@ mod tests {
         assert!(decode_matching_prefix(&bad_priv_raw, Some(key), &[fp0, fp1], 0).is_none());
         let (bp_arc, bp_toc, _) = decode_lazy(bad_priv_raw, key, 1).expect("toc parse");
         let (bp_off, _) = bp_toc["ext"];
-        assert!(decode_loc(&bp_arc[bp_off..bp_off + LOEI_LOC_LEN]).is_none());
+        assert!(decode_loc(&(*bp_arc).as_ref()[bp_off..bp_off + LOEI_LOC_LEN]).is_none());
+
+        // Read-only mmap path (`decode_lazy_bytes` over `map_immutable`) accepts valid files and rejects tampered ones.
+        let mmap_path = std::env::temp_dir().join(format!("leap-image-index-mmap-{}.bin", std::process::id()));
+        std::fs::write(&mmap_path, &flat_raw).unwrap();
+        let file = std::fs::File::open(&mmap_path).unwrap();
+        let mmap = crate::artifact::map_immutable(&file).unwrap();
+        let (m_arc, m_dir, m_ir) = decode_lazy_bytes(Arc::new(mmap), key, 1).expect("mmap decode");
+        assert_eq!(m_dir.len(), 1);
+        assert_eq!(m_ir.len(), 1);
+        let (m_off, _) = m_dir["ext"];
+        assert_eq!(decode_loc(&(*m_arc).as_ref()[m_off..m_off + LOEI_LOC_LEN]).unwrap().module, 0);
+        let mut tampered_mmap = flat_raw;
+        *tampered_mmap.last_mut().unwrap() ^= 1;
+        std::fs::write(&mmap_path, &tampered_mmap).unwrap();
+        let file = std::fs::File::open(&mmap_path).unwrap();
+        let mmap = crate::artifact::map_immutable(&file).unwrap();
+        assert!(decode_lazy_bytes(Arc::new(mmap), key, 1).is_none());
+        let _ = std::fs::remove_file(&mmap_path);
     }
 }
