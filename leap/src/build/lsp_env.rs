@@ -4587,7 +4587,8 @@ theorem lazy : True := by
     }
 
     /// A cancellation token that a command left in its snapshot task or info tree is there as long as the command, also while later ones
-    /// are edited, and gone before the first command after the edit that takes it back.
+    /// are edited, and gone before the first command after the edit that takes it back. An edit also takes back the command right before it,
+    /// where the parser can go on: here a definition.
     #[test]
     fn an_edit_releases_the_tokens_of_the_commands_it_takes_back() {
         const CHILD: &str = "LEAP_TEST_HELD_TOKENS_CHILD";
@@ -4608,7 +4609,7 @@ theorem lazy : True := by
                 { s with trees := s.trees.push (.node (.ofCustomInfo { stx := .missing, value := .mk { token : Held } }) {}) }\n\
             elab \"gone\" : command => do\n  \
               logInfo m!\"gone: {(← inheritedTraceOptions.get).toArray.filter (`held).isPrefixOf |>.qsort Name.lt}\"\n";
-        let text = |rest: &str| format!("{head}hold a task\nhold b info\n{rest}gone\n");
+        let text = |rest: &str| format!("{head}hold a task\nhold b info\ndef w := 1\n{rest}gone\n");
         let dir = std::env::temp_dir().join(format!("leap-held-tokens-{}", std::process::id()));
         let mut sess = open_session(&dir, &text(""));
         let mut version = 0;
@@ -4622,9 +4623,9 @@ theorem lazy : True := by
             assert!(matches!(outcome, super::ElaborateOutcome::Done { .. }));
             diags.into_iter().map(|d| d.3).collect::<Vec<_>>()
         };
-        assert_eq!(pass("hold c task\nhold d info\ndef x := 1\n"), ["gone: []"]);
-        assert_eq!(pass("hold c task\nhold d info\ndef x := 2\n"), ["gone: []"]);
-        assert_eq!(pass("hold c task\n"), ["gone: [held.d]"]);
+        assert_eq!(pass("hold c task\ndef y := 1\nhold d info\ndef x := 1\n"), ["gone: []"]);
+        assert_eq!(pass("hold c task\ndef y := 1\nhold d info\ndef x := 2\n"), ["gone: []"]);
+        assert_eq!(pass("hold c task\ndef y := 1\n"), ["gone: [held.d]"]);
         assert_eq!(pass(""), ["gone: [held.c, held.d]"]);
         println!("{MARKER}ok");
         let _ = std::fs::remove_dir_all(&dir);
