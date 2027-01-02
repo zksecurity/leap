@@ -2019,6 +2019,9 @@ impl<T: FlatItem> FlatBase<T> {
 
 /// Chunked copy-on-write vector whose immutable dependency prefix can stay directly backed by a
 /// read-only `module-visibility.bin` mapping without copying `of_const` or `form` into heap pages.
+/// Normal builds only append new constants and never overwrite dependency-prefix indices (a dependency
+/// constant's owner is never a module of the current build); `set` on a prefix index materializes the
+/// prefix copy-on-write for defensive correctness and tests.
 #[derive(Clone)]
 struct MappedAppendVec<T: FlatItem> {
     base: FlatBase<T>,

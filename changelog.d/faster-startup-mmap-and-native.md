@@ -1,1 +1,0 @@
-- Map `module-visibility.bin` zero-copy, match toolchain native libraries without decoding persistent `Name` trees, and avoid hashing `leap-elab` on empty caches.
