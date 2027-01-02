@@ -2446,7 +2446,10 @@ impl WorkspaceLayout {
         let listed = collect_glob_modules(&lib.src_dir, &lib.globs, dir, true, &mut Vec::new(), &mut Default::default(), &mut Vec::new())
             .unwrap_or_else(|| lib.roots.clone());
         let mut seen: rustc_hash::FxHashSet<String> = tables.modules.iter().map(|m| m.name.clone()).collect();
-        let mut open: Vec<String> = listed.iter().chain(&tables.libraries[library].root).filter(|name| seen.insert((*name).clone())).cloned().collect();
+        let root = lib.roots.first().filter(|root| tables.libraries[library].plugin && self.find_buildable_lib_idx(root) == Some(library)
+            && (names_module(&lib.globs, root) || clean_lexical_path(dir, &lib.src_file(root)).is_file()));
+        tables.libraries[library].root = root.cloned();
+        let mut open: Vec<String> = listed.iter().chain(root).filter(|name| seen.insert((*name).clone())).cloned().collect();
         let mut read = Vec::new();
         while !open.is_empty() {
             let headers = super::par::map(&open, |name| {
@@ -2789,6 +2792,9 @@ fn linked_libraries(meta: &WorkspaceMeta, linked: &[super::load_order::Linked], 
 }
 
 /// The module that makes the library's shared library a plugin.
+/// Whether one of `globs` names the module `name` itself: Lake builds it then, whether or not it is there.
+fn names_module(globs: &[GlobMeta], name: &str) -> bool { globs.iter().any(|g| matches!(g.kind.as_str(), "one" | "andSubmodules") && g.name == name) }
+
 fn plugin_root(lib: &LibMeta) -> Option<&String> { lib.roots.first().filter(|_| lib.is_plugin) }
 
 /// Have `natives` say which libraries' native code Lean loads for the modules `planned`, with those none of whose modules is
@@ -2816,7 +2822,9 @@ fn load_tables(
     use super::load_order::{ForeignLibraries, Library, Tables};
     let mut libraries: Vec<Library> = meta.libs.iter().map(|lib| Library {
         package: lib.pkg_base_name.clone(), name: lib.name.clone(), shared: lib.shared_name.clone(),
-        root: plugin_root(lib).cloned(),
+        plugin: lib.is_plugin,
+        root: plugin_root(lib).filter(|root| (scanned.contains_key(*root) || names_module(&lib.globs, root))
+            && find_ws_lib(root).is_some_and(|l| std::ptr::eq(&meta.libs[l], lib))).cloned(),
         precompile_modules: lib.precompile, precompile: lib.precompile || lib.precompile_library, precompile_imports: lib.precompile || lib.precompile_imports,
         natives: lib.has_natives, modules: None,
         foreign: ForeignLibraries { more_link_libs: lib.more_link_libs.clone(), dynlibs: lib.dynlibs.clone(), ..Default::default() },
@@ -4338,7 +4346,7 @@ mod tests {
         let root = root.path();
         for (file, text) in [
             ("Hidden.lean", ""), ("Pre/A.lean", ""), ("Pre/B.lean", "import Hidden\n"), ("Plain/A.lean", ""), ("Plain/B.lean", "import Other\n"), ("Other.lean", ""),
-            ("Own/A.lean", ""), ("Own/B.lean", ""),
+            ("Own/A.lean", ""), ("Own/B.lean", ""), ("Run.lean", "import Plain.A\n"),
         ] {
             let file = root.join(file);
             std::fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -4357,13 +4365,15 @@ mod tests {
         });
         let meta: WorkspaceMeta = serde_json::from_value(serde_json::json!({
             "root": "p", "rootBaseName": "p", "rootModules": [], "env": [], "customTargets": [],
-            "targets": [{"target": "t", "modules": ["Pre.A", "Plain.A", "Own.A"], "exe": null}],
+            "targets": [{"target": "t", "modules": ["Pre.A", "Plain.A", "Own.A", "Run"], "exe": null}],
             "packages": [{"baseName": "p", "keyName": "p", "dir": root, "leanLibDir": "lib", "irDir": "ir"}],
-            "seedModules": [seed("Pre.A", "Pre", true, false), seed("Plain.A", "Plain", false, false), seed("Own.A", "Own", false, true)],
+            "seedModules": [seed("Pre.A", "Pre", true, false), seed("Plain.A", "Plain", false, false), seed("Own.A", "Own", false, true), seed("Run", "run", false, false)],
             "libs": [library("Hidden", false, false), library("Pre", true, false), library("Plain", false, false), library("Other", false, false), library("Own", false, true)],
         })).unwrap();
         let (plan, _) = resolve_from_meta(meta, &root.join("missing.txt"), root).unwrap();
         let whole = |plan: &super::Plan| -> Vec<bool> { plan.load_tables.as_ref().unwrap().libraries[..5].iter().map(|l| l.modules.is_some()).collect() };
+        // Nothing imports the executable's root, so that what this imports isn't needed whole.
+        assert!(plan.lists(&[]).of("Run").is_empty());
         // For `lean` by itself, too: a precompiled library in the plan is whole, with what it imports.
         assert_eq!(whole(&plan), [true, true, false, false, false]);
         let plugins = |name: &str, library: Option<usize>, imports: &[&str]| {

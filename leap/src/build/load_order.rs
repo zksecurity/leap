@@ -72,7 +72,9 @@ pub struct Library {
     pub name: String,
     /// The name of its shared library (`LeanLib.libName`).
     pub shared: String,
-    /// Its root, when its shared library can be loaded as a plugin (`LeanLib.isPlugin`).
+    /// Whether its shared library is loaded as a plugin (`LeanLib.isPlugin`).
+    pub plugin: bool,
+    /// The root of such a library, whose initializers run then. None where there is no such module.
     pub root: Option<String>,
     /// `precompileModules`, its own or its package's.
     pub precompile_modules: bool,
@@ -175,7 +177,10 @@ impl Tables {
             if i >= known { self.modules[i].imports = m.imports.iter().map(|&import| module[import]).collect(); }
         }
         for (l, &i) in other.libraries.iter().zip(&library) {
-            if self.libraries[i].modules.is_none() { self.libraries[i].modules = l.modules.as_ref().map(|all| all.iter().map(|&m| module[m]).collect()); }
+            if self.libraries[i].modules.is_none() {
+                self.libraries[i].modules = l.modules.as_ref().map(|all| all.iter().map(|&m| module[m]).collect());
+                self.libraries[i].root = l.root.clone();
+            }
         }
     }
 }
@@ -316,7 +321,7 @@ impl<'a> Graph<'a> {
 
     fn is_plugin(&self, node: Node<'a>) -> bool {
         match node {
-            Node::Library(i) => self.tables.libraries[i].root.is_some(),
+            Node::Library(i) => self.tables.libraries[i].plugin,
             Node::Module(_) => true,
             Node::Foreign(f) => f.plugin,
         }
@@ -381,8 +386,7 @@ impl<'a> Graph<'a> {
         let list = self.list(module);
         self.assert_whole();
         list.plugins.into_iter().filter_map(|node| match node {
-            // Lake looks for no module that isn't there.
-            Node::Library(i) => self.tables.libraries[i].root.as_deref().filter(|root| self.index.get(root).is_some_and(|&m| self.tables.modules[m].library == i)),
+            Node::Library(i) => self.tables.libraries[i].root.as_deref(),
             Node::Module(i) => Some(self.tables.modules[i].name.as_str()),
             Node::Foreign(_) => None,
         }).collect()
@@ -457,7 +461,7 @@ pub struct Lists {
     of: BTreeMap<String, u32>,
     /// The library of each module.
     library_of: BTreeMap<String, u32>,
-    /// By library, what an importer of it has loaded for it, and the digest of its package, its name and its modules.
+    /// By library, what an importer of it has loaded for it, if it is precompiled, and the digest of its package, its name and its modules.
     libraries: Vec<(Option<u32>, String)>,
 }
 
@@ -499,7 +503,7 @@ impl Lists {
         let libraries = tables.libraries.iter().enumerate().map(|(i, library)| {
             let modules: Vec<&str> = library.modules.iter().flatten().map(|&m| tables.modules[m].name.as_str()).collect();
             let digest = digest_of(&(&library.package, &library.name, modules));
-            (library.modules.is_some().then(|| keep(graph.ordered(Vec::new(), &[Node::Library(i)]))).flatten(), digest)
+            (library.precompile.then(|| keep(graph.ordered(Vec::new(), &[Node::Library(i)]))).flatten(), digest)
         }).collect();
         graph.assert_whole();
         let library_of = tables.modules.iter().map(|m| (m.name.clone(), m.library as u32)).collect();
@@ -577,7 +581,7 @@ mod tests {
         let (mut libraries, mut modules) = (Vec::new(), Vec::new());
         for (library, own) in specs {
             let root = (own.len() == 1).then(|| own[0].0.to_owned());
-            libraries.push(Library { root, modules: Some((modules.len()..modules.len() + own.len()).collect()), ..library });
+            libraries.push(Library { plugin: root.is_some(), root, modules: Some((modules.len()..modules.len() + own.len()).collect()), ..library });
             modules.extend(own.iter().map(|(name, imports)| Module { name: (*name).into(), library: libraries.len() - 1, imports: imports.iter().map(index).collect() }));
         }
         Tables { libraries, modules }
@@ -695,7 +699,7 @@ mod tests {
             (&|t| t.libraries[4].foreign.dynlibs.reverse(), (true, true)),
             (&|t| t.libraries[3].foreign.more_link_libs.reverse(), (false, true)),
             // No plugin any more, so that it comes before the others.
-            (&|t| (t.libraries[2].shared, t.libraries[2].root) = ("other5".into(), None), (true, true)),
+            (&|t| (t.libraries[2].shared, t.libraries[2].plugin) = ("other5".into(), false), (true, true)),
             (&|t| t.libraries[2].shared = "p_H4".into(), (false, true)),
             (&|t| t.libraries[3].precompile = false, (false, true)),
         ].into_iter().enumerate() {
