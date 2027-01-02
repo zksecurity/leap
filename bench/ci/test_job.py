@@ -42,9 +42,11 @@ class Job(unittest.TestCase):
         self.out, self.events = self.top / "out", self.top / "events"
         self.out.mkdir()
         for name, text in {
-            "bin/stand-in": STAND_IN, "bin/cargo": CARGO, "bin/lake": "#!/bin/bash\nexec stand-in lake\n",
+            "bin/stand-in": STAND_IN, "bin/cargo": CARGO,
+            "bin/lake": "#!/bin/bash\n[ \"$1\" = exe ] && exit 0\nexec stand-in lake\n",
             "bin/rustup": "#!/bin/bash\necho toolchain\n", "bin/git": "#!/bin/bash\necho 0123\n",
             "tree/leap/lean-meta/lean-toolchain": "leanprover/lean4:v4.0.0\n", "tree/kernel/x": "",
+            "tree/leap/lean-rt/src/views.rs": "", "tree/leap/lean-rt/src/calls.rs": "", "tree/leap/lean-rt/src/overrides.rs": "",
             "tree/leap/pgo/profile.sh": "pgo_profile() { :; }\n",
             "tree/bench/gate/landing-guards.sh": "stand-in guards\n", "tree/bench/gate/unsafe-budget.py": "",
             "tree/bench/gate/script-tests.py": "import subprocess, sys\nsys.exit(subprocess.call(['stand-in', 'scripts']))\n",

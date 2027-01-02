@@ -178,6 +178,7 @@ checks() {
       result failure "lake exe leap-views failed for $view_file"
     cmp -s "$out/$view_file.gen" "leap/lean-rt/src/$view_file" ||
       result failure "leap/lean-rt/src/$view_file is not current: regenerate it with \`lake exe leap-views ${pair#*:} > ../lean-rt/src/$view_file\` in leap/lean-meta"
+    rm -f "$out/$view_file.gen"
   done
   # A merge whose code lowers a file's unsafe count carries the lowered budget in its own table (the lines in the log).
   python3 -B bench/gate/unsafe-budget.py lowered "$BASE" HEAD ||
