@@ -8671,11 +8671,14 @@ lean_rt::prim! {
         copied.sort_unstable_by_key(|(epoch, n, b)| (*epoch, b.installation, *n));
         let names: Vec<Name> = copied.iter().map(|&(_, n, _)| n).collect();
         let (mut here, mut left) = (Vec::new(), Vec::new());
+        // The records of an environment that was left are not in its extension version.
+        let mut changed = ReplayedExts::Versions;
         for (_, name, binding) in copied {
             let forms = match rt.host.exts.retired_bindings.get(&binding.identity) {
                 Some(RetiredConstant { forms: [Some(info), exported], staged: None }) => (info.clone(), exported.clone()),
                 _ => { here.push(name); continue }
             };
+            changed = ReplayedExts::States;
             let exists = !hidden(rt, checked_env, name) && rt.elab().m.env().unseen_index_of(name).is_some();
             if skip_existing == 0 || !exists {
                 left.push(LeftConstant { name, info: forms.0, exported: forms.1 });
@@ -8684,8 +8687,6 @@ lean_rt::prim! {
         let module = rt.elab().module;
         let installations = installed(rt, here);
         let mut epoch = rt.host.exts.enter_constants_epoch(module, dest_epoch, &installations);
-        // The records of an environment that was left are not in its extension version.
-        let changed = if left.is_empty() { ReplayedExts::Versions } else { ReplayedExts::States };
         if !left.is_empty() {
             let mut env = with_epoch(rt, checked_env, epoch);
             for c in left {
