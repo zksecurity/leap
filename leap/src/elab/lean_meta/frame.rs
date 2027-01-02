@@ -80,8 +80,16 @@ fn spec_with<C: Core>(rt: &mut Rt<H<C>>, input: FrameIn, scope: QuotationScope) 
     state::local_roots(&rt.elab().m, input.lctx, |term| roots.to_mut().push(term));
     // The closures that `elabToSyntax` gave out hold terms of the Lean code that the frame interrupts, whatever the roots mention.
     if rt.elab().term_reader.fixed.holds_closures() {
-        let declared: Vec<u32> = rt.host.sync.caller_declared.iter().collect();
+        let (mvars, lmvars) = &rt.host.sync.caller_declared;
+        let (declared, universes): (Vec<u32>, Vec<u32>) = (mvars.iter().collect(), lmvars.iter().collect());
         let m = &mut rt.elab().m;
+        for id in universes {
+            if !m.undone_lmvar(id) {
+                let st = m.st();
+                let level = st.lv.mvar(id);
+                roots.to_mut().push(st.sort(level));
+            }
+        }
         for id in declared {
             if m.mdecl(id).declared() { roots.to_mut().push(m.st().mvar(id)); }
         }

@@ -429,8 +429,8 @@ pub struct Sync<C: Core> {
     pub f: Fns,
     /// The contexts a native simp tactic's callback frames left, which the next continues (`callback_context`).
     callbacks: Chain<C::Point>,
-    /// The metavariables that the context of the last suspended caller declares.
-    pub(super) caller_declared: IdSet,
+    /// The metavariables and universe metavariables that the context of the last suspended caller declares.
+    pub(super) caller_declared: (IdSet, IdSet),
     /// By version (`Version::seq`), the universe metavariables the last write-back from it added ([`LevelExtension`]).
     level_extensions: FxHashMap<u64, LevelExtension>,
     /// The frame's entry floor (`0` or the projected entry version from `initial`) and its held-version seq watermark.
@@ -808,7 +808,7 @@ impl<C: Core> Sync<C> {
             active_rc_alts: None,
             f,
             callbacks: Chain::default(),
-            caller_declared: IdSet::default(),
+            caller_declared: Default::default(),
             inputs: LevelInputs::default(),
             importing: None,
             application: None,
@@ -888,7 +888,7 @@ impl<C: Core> Sync<C> {
         self.scanned_revision = None;
         self.application = None;
         self.postponed_cache = None;
-        self.caller_declared = self.versions.last().map_or_else(IdSet::default, |v| v.declared.clone());
+        self.caller_declared = self.versions.last().map_or_else(Default::default, |v| (v.declared.clone(), v.lmvars.clone()));
         FrameVersions {
             inputs: std::mem::take(&mut self.inputs),
             importing: self.importing.take(),
