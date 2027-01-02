@@ -8,6 +8,11 @@ python3 -B "$remote/reverts.py" "$checked" "$head" || exit 1
 # fail at run time.
 python3 -B "$remote/../gate/calls-check.py" "$head" >&2 ||
   { echo "land: after the merge, calls.rs does not match calls.list (above): regenerate it on your VM, commit, push and run land again" >&2; exit 1; }
+# Lean constructor layouts and field offsets assumed by views.rs and hand-written Rust accesses must match the target toolchain.
+if [ -n "$(git diff --name-only "$checked" "$head" -- leap/lean-meta/lean-toolchain leap/src leap/lean-rt/src leap/lean-native/src bench/gate/lean-layouts.py bench/gate/lean-layouts.tsv)" ]; then
+  python3 -B "$remote/../gate/lean-layouts.py" check "$head" >&2 ||
+    { echo "land: Lean layout check failed (above): prefer generated views in views.rs, or update bench/gate/lean-layouts.tsv for this Lean version" >&2; exit 1; }
+fi
 # The heartbeat ratchet: every place leap charges, counts, sets or reads heartbeats is in bench/gate/heartbeats.tsv,
 # whose changes carry a reason naming lab/ideas/heartbeats.md and go through the orchestrator.
 python3 -B "$remote/../gate/heartbeat-check.py" check "$checked" "$head" >&2 ||
@@ -50,8 +55,3 @@ if [ -n "$(git diff --name-only "$checked" "$head" -- leap/lean-sysroot/include/
 fi
 python3 -B "$remote/../gate/lean-h-abi.py" "${abi_flags[@]}" "$head" >&2 ||
   { echo "land: Lean C ABI parity check failed (above): update capi.rs, externs.rs, or exe_lean_h.rs for every lean.h export/inline" >&2; exit 1; }
-# Lean constructor layouts and field offsets assumed by views.rs and hand-written Rust accesses must match the target toolchain.
-if [ -n "$(git diff --name-only "$checked" "$head" -- leap/lean-meta/lean-toolchain leap/src leap/lean-rt/src leap/lean-native/src bench/gate/lean-layouts.py bench/gate/lean-layouts.tsv)" ]; then
-  python3 -B "$remote/../gate/lean-layouts.py" check "$head" >&2 ||
-    { echo "land: Lean layout check failed (above): prefer generated views in views.rs, or update bench/gate/lean-layouts.tsv for this Lean version" >&2; exit 1; }
-fi
