@@ -108,7 +108,6 @@ NON_CONST_NAMES: dict[str, str] = {
     "Nat.compare_eq_eq.mp": "dotted syntax identifier for Pre::Decl(Nat.compare_eq_eq, [mp]) in deriving.rs",
     "Simp.isSimproc": "IO context label in lean_meta/simp.rs",
     "Tactic.unsolvedGoals": "ErrorName tag in log.rs/recover.rs",
-    "TheoremVal.toConstantVal": "expect message in terms/levels.rs",
     "WellFounded.Nat.Fix": "upstream Lean typo in Lean/Meta/Tactic/FunInd.lean:866, matched in fun_ind.rs",
 }
 

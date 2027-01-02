@@ -6536,8 +6536,7 @@ lean_rt::prim! {
 }
 /// The `ConstantVal` of a `ConstantInfo` (borrowed).
 fn constant_val(ci: Ref<'_>) -> Ref<'_> {
-    let val = ci.field(0);
-    if val.is_external() { val.external_field(0).expect("a lazy theorem's ConstantVal") } else { val.field(0) }
+    ci.field(0).field(0)
 }
 /// `findConstVal? (env) (n)` (both borrowed): an `Option ConstantVal`.
 pub(super) fn find_const_val_in<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, name: Ref<'_>) -> R<Obj> {

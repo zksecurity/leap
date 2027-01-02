@@ -3775,8 +3775,8 @@ fn a_restaged_kernel_worker_builds_what_one_that_never_restages_builds() {
     }
 }
 
-/// Restoring a module artifact in a lanes build keeps imported theorem proofs lazy (`K_THM_VAL`) and
-/// materializes the exact proof expression when Lean meta code projects `TheoremVal.value`.
+/// Restoring a module artifact in a lanes build keeps imported theorem proofs lazy (`K_LAZY_EXPR` in
+/// `TheoremVal.value`) and materializes the exact proof expression when Lean meta code observes it.
 #[test]
 fn restored_artifact_materializes_lazy_theorem_proof_on_value_projection() {
     let producer = "\
@@ -3793,7 +3793,7 @@ open Lean Elab Command in
     | throwError \"missing lazy_proof_thm\"
   unless val.levelParams.isEmpty do
     throwError \"unexpected levelParams\"
-  -- Projecting `val.value` forces the lazy `K_THM_VAL` handle to decode the proof from the mapped `.oleap`.
+  -- Observing `val.value` forces the lazy `K_LAZY_EXPR` handle to decode the proof from the mapped `.oleap`.
   let proof := val.value
   let mut hasSymm := false
   for c in proof.getUsedConstants do
