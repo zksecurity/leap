@@ -74,7 +74,7 @@ impl<P: Clone> Check<'_, P> {
 
         // Each variable's entries. One that was undone is there only when a root still mentions it.
         let (mut open, mut lopen, mut names) = (Vec::new(), Vec::new(), BTreeMap::new());
-        for i in self.top.declared.iter() {
+        for i in self.top.declared.clone().iter() {
             ensure(!rt.elab().m.undone_mvar(i) || exprs.contains(&i), || format!("{} was undone", named(rt, i)))?;
             self.expr(rt, i).map_err(|wrong| format!("{}: {wrong}", named(rt, i)))?;
             let el = &rt.elab().m;
@@ -82,7 +82,7 @@ impl<P: Clone> Check<'_, P> {
             let name = el.mdecl(i).user_name;
             if !name.is_anon() { names.insert(name, i); }
         }
-        for i in self.top.lmvars.iter() {
+        for i in self.top.lmvars.clone().iter() {
             ensure(!rt.elab().m.undone_lmvar(i) || levels.contains(&i), || format!("universe {i} was undone"))?;
             self.level(rt, i).map_err(|wrong| format!("universe {i}: {wrong}"))?;
             if rt.elab().m.lassignment(i).is_none() { lopen.push(i); }
