@@ -209,12 +209,30 @@ impl Layout {
             panic!("{why}");
         }
         let mut take: Vec<bool> = (0..self.names.len()).map(|k| k >= self.deps && only.is_empty()).collect();
-        let mut todo: Vec<usize> = (only.iter())
-            .map(|m| (self.deps..self.names.len()).find(|&k| self.names[k] == *m).unwrap_or_else(|| match self.unbuildable.get(m) {
+        // For large batches, find the first match of each requested name in one pass over the project.
+        let mut wanted = rustc_hash::FxHashMap::default();
+        if only.len() > 32 {
+            wanted.extend(only.iter().map(|m| (m.as_str(), None)));
+            let mut remaining = wanted.len();
+            for k in self.deps..self.names.len() {
+                if let Some(slot @ None) = wanted.get_mut(self.names[k].as_str()) {
+                    *slot = Some(k);
+                    remaining -= 1;
+                    if remaining == 0 { break; }
+                }
+            }
+        }
+        let mut todo: Vec<usize> = only.iter().map(move |m| {
+            let target = if wanted.is_empty() {
+                (self.deps..self.names.len()).find(|&k| self.names[k] == *m)
+            } else {
+                wanted[m.as_str()]
+            };
+            target.unwrap_or_else(|| match self.unbuildable.get(m) {
                 Some(why) => panic!("{why}"),
                 None => panic!("{m} is not a module of the project"),
-            }))
-            .collect();
+            })
+        }).collect();
         while let Some(k) = todo.pop() {
             if !take[k] {
                 take[k] = true;
@@ -560,6 +578,15 @@ mod tests {
             sourceless: vec![false; n],
             oleans: vec![None; n],
         }
+    }
+
+    #[test]
+    fn closure_keeps_the_first_project_match_after_repeated_lookups() {
+        let mut layout = test_layout(1, &[("Base", &[0]), ("Plugin", &[1]), ("A", &[]), ("A", &[]), ("B", &[])]);
+        layout.plugins.insert(3, vec![2]);
+        let mut targets = vec!["B".to_owned(); 64];
+        targets.push("A".to_owned());
+        assert_eq!(layout.closure(&targets), [false, true, true, true, false, true]);
     }
 
     #[test]
