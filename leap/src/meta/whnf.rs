@@ -2884,6 +2884,9 @@ mod tests {
         let marked_body = mark(&mut m, "sunfoldMatch", bv0);
         let alt = m.st.lam(Name::ANON, BI::Default, nat, marked_body);
         let matcher = m.n("test.match_extra");
+        m.env.push(crate::env::Const {
+            name: matcher, ty: nat, lparams: vec![], unsafe_: false, kind: Kind::Axiom,
+        });
         m.info.matchers.insert(matcher, crate::info::MatcherInfo {
             num_params: 0, num_discrs: 1, alt_num_params: vec![1], alt_infos: vec![],
             uelim_pos: None, discr_hnames: vec![None], overlaps: vec![],
