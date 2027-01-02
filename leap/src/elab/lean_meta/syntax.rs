@@ -38,6 +38,10 @@ impl Converted {
     /// How many nodes are held at most: beyond, they are converted afresh.
     const NODES: usize = 1 << 16;
 
+    pub(super) fn is_empty(&self) -> bool {
+        self.source.is_none() && self.nodes.is_empty() && self.by_node.is_empty() && self.by_object.is_empty()
+    }
+
     /// What is converted in the text `source`, the current one.
     fn of(&mut self, source: &Obj<Str>) -> &mut Self {
         if !self.source.as_ref().is_some_and(|text| text.borrow().same(source.borrow())) {
@@ -253,8 +257,8 @@ pub(super) fn register<C: Core>(rt: &mut Rt<MetaHost<C>>) {
     rt.over_sig(find::global_attribute_in::<C>());
     rt.over_sig(find::find::<C>());
     rt.over_sig(file_map::<C>());
-    rt.over_sig(trim_ascii::<C>());
-    rt.over_sig(format_pretty::<C>());
+    rt.over_sig_pure(trim_ascii::<C>());
+    rt.over_sig_pure(format_pretty::<C>());
     pretty::register(rt);
 }
 

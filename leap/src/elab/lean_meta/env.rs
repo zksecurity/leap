@@ -1905,6 +1905,132 @@ impl Exts {
         self.states.record_layers.bound.is_empty()
     }
 
+    /// Whether `Exts` is still in its clean initial post-construction state before `finish_bootstrap()`,
+    /// with no host-side extension registries, environment versions, headers, or caches populated during
+    /// startup initializers (`register_persistent_extension` delegates directly to Lean's `IO.Ref`s, which
+    /// are captured in the kept-initializer image's writable-cells segment rather than in `Exts`).
+    pub(super) fn is_clean_for_kept(&self) -> bool {
+        self.persistent_registry.is_none()
+            && self.builtin_attributes.is_empty()
+            && self.enclosing_scopes.is_empty()
+            && self.closure_bind_cache.is_empty()
+            && self.scoped_fids.is_empty()
+            && self.import_roots == 0
+            && self.eval_scopes == 0
+            && self.eval_scoped.is_empty()
+            && self.resolved_ir.is_empty()
+            && self.code_ran.is_empty()
+            && !self.code_left
+            && self.handler_code.is_empty()
+            && self.frozen_lsp_versions.is_empty()
+            && self.version_scopes.is_empty()
+            && self.version_changes.is_empty()
+            && self.scope_witness.is_none()
+            && self.record_takers.is_empty()
+            && self.headers.is_empty()
+            && self.imported_modules.len() == 0
+            && self.build_data.len() == 0
+            && self.extra_owners.is_empty()
+            && self.ir_regions.is_empty()
+            && self.build_ir_cache.is_empty()
+            && self.dep_dup_owners.is_empty()
+            && self.shadowed_imported_fids.is_empty()
+            && self.resolved_externs.is_empty()
+            && self.ir_states.is_empty()
+            && self.ir_sources.is_none()
+            && self.server_states.is_empty()
+            && self.server_images.is_empty()
+            && self.ordered_entries.is_empty()
+            && self.empty_import_entries.is_none()
+            && self.versions.is_empty()
+            && self.free_versions.is_empty()
+            && self.checked_extensions.is_empty()
+            && self.checked_views.is_empty()
+            && self.import_states.is_empty()
+            && self.import_built.is_empty()
+            && self.envs.is_empty()
+            && self.resolve_env.is_none()
+            && self.diagnostic_env.is_none()
+            && self.pinned_catch_ups.is_empty()
+            && self.version_undo.is_empty()
+            && self.imported_consts.is_empty()
+            && self.preliminary_consts.is_empty()
+            && self.public_axioms.is_empty()
+            && self.module_indices.is_empty()
+            && self.scoped_imports.is_empty()
+            && self.scoped_descrs.is_none()
+            && self.dependency_states.is_empty()
+            && self.source_map_states.is_empty()
+            && self.namespaces_cache.is_empty()
+            && self.imported_states.is_empty()
+            && self.module_constant_map.is_none()
+            && self.imported_constant_map.borrow().is_none()
+            && self.imported_const2modidx.is_none()
+            && self.imported_consts_cache.is_empty()
+            && self.async_views.is_empty()
+            && self.entry_keys.is_empty()
+            && self.entry_key_ids.is_empty()
+            && self.entry_sources.is_empty()
+            && self.project_entry_keys.is_empty()
+            && self.class_extension.is_none()
+            && self.symm_ext.is_none()
+            && self.fun_ind_info_ext.is_none()
+            && self.congr_kinds_ext.is_none()
+            && self.namespaces_ext.is_none()
+            && self.default_instance_ext.is_none()
+            && self.env_exts_ref_fn.is_none()
+            && self.local_exts_scanned == 0
+            && self.local_exts.is_empty()
+            && self.persistent_ext_names.is_empty()
+            && self.image_entry_tables.is_empty()
+            && self.ext_entry_meta.is_empty()
+            && self.module_data_views.is_empty()
+            && self.module_data_objects.is_empty()
+            && self.lazy_type_handles.is_empty()
+            && self.library_search.is_none()
+            && self.rewrites.is_none()
+            && self.forwarded.is_empty()
+            && self.registered_ext_names_cache.0 == 0
+            && self.registered_ext_names_cache.1.is_empty()
+            && self.project_ext_index.is_none()
+            && self.empty_import_states.len() == 0
+            && self.parser_ext_idx.is_none()
+            && self.parser_lazy_fns.is_none()
+            && self.summary_merge_fns.is_none()
+            && self.regular_init_ext_idx.is_none()
+            && self.not_regular_init_key.is_none()
+            && self.not_regular_init.is_empty()
+            && self.ext_record_buckets.is_empty()
+            && self.decl_entries_mod.is_none()
+            && self.decl_entries_cache.is_empty()
+            && self.compiler_entries_mod.is_none()
+            && self.compiler_entries_cache.is_empty()
+            && self.simple_scoped_decode.is_none()
+            && self.keyed_decls_decode_fn.is_none()
+            && self.keyed_decls_add_fn.is_none()
+            && self.cached_keyed_decodes.is_empty()
+            && self.warmed_keyed_images.is_empty()
+            && self.unwarmable_keyed_images.is_empty()
+            && self.unmodified_export_empty.is_empty()
+            && self.warmed_unmodified_pexts == 0
+            && self.is_artifact_module.is_empty()
+            && self.name_cache_anchor.is_none()
+            && self.name_cache_len == 0
+            && self.image_by_name.len() == 0
+            && self.module_id_by_name.len() == 0
+            && self.mapped_build_regions.is_empty()
+            && self.decoded.is_none()
+            && self.record_entries.is_empty()
+            && self.registries.is_empty()
+            && self.plugins.is_none()
+            && self.open_record_layers.is_empty()
+            && self.retired.is_empty()
+            && self.retired_views.is_empty()
+            && self.discarded.is_empty()
+            && self.lean_ir_self.is_none()
+            && self.branch_module_uses.is_none()
+    }
+
     fn intern_module(&mut self, name: &str) -> ModuleId {
         if let Some(&id) = self.artifacts.module_names.ids.get(name) { return id; }
         let id = ModuleId(u32::try_from(self.artifacts.module_names.names.len()).expect("module name index"));
@@ -6728,6 +6854,7 @@ fn constant_at<C: Core>(rt: &mut Rt<H<C>>, consts: Ref<'_>, n: Name) -> R<Option
 // `SMap.find? (m) (k)` and `SMap.find?' (m) (k)`, each specialization, on the engine's constant map.
 fn smap_find<C: Core>(rt: &mut Rt<H<C>>, a: &[u64]) -> R<u64> {
     let Some((consts, key)) = constants_arg(rt, a) else { return rt.fallback(a) };
+    rt.note_init_act("Lean.SMap.find?(engine)")?;
     let _meter = super::meters::enter(super::meters::Kind::Environment);
     Ok(match constants_find(rt, consts, key)? {
         Some(c) => some_obj(c.into_obj()).into_raw() as u64,
@@ -6737,6 +6864,7 @@ fn smap_find<C: Core>(rt: &mut Rt<H<C>>, a: &[u64]) -> R<u64> {
 // `SMap.contains (m) (k)`, each specialization, on the engine's constant map: a `._boxed` variant's `Bool` boxed.
 fn smap_contains<C: Core>(rt: &mut Rt<H<C>>, a: &[u64]) -> R<u64> {
     let Some((consts, key)) = constants_arg(rt, a) else { return rt.fallback(a) };
+    rt.note_init_act("Lean.SMap.contains(engine)")?;
     let _meter = super::meters::enter(super::meters::Kind::Environment);
     let found = constants_find(rt, consts, key)?.is_some();
     let boxed = rt.fns[rt.current() as usize].head.as_ref().is_some_and(|h| h.ret_is_obj());
@@ -6747,6 +6875,7 @@ fn smap_contains<C: Core>(rt: &mut Rt<H<C>>, a: &[u64]) -> R<u64> {
 // its arguments as the declaration does, so that another map's insert, which runs the IR, gets the map it owns.
 fn smap_insert<C: Core>(rt: &mut Rt<H<C>>, a: &[u64]) -> R<u64> {
     let Some(i) = constants_arg_index(rt, a) else { return rt.fallback_given(a) };
+    rt.note_init_act("Lean.SMap.insert(engine)")?;
     let _meter = super::meters::enter(super::meters::Kind::Environment);
     let (Some(consts), Some(key), Some(val)) = (rt.object_arg(a, i), rt.object_arg(a, i + 1), rt.object_arg(a, i + 2)) else {
         return rt.fallback_given(a);
@@ -20680,7 +20809,7 @@ pub fn register<C: Core>(rt: &mut Rt<H<C>>) {
     for &(n, f) in ps {
         rt.over_typed(n, f);
     }
-    rt.over_sig(register_persistent_extension::<C>());
+    rt.over_sig_pure(register_persistent_extension::<C>());
     rt.over_sig(realize::isolated::<C>());
     rt.over_sig(original_kind::<C>());
     rt.over_sig(add_decl::<C>());
@@ -20692,8 +20821,8 @@ pub fn register<C: Core>(rt: &mut Rt<H<C>>) {
     for n in ["Lean.ParametricAttribute.getParamFromExt?", "Lean.ParametricAttribute.getParamFromExt?._redArg"] {
         rt.over(n, parametric_attribute_get, Own::Borrow);
     }
-    let specialized: &[(&str, Prim<H<C>>)] = &[
-        ("Lean.Environment.realizeValue", realize::value),
+    rt.over_specialized_pure("Lean.Environment.realizeValue", realize::value, Own::Borrow);
+    let pure_smap: &[(&str, Prim<H<C>>)] = &[
         ("Lean.ConstMap.find?", smap_find),
         ("Lean.ConstMap.find?'", smap_find),
         ("Lean.ConstMap.contains", smap_contains),
@@ -20701,11 +20830,11 @@ pub fn register<C: Core>(rt: &mut Rt<H<C>>) {
         ("Lean.SMap.find?'", smap_find),
         ("Lean.SMap.contains", smap_contains),
     ];
-    for (n, f) in specialized {
-        rt.over_specialized(n, *f, Own::Borrow);
+    for (n, f) in pure_smap {
+        rt.over_specialized_pure(n, *f, Own::Borrow);
     }
     for n in ["Lean.ConstMap.insert", "Lean.SMap.insert", "Lean.SMap.insert'"] {
-        rt.over_specialized(n, smap_insert, Own::Decl);
+        rt.over_specialized_pure(n, smap_insert, Own::Decl);
     }
     maps::register(rt);
 }

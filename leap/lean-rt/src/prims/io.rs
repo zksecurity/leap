@@ -230,6 +230,58 @@ pub struct Io {
     post_freeze_child_env: Vec<(Vec<u8>, Vec<u8>)>,
 }
 
+impl Io {
+    /// Whether `self` holds no startup-mutated state that a kept-initializer image would omit.
+    /// Exhaustively names every field so adding new mutable IO state forces an explicit decision.
+    pub(crate) fn is_clean_for_kept(&self) -> bool {
+        let Self {
+            streams,
+            app_path: _,
+            child_instructions,
+            child_runs,
+            exit_on_panic,
+            observed,
+            observed_until,
+            observed_frozen,
+            observed_after_rename,
+            observed_after_sep,
+            observed_after,
+            observed_after_segments,
+            source_relative_read,
+            linting,
+            capture_values,
+            capture_bucket_id: _,
+            after_bucket_id: _,
+            spawn_captures,
+            opened_reads,
+            path_redirect,
+            post_freeze_child_env_start,
+            post_freeze_child_env_active,
+            post_freeze_child_env,
+        } = self;
+        streams.iter().all(Option::is_none)
+            && *child_instructions == 0
+            && *child_runs == 0
+            && !*exit_on_panic
+            && observed.is_none()
+            && observed_until.is_none()
+            && !*observed_frozen
+            && observed_after_rename.is_none()
+            && observed_after_sep.is_none()
+            && observed_after.is_none()
+            && observed_after_segments.is_empty()
+            && !*source_relative_read
+            && !*linting
+            && !*capture_values
+            && spawn_captures.is_empty()
+            && opened_reads.is_empty()
+            && path_redirect.is_none()
+            && post_freeze_child_env_start.is_none()
+            && !*post_freeze_child_env_active
+            && post_freeze_child_env.is_empty()
+    }
+}
+
 /// One file read observed during elaboration: the raw path Lean passed to `IO.FS.Handle.mk`, its cwd-anchored
 /// lexical absolute path, whether it originated from a package-relative read (`include_str` or verified
 /// non-interfering `fileName`-relative read), and (when redirected through `path_redirect`) its pre-redirect
@@ -1702,7 +1754,7 @@ crate::prim! {
 fn std_stream<H: Host>(rt: &mut Rt<H>, fd: i32) -> R<Obj> {
     // What a computation prints is an effect of it: a message computed once would be missing wherever it is due again.
     crate::obj::mark_impure();
-    if rt.absorbing { return crate::interp::trap("a constant computed ahead uses a standard stream"); }
+    rt.on_std_stream()?;
     if let Some(s) = &rt.io.streams[fd as usize] {
         return Ok(s.clone());
     }

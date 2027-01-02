@@ -288,9 +288,9 @@ lean_rt::prim! {
 pub(super) fn register<C: Core>(rt: &mut Rt<H<C>>) {
     rt.over_sig(insert_instance::<C>());
     rt.over_sig(insert_theorem::<C>());
-    rt.over_sig(insert_simproc::<C>());
-    rt.over_sig(find_key::<C>());
-    rt.over_sig(key_lt_prim::<C>());
+    rt.over_sig_pure(insert_simproc::<C>());
+    rt.over_sig_pure(find_key::<C>());
+    rt.over_sig_pure(key_lt_prim::<C>());
     map::register(rt);
     lazy::register(rt);
     summary::register(rt);

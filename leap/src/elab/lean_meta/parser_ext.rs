@@ -1207,11 +1207,11 @@ lean_rt::prim! {
 }
 
 pub fn register<C: Core>(rt: &mut Rt<H<C>>) {
-    rt.over_sig(add_builtin_parser::<C>());
-    rt.over_sig(parser_add_entry::<C>());
-    rt.over_sig(syntax_node_kind_set_insert::<C>());
-    rt.over_sig(token_map_insert::<C>());
-    rt.over_sig(token_map_insert_red_arg::<C>());
+    rt.over_sig_pure(add_builtin_parser::<C>());
+    rt.over_sig_pure(parser_add_entry::<C>());
+    rt.over_sig_pure(syntax_node_kind_set_insert::<C>());
+    rt.over_sig_pure(token_map_insert::<C>());
+    rt.over_sig_pure(token_map_insert_red_arg::<C>());
 }
 
 

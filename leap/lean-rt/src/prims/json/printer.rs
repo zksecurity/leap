@@ -144,8 +144,9 @@ crate::prim! {
 }
 
 pub fn register<H: Host>(rt: &mut Rt<H>) {
-    rt.over_sig(compress());
+    rt.over_sig_pure(compress());
     rt.over_typed("_private.Lean.Data.Json.Printer.0.Lean.Json.compress.go", compress_go());
+    rt.mark_override_init_pure("_private.Lean.Data.Json.Printer.0.Lean.Json.compress.go");
 }
 
 #[cfg(test)]

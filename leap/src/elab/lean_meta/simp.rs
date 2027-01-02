@@ -1184,6 +1184,10 @@ pub(super) struct SimprocDefaults {
 }
 
 impl SimprocDefaults {
+    pub(super) fn is_empty(&self) -> bool {
+        self.bases.is_none() && self.known.is_empty()
+    }
+
     fn of(&mut self, sp: Ref<'_, lean::MetaSimpSimprocs>, bases: &Rc<Vec<(Obj<lean::Name>, Obj<lean::MetaSimpSimprocs>)>>) -> bool {
         if sp.is_persistent() { return default_simprocs(sp, bases); }
         if !self.bases.as_ref().is_some_and(|b| Rc::ptr_eq(b, bases)) || self.known.len() >= 256 {

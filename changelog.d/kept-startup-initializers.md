@@ -1,0 +1,1 @@
+- Cache pure startup initializer values in a mapped two-segment image per startup set so every fresh runtime skips re-running thousands of unchanged toolchain initializers (`LEAP_NO_KEPT_INITS=1` disables it).

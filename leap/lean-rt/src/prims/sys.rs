@@ -184,6 +184,49 @@ crate::prim! {
     }
 }
 
+// Watched cell variants swapped into `Rt` only while recording or replaying kept initializers,
+// keeping the hot `ref_*`/`thunk_get` primitives untouched outside `run_inits`.
+crate::prim! {
+    pub(crate) fn watched_ref_get(rt, _s: Erased, _t: Erased, r: Ref, _w: Erased) -> Obj {
+        rt.on_watched_cell(r, false)?;
+        if r.is_persistent() || r.is_shared_cell() {
+            mark_impure();
+        }
+        Ok(r.read_ref_cell(false))
+    }
+}
+crate::prim! {
+    pub(crate) fn watched_ref_put(rt, _s: Erased, _t: Erased, r: Ref, v: Obj, _w: Erased) -> Obj {
+        rt.on_watched_cell(r, false)?;
+        ref_set(rt, r, v)?;
+        Ok(Obj::scalar(0))
+    }
+}
+crate::prim! {
+    pub(crate) fn watched_ref_swap(rt, _s: Erased, _t: Erased, r: Ref, v: Obj, _w: Erased) -> Obj {
+        rt.on_watched_cell(r, false)?;
+        swap_ref(rt, r, v)
+    }
+}
+crate::prim! {
+    pub(crate) fn watched_ref_take(rt, _s: Erased, _t: Erased, r: Ref, _w: Erased) -> Obj {
+        rt.on_watched_cell(r, false)?;
+        rt.check_shared_ref_write(r)?;
+        mark_impure();
+        let value = r.read_ref_cell(true);
+        if r.is_shared_cell() || r.cell_context() != *H::cell_context(rt) {
+            rt.taken.insert(r.addr(), value.borrow().addr());
+        }
+        Ok(value)
+    }
+}
+crate::prim! {
+    pub(crate) fn watched_thunk_get(rt, _t: Erased, t: Ref) -> Obj {
+        rt.on_watched_cell(t, true)?;
+        thunk_force(rt, t)
+    }
+}
+
 crate::prim! {
     /// `IO.getRandomBytes (n)`: bytes from the system's random source.
     pub(crate) fn random_bytes(rt, n: usize, _w: Erased) -> Obj {
@@ -201,8 +244,7 @@ crate::prim! {
 /// is not computed ahead for the processes forked later, which would all have the one value.
 pub(crate) fn differs_between_processes<H: Host>(rt: &mut Rt<H>) -> R<()> {
     crate::obj::mark_impure();
-    if rt.absorbing { return crate::interp::trap("a constant computed ahead uses what differs between processes"); }
-    Ok(())
+    rt.on_differs_between_processes()
 }
 /// Fill `bytes` from the system's random source, `/dev/urandom` as in stock Lean.
 fn system_random(bytes: &mut [u8]) -> std::io::Result<()> {

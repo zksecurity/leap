@@ -348,6 +348,7 @@ lean_rt::prim! {
         let add = |root| if let Some(key) = keys.get(0) {
             alter::<C, Simproc>(rt, keys, entry.borrow(), root, DiscrKeyKey::hash_key(key), 1, key)
         } else {
+            rt.note_init_act("Simprocs.addCore(empty keys)")?;
             eprintln!("PANIC: invalid key sequence");
             Ok(empty())
         };
@@ -531,16 +532,16 @@ lean_rt::prim! {
 pub(super) fn register<C: Core>(rt: &mut Rt<H<C>>) {
     rt.over_sig(add_instance::<C>());
     rt.over_sig(add_imported_instance::<C>());
-    rt.over_sig(add_simproc::<C>());
+    rt.over_sig_pure(add_simproc::<C>());
     rt.over_sig(alter_instance::<C>());
     rt.over_sig(alter_theorem::<C>());
-    rt.over_sig(alter_simproc::<C>());
+    rt.over_sig_pure(alter_simproc::<C>());
     rt.over_sig(add_theorem::<C>());
     rt.over_sig(add_entry::<C>());
     rt.over_sig(simp_lemma_names_contains::<C>());
     rt.over_sig(simp_theorems_is_lemma::<C>());
-    rt.over_sig(simp_theorems_is_decl_to_unfold::<C>());
-    rt.over_sig(simp_theorems_is_let_decl_to_unfold::<C>());
+    rt.over_sig_pure(simp_theorems_is_decl_to_unfold::<C>());
+    rt.over_sig_pure(simp_theorems_is_let_decl_to_unfold::<C>());
 }
 
 #[cfg(test)]

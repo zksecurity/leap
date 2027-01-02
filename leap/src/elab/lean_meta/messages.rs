@@ -1477,6 +1477,7 @@ pub(super) fn format_message<C: Core>(rt: &mut Rt<MetaHost<C>>, args: &[u64]) ->
     if !rt.host.has_elab() || rt.host.formatting_message {
         return rt.fallback(args);
     }
+    rt.note_init_act("messages::format_message")?;
     // A thrown error shares the caller's contexts. Freeze its terms with
     // the live variable names before formatting switches to independent
     // bindings. Unobserved errors never copy the caller's assignment maps.
@@ -1533,6 +1534,7 @@ pub(super) fn observe_log_exception<C: Core>(rt: &mut Rt<MetaHost<C>>, args: &[u
     if !rt.host.has_elab() || rt.host.sync_kernel_refusals.is_empty() {
         return rt.fallback(args);
     }
+    rt.note_init_act("messages::observe_log_exception")?;
     let matched = (0..args.len()).find_map(|i| {
         let obj = rt.object_arg(args, i)?;
         match_sync_kernel_refusal(obj, &rt.host.sync_kernel_refusals, 0)
@@ -1552,6 +1554,7 @@ pub(super) fn observe_log_at<C: Core>(rt: &mut Rt<MetaHost<C>>, args: &[u64]) ->
     if !rt.host.has_elab() || rt.host.sync_kernel_refusals.is_empty() {
         return rt.fallback(args);
     }
+    rt.note_init_act("messages::observe_log_at")?;
     let matched = (0..args.len()).find_map(|i| {
         let obj = rt.object_arg(args, i)?;
         let reason = match_sync_kernel_refusal(obj, &rt.host.sync_kernel_refusals, 0)?;
@@ -1577,6 +1580,10 @@ pub(super) fn observe_log_at<C: Core>(rt: &mut Rt<MetaHost<C>>, args: &[u64]) ->
 /// and suppresses the diagnostic (`true`), record the refusal so the build still fails without altering stock
 /// message output.
 pub(super) fn observe_has_synthetic_sorry<C: Core>(rt: &mut Rt<MetaHost<C>>, args: &[u64]) -> RuntimeResult<u64> {
+    if !rt.host.has_elab() || rt.host.log_at_kernel_refusal.is_none() {
+        return rt.fallback(args);
+    }
+    rt.note_init_act("messages::observe_has_synthetic_sorry")?;
     let out = rt.fallback(args)?;
     if out != 0 && rt.host.has_elab() && let Some(reason) = rt.host.log_at_kernel_refusal.clone() {
         rt.elab().messages.push_suppressed_kernel_refusal(reason);
@@ -1588,6 +1595,10 @@ pub(super) fn observe_has_synthetic_sorry<C: Core>(rt: &mut Rt<MetaHost<C>>, arg
 /// on an error carrying a synchronous kernel refusal and suppresses it (`false`), record the refusal so the
 /// build still fails without altering stock message output.
 pub(super) fn observe_has_tag<C: Core>(rt: &mut Rt<MetaHost<C>>, args: &[u64]) -> RuntimeResult<u64> {
+    if !rt.host.has_elab() || rt.host.log_at_kernel_refusal.is_none() {
+        return rt.fallback(args);
+    }
+    rt.note_init_act("messages::observe_has_tag")?;
     let depth = rt.host.has_tag_depth;
     rt.host.has_tag_depth = depth + 1;
     let out = rt.fallback(args);

@@ -1319,25 +1319,25 @@ lean_rt::prim! {
 
 pub(super) fn register<C: Core>(rt: &mut Rt<H<C>>) {
     rt.over_sig(fvar_hashmap_get_default::<C>());
-    rt.over_sig(name_map_find::<C>());
-    rt.over_sig(name_tree_find::<C>());
-    rt.over_sig(name_map_contains::<C>());
-    rt.over_sig(name_set_contains::<C>());
-    rt.over_sig(name_tree_contains::<C>());
-    rt.over_sig(name_map_insert::<C>());
-    rt.over_sig(name_set_insert::<C>());
-    rt.over_sig(name_set_append::<C>());
-    rt.over_sig(string_to_name::<C>());
-    rt.over_sig(name_tree_insert_prim::<C>());
+    rt.over_sig_pure(name_map_find::<C>());
+    rt.over_sig_pure(name_tree_find::<C>());
+    rt.over_sig_pure(name_map_contains::<C>());
+    rt.over_sig_pure(name_set_contains::<C>());
+    rt.over_sig_pure(name_tree_contains::<C>());
+    rt.over_sig_pure(name_map_insert::<C>());
+    rt.over_sig_pure(name_set_insert::<C>());
+    rt.over_sig_pure(name_set_append::<C>());
+    rt.over_sig_pure(string_to_name::<C>());
+    rt.over_sig_pure(name_tree_insert_prim::<C>());
     rt.over_sig(unfold_target_full::<C>());
     rt.over_sig(unfold_target_reduced::<C>());
     rt.over_sig(collect_deps::<C>());
     rt.over_sig(contains_fvar::<C>());
     rt.over_sig(contains_fvar_visit::<C>());
     rt.over_sig(grind_const_info::<C>());
-    rt.over_sig(name_to_string::<C>());
-    rt.over_sig(name_quick_lt::<C>());
-    rt.over_sig(name_quick_cmp::<C>());
+    rt.over_sig_pure(name_to_string::<C>());
+    rt.over_sig_pure(name_quick_lt::<C>());
+    rt.over_sig_pure(name_quick_cmp::<C>());
     rt.over_sig(levels_normalized_in::<C>());
     rt.over_sig(level_list_eq::<C>());
     rt.over_sig(parent_contains::<C>());

@@ -743,7 +743,7 @@ fn name_insert<C: Core, S: NameInsert<C>>(rt: &mut Rt<H<C>>, a: &[u64]) -> R<u64
 }
 
 fn over_name_insert<C: Core, S: NameInsert<C>>(rt: &mut Rt<H<C>>) {
-    rt.over_typed(S::NAME, lean_rt::typed::Typed { imp: name_insert::<C, S>, sig: S::SIG });
+    rt.over_typed_pure(S::NAME, lean_rt::typed::Typed { imp: name_insert::<C, S>, sig: S::SIG });
 }
 
 macro_rules! smap_insert_prims {
@@ -780,10 +780,10 @@ pub(super) fn register<C: Core>(rt: &mut Rt<H<C>>) {
     rt.over_typed("Lean.getAliases._boxed", get_aliases_boxed::<C>());
     // `find` and `contains` serve each variant's arity.
     for suffix in ["", "._redArg"] {
-        for name in FIND { rt.over(&format!("{name}{suffix}"), find, Own::Borrow); }
-        rt.over(&format!("{CONTAINS}{suffix}"), contains::<C, false>, Own::Borrow);
-        for name in FIND { rt.over(&format!("{name}{suffix}._boxed"), find, Own::Borrow); }
-        rt.over(&format!("{CONTAINS}{suffix}._boxed"), contains::<C, true>, Own::Borrow);
+        for name in FIND { rt.over_pure(&format!("{name}{suffix}"), find, Own::Borrow); }
+        rt.over_pure(&format!("{CONTAINS}{suffix}"), contains::<C, false>, Own::Borrow);
+        for name in FIND { rt.over_pure(&format!("{name}{suffix}._boxed"), find, Own::Borrow); }
+        rt.over_pure(&format!("{CONTAINS}{suffix}._boxed"), contains::<C, true>, Own::Borrow);
     }
     over_name_insert::<C, lean_rt::overrides::SMapInsertClassStateRedArg>(rt);
     over_name_insert::<C, lean_rt::overrides::SMapInsertMatchStateRedArg>(rt);

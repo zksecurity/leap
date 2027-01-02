@@ -36,6 +36,9 @@ leap-kernel = { path = "../kernel" }
 blake3 = "1"
 sha2 = "0.10"
 
+[dev-dependencies]
+lean-rt = { path = "lean-rt", features = ["test-support"] }
+
 [lints.rust]
 unsafe_code = "forbid"
 
