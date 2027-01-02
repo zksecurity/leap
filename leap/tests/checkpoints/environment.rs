@@ -12020,7 +12020,7 @@ fn dependency_module_early_cutoff_repacks_and_rebuilds_semantic_changes() {
     write("lean-toolchain", concat!(env!("LEAN_TOOLCHAIN"), "\n"));
     write(
         "lakefile.toml",
-        "name = \"app\"\ndefaultTargets = [\"app\"]\n[[require]]\nname = \"dep\"\npath = \"dep\"\n[[lean_lib]]\nname = \"WsMod\"\n[[lean_lib]]\nname = \"WsSeparate\"\n[[lean_exe]]\nname = \"app\"\nroot = \"Main\"\n",
+        "name = \"app\"\ndefaultTargets = [\"app\"]\n[[require]]\nname = \"dep\"\npath = \"dep\"\n[[lean_lib]]\nname = \"WsMod\"\n[[lean_lib]]\nname = \"WsSeparate\"\n[[lean_lib]]\nname = \"WsAxioms\"\n[[lean_exe]]\nname = \"app\"\nroot = \"Main\"\n",
     );
     write("dep/lakefile.toml", "name = \"dep\"\n[[lean_lib]]\nname = \"Dep\"\n");
 
@@ -12031,6 +12031,8 @@ fn dependency_module_early_cutoff_repacks_and_rebuilds_semantic_changes() {
                    inline_rhs: &str,
                    spec_rhs: &str,
                    exp_rhs: &str,
+                   simp_attr: &str,
+                   proof_block: &str,
                    extra_inst: &str,
                    macro_rhs: &str| {
         format!(
@@ -12043,6 +12045,8 @@ fn dependency_module_early_cutoff_repacks_and_rebuilds_semantic_changes() {
              @[inline] public def inlineFn (x : Nat) : Nat := {inline_rhs}\n\
              @[specialize] public def specFn (f : Nat -> Nat) (x : Nat) : Nat := {spec_rhs}\n\
              @[expose] public def expVal : Nat := {exp_rhs}\n\
+             {simp_attr}public theorem plainEq : 1 = 1 := rfl\n\
+             {proof_block}\n\
              public class MyTag (a : Type) where\n  tag : Nat\n\
              public instance instTagBase : MyTag Nat where\n  tag := 1\n\
              {extra_inst}\n\
@@ -12062,12 +12066,14 @@ fn dependency_module_early_cutoff_repacks_and_rebuilds_semantic_changes() {
              public def useSpec (x : Nat) : Nat := specFn (fun n => n * 2) x\n\
              public def useInst : Nat := MyTag.tag Nat\n\
              public def useMacro : Nat := dep_magic\n\
-             public theorem checkExp : expVal = {exp_expected} := rfl\n"
+             public theorem checkExp : expVal = {exp_expected} := rfl\n\
+             public theorem midThm : 1 = 1 := baseThm\n"
         )
     };
+    let clean_proof = "private theorem baseHelper : 1 = 1 := rfl\npublic theorem baseThm : 1 = 1 := baseHelper";
     write(
         "dep/Dep/Base.lean",
-        &mk_base("", "x + 10", "1", "a.size", "x + 100", "f x + 1", "7", "", "42"),
+        &mk_base("", "x + 10", "1", "a.size", "x + 100", "f x + 1", "7", "", clean_proof, "", "42"),
     );
     write("dep/Dep/MidPub.lean", &mk_mid_pub("7"));
     // Multi-hop chain inside the dependency package: Dep.Top -> Dep.MidPub -> Dep.Base.
@@ -12097,6 +12103,10 @@ fn dependency_module_early_cutoff_repacks_and_rebuilds_semantic_changes() {
     write(
         "WsSeparate.lean",
         "module\npublic import Dep.Top\npublic def wsSeparateVal : Nat := topOpaque 2\n",
+    );
+    write(
+        "WsAxioms.lean",
+        "module\npublic import Dep.MidPub\n#print axioms midThm\n",
     );
     write(
         "Main.lean",
@@ -12171,7 +12181,7 @@ fn dependency_module_early_cutoff_repacks_and_rebuilds_semantic_changes() {
     //     Dep.Legacy (non-`module`) must rebuild.
     write(
         "dep/Dep/Base.lean",
-        &mk_base("private theorem extraPrivThm : True := trivial", "x + 10", "1", "a.size", "x + 100", "f x + 1", "7", "", "42"),
+        &mk_base("private theorem extraPrivThm : True := trivial", "x + 10", "1", "a.size", "x + 100", "f x + 1", "7", "", clean_proof, "", "42"),
     );
     let (txt, rows) = build(true);
     assert_ne!(rows["Dep.Base"]["cached"], true, "Dep.Base must rebuild:\n{txt}");
@@ -12206,7 +12216,7 @@ fn dependency_module_early_cutoff_repacks_and_rebuilds_semantic_changes() {
     //     Dep.MidPub, Dep.Top, and WsMod still skip elaboration, while Dep.MetaUser (`meta import`) MUST rebuild.
     write(
         "dep/Dep/Base.lean",
-        &mk_base("private def extraPriv : Nat := 99", "x + 10", "1", "a.size", "x + 100", "f x + 1", "7", "", "42"),
+        &mk_base("private def extraPriv : Nat := 99", "x + 10", "1", "a.size", "x + 100", "f x + 1", "7", "", clean_proof, "", "42"),
     );
     let (txt, rows) = build(true);
     assert_eq!(rows["Dep.MidPub"]["cached"], true, "Dep.MidPub should skip on private def edit:\n{txt}\n{rows:?}");
@@ -12220,7 +12230,7 @@ fn dependency_module_early_cutoff_repacks_and_rebuilds_semantic_changes() {
     //    skip elaboration, yet compiled execution picks up the updated body of `opaqueFn`.
     write(
         "dep/Dep/Base.lean",
-        &mk_base("private def extraPriv : Nat := 99", "x + 20", "1", "a.size", "x + 100", "f x + 1", "7", "", "42"),
+        &mk_base("private def extraPriv : Nat := 99", "x + 20", "1", "a.size", "x + 100", "f x + 1", "7", "", clean_proof, "", "42"),
     );
     let (txt, rows) = build(true);
     assert_eq!(rows["Dep.MidPub"]["cached"], true, "Dep.MidPub should skip elaboration on opaque body change:\n{txt}\n{rows:?}");
@@ -12233,7 +12243,7 @@ fn dependency_module_early_cutoff_repacks_and_rebuilds_semantic_changes() {
     // 4. `@[inline]` body edit must rebuild Dep.MidPub so the inlined copy updates.
     write(
         "dep/Dep/Base.lean",
-        &mk_base("private def extraPriv : Nat := 99", "x + 20", "1", "a.size", "x + 200", "f x + 1", "7", "", "42"),
+        &mk_base("private def extraPriv : Nat := 99", "x + 20", "1", "a.size", "x + 200", "f x + 1", "7", "", clean_proof, "", "42"),
     );
     let (txt, rows) = build(true);
     assert_ne!(rows["Dep.MidPub"]["cached"], true, "`@[inline]` body edit must rebuild Dep.MidPub:\n{txt}\n{rows:?}");
@@ -12242,7 +12252,7 @@ fn dependency_module_early_cutoff_repacks_and_rebuilds_semantic_changes() {
     // 5. `@[specialize]` body edit must rebuild Dep.MidPub so the specialized copy updates.
     write(
         "dep/Dep/Base.lean",
-        &mk_base("private def extraPriv : Nat := 99", "x + 20", "1", "a.size", "x + 200", "f x + 2", "7", "", "42"),
+        &mk_base("private def extraPriv : Nat := 99", "x + 20", "1", "a.size", "x + 200", "f x + 2", "7", "", clean_proof, "", "42"),
     );
     let (txt, rows) = build(true);
     assert_ne!(rows["Dep.MidPub"]["cached"], true, "`@[specialize]` body edit must rebuild Dep.MidPub:\n{txt}\n{rows:?}");
@@ -12251,26 +12261,65 @@ fn dependency_module_early_cutoff_repacks_and_rebuilds_semantic_changes() {
     // 6. Borrow-signature change (`a.size` borrowed -> `(a.push 9).size` owned) must rebuild Dep.MidPub.
     write(
         "dep/Dep/Base.lean",
-        &mk_base("private def extraPriv : Nat := 99", "x + 20", "1", "(a.push 9).size", "x + 200", "f x + 2", "7", "", "42"),
+        &mk_base("private def extraPriv : Nat := 99", "x + 20", "1", "(a.push 9).size", "x + 200", "f x + 2", "7", "", clean_proof, "", "42"),
     );
     let (txt, rows) = build(true);
     assert_ne!(rows["Dep.MidPub"]["cached"], true, "borrow-signature change must rebuild Dep.MidPub:\n{txt}\n{rows:?}");
     assert_eq!(run_app(), "36,26,7,205,12,1,42,21,3");
 
-    // 7. Adding a higher-priority public instance must rebuild Dep.MidPub so typeclass synthesis switches.
+    // 7. Adding `@[simp]` to an unmentioned public theorem and adding a public instance both change
+    //    public elaboration state and must rebuild Dep.MidPub.
+    write(
+        "dep/Dep/Base.lean",
+        &mk_base("private def extraPriv : Nat := 99", "x + 20", "1", "(a.push 9).size", "x + 200", "f x + 2", "7", "@[simp] ", clean_proof, "", "42"),
+    );
+    let (txt, rows) = build(true);
+    assert_ne!(rows["Dep.MidPub"]["cached"], true, "adding `@[simp]` to a public theorem must rebuild Dep.MidPub:\n{txt}\n{rows:?}");
+
     let high_inst = "public instance (priority := high) instTagHigh : MyTag Nat where\n  tag := 9";
     write(
         "dep/Dep/Base.lean",
-        &mk_base("private def extraPriv : Nat := 99", "x + 20", "1", "(a.push 9).size", "x + 200", "f x + 2", "7", high_inst, "42"),
+        &mk_base("private def extraPriv : Nat := 99", "x + 20", "1", "(a.push 9).size", "x + 200", "f x + 2", "7", "@[simp] ", clean_proof, high_inst, "42"),
     );
     let (txt, rows) = build(true);
     assert_ne!(rows["Dep.MidPub"]["cached"], true, "instance edit must rebuild Dep.MidPub:\n{txt}\n{rows:?}");
     assert_eq!(run_app(), "36,26,7,205,12,9,42,21,3");
 
+    // 7b. Proof axiom changes on `baseThm` (`sorry` and a new private axiom) must propagate accurately
+    //     to `#print axioms midThm`, while a clean proof swap (`Eq.refl 1`) hits early cutoff.
+    let (ax_clean, _) = build_target("WsAxioms", true);
+    assert!(ax_clean.contains("'midThm' does not depend on any axioms"), "clean axioms:\n{ax_clean}");
+
+    let sorry_proof = "private theorem baseHelper : 1 = 1 := sorry\npublic theorem baseThm : 1 = 1 := baseHelper";
+    write(
+        "dep/Dep/Base.lean",
+        &mk_base("private def extraPriv : Nat := 99", "x + 20", "1", "(a.push 9).size", "x + 200", "f x + 2", "7", "@[simp] ", sorry_proof, high_inst, "42"),
+    );
+    let (ax_sorry, _) = build_target("WsAxioms", true);
+    assert!(ax_sorry.contains("sorryAx"), "sorry in Dep.Base proof must appear in `#print axioms midThm`:\n{ax_sorry}");
+
+    let priv_ax_proof = "private axiom secretAx : 1 = 1\nprivate theorem baseHelper : 1 = 1 := secretAx\npublic theorem baseThm : 1 = 1 := baseHelper";
+    write(
+        "dep/Dep/Base.lean",
+        &mk_base("private def extraPriv : Nat := 99", "x + 20", "1", "(a.push 9).size", "x + 200", "f x + 2", "7", "@[simp] ", priv_ax_proof, high_inst, "42"),
+    );
+    let (ax_priv, _) = build_target("WsAxioms", true);
+    assert!(ax_priv.contains("secretAx"), "new private axiom in Dep.Base proof must appear in `#print axioms midThm`:\n{ax_priv}");
+
+    let eq_refl_proof = "private theorem baseHelper : 1 = 1 := Eq.refl 1\npublic theorem baseThm : 1 = 1 := baseHelper";
+    write(
+        "dep/Dep/Base.lean",
+        &mk_base("private def extraPriv : Nat := 99", "x + 20", "1", "(a.push 9).size", "x + 200", "f x + 2", "7", "@[simp] ", eq_refl_proof, high_inst, "42"),
+    );
+    let (txt, rows) = build(true);
+    assert_eq!(rows["Dep.MidPub"]["cached"], true, "clean proof swap (`rfl` -> `Eq.refl 1`) should skip Dep.MidPub:\n{txt}\n{rows:?}");
+    let (ax_clean2, _) = build_target("WsAxioms", true);
+    assert!(ax_clean2.contains("'midThm' does not depend on any axioms"), "clean axioms after proof swap:\n{ax_clean2}");
+
     // 8. Public macro edit must rebuild Dep.MidPub.
     write(
         "dep/Dep/Base.lean",
-        &mk_base("private def extraPriv : Nat := 99", "x + 20", "1", "(a.push 9).size", "x + 200", "f x + 2", "7", high_inst, "77"),
+        &mk_base("private def extraPriv : Nat := 99", "x + 20", "1", "(a.push 9).size", "x + 200", "f x + 2", "7", "@[simp] ", eq_refl_proof, high_inst, "77"),
     );
     let (txt, rows) = build(true);
     assert_ne!(rows["Dep.MidPub"]["cached"], true, "macro edit must rebuild Dep.MidPub:\n{txt}\n{rows:?}");
@@ -12279,7 +12328,7 @@ fn dependency_module_early_cutoff_repacks_and_rebuilds_semantic_changes() {
     // 9. `@[expose]` value edit must rebuild Dep.MidPub and fail the now-false `expVal = 7 := rfl` proof.
     write(
         "dep/Dep/Base.lean",
-        &mk_base("private def extraPriv : Nat := 99", "x + 20", "1", "(a.push 9).size", "x + 200", "f x + 2", "8", high_inst, "77"),
+        &mk_base("private def extraPriv : Nat := 99", "x + 20", "1", "(a.push 9).size", "x + 200", "f x + 2", "8", "@[simp] ", eq_refl_proof, high_inst, "77"),
     );
     let (txt, _) = build(false);
     assert!(txt.contains("Dep.MidPub") || txt.contains("rfl") || txt.contains("type mismatch"), "expected Dep.MidPub failure:\n{txt}");
@@ -12291,25 +12340,28 @@ fn dependency_module_early_cutoff_repacks_and_rebuilds_semantic_changes() {
 
     write(
         "dep/Dep/Base.lean",
-        &mk_base("private def extraPriv : Nat := 99", "x + 20", "2", "(a.push 9).size", "x + 200", "f x + 2", "8", high_inst, "77"),
+        &mk_base("private def extraPriv : Nat := 99", "x + 20", "2", "(a.push 9).size", "x + 200", "f x + 2", "8", "@[simp] ", eq_refl_proof, high_inst, "77"),
     );
     let (txt, rows) = build(false);
     assert_eq!(rows["Dep.MidPub"]["cached"], true, "Dep.MidPub should skip elaboration on `allFn` opaque body change:\n{txt}\n{rows:?}");
     assert!(txt.contains("Dep.MidAll") || txt.contains("rfl") || txt.contains("type mismatch"), "expected Dep.MidAll (`import all`) failure:\n{txt}");
 }
 
-/// Soundness rests on the kernel, not on cached interface digests: forging a false cutoff (rewriting
-/// `Dep.Base`'s cached `self_digests` to claim an unchanged public interface after changing its public type)
-/// must be refused by the kernel during repack and fall back to rebuilding `Dep.Mid` from source.
+/// Kernel soundness on dependency repacking: every kept dependency module is forced through the kernel
+/// (`exact_required` covers `layout.deps..layout.dep_end`), so forging `DepBase`'s cached `self_digests`
+/// across an exposed value change or type change must trigger a kernel repack refusal in `.lake/leap/build.log`
+/// and fall back to rebuilding `DepMid` from source, converging cleanly on the following build.
 #[test]
 fn dependency_repack_kernel_rejects_forged_cutoff() {
     use std::fs;
     let fixture = Project::temporary("dep-repack-soundness");
     let (leap, home, elan) = leap_install(&fixture.0);
     let dir = fixture.0.join("workspace");
-    fs::create_dir_all(dir.join("dep")).unwrap();
+    let dep_dir = dir.join("dep");
+    fs::create_dir_all(&dep_dir).unwrap();
     let write = |rel: &str, text: &str| fs::write(dir.join(rel), text).unwrap();
     write("lean-toolchain", concat!(env!("LEAN_TOOLCHAIN"), "\n"));
+    write("dep/lean-toolchain", concat!(env!("LEAN_TOOLCHAIN"), "\n"));
     write(
         "lakefile.toml",
         "name = \"app\"\ndefaultTargets = [\"app\"]\n[[require]]\nname = \"dep\"\npath = \"dep\"\n[[lean_exe]]\nname = \"app\"\nroot = \"Main\"\n",
@@ -12318,14 +12370,17 @@ fn dependency_repack_kernel_rejects_forged_cutoff() {
         "dep/lakefile.toml",
         "name = \"dep\"\n[[lean_lib]]\nname = \"DepBase\"\n[[lean_lib]]\nname = \"DepMid\"\n",
     );
-    write("dep/DepBase.lean", "module\npublic def val : Nat := 1\n");
-    write("dep/DepMid.lean", "module\npublic import DepBase\npublic def out := val + 1\n");
+    write("dep/DepBase.lean", "module\n@[expose] public def val : Nat := 1\n");
+    write(
+        "dep/DepMid.lean",
+        "module\npublic import DepBase\npublic def out := val + 1\npublic theorem ok : val = 1 := rfl\n",
+    );
     write("Main.lean", "import DepMid\ndef main : IO Unit := IO.println s!\"{out}\"\n");
 
-    let build_target = |target: &str, expect_ok: bool| -> (String, std::collections::HashMap<String, serde_json::Value>) {
+    let build_in = |cwd: &std::path::Path, target: &str, expect_ok: bool| -> (String, String, std::collections::HashMap<String, serde_json::Value>) {
         let out = run_fixture_command(
             Command::new(&leap)
-                .current_dir(&dir)
+                .current_dir(cwd)
                 .args(["build", "--offline", "-j", "2", target])
                 .env("HOME", &home)
                 .env("ELAN_HOME", &elan)
@@ -12337,8 +12392,9 @@ fn dependency_repack_kernel_rejects_forged_cutoff() {
                 .env_remove("LEAP_LEAN_PATH"),
         );
         let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        assert_eq!(out.status.success(), expect_ok, "build {target} status mismatch:\n{text}");
-        let status_text = fs::read_to_string(dir.join(".lake/leap/build/status.jsonl")).unwrap_or_default();
+        assert_eq!(out.status.success(), expect_ok, "build {target} in {} status mismatch:\n{text}", cwd.display());
+        let build_log = fs::read_to_string(cwd.join(".lake/leap/build.log")).unwrap_or_default();
+        let status_text = fs::read_to_string(cwd.join(".lake/leap/build/status.jsonl")).unwrap_or_default();
         let mut rows = std::collections::HashMap::new();
         for line in status_text.lines().filter(|l| !l.trim().is_empty()) {
             if let Ok(v) = serde_json::from_str::<serde_json::Value>(line)
@@ -12347,7 +12403,29 @@ fn dependency_repack_kernel_rejects_forged_cutoff() {
                 rows.insert(m.to_owned(), v);
             }
         }
-        (text, rows)
+        (text, build_log, rows)
+    };
+    let run_app = || -> String {
+        let out = run_fixture_command(
+            Command::new(&leap)
+                .current_dir(&dir)
+                .args(["exe", "--offline", "app"])
+                .env("HOME", &home)
+                .env("ELAN_HOME", &elan)
+                .env("LEAP_BUILD_CACHE", run_cache())
+                .env("LAKE_NO_CACHE", "1")
+                .env("LEAP_NATIVE", "off")
+                .env("LEAP_NO_INSTR", "1")
+                .env_remove("LEAN_PATH")
+                .env_remove("LEAP_LEAN_PATH"),
+        );
+        assert!(
+            out.status.success(),
+            "leap exe app failed:\n{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
     };
     let index_dir = home.join(".cache/leap/index");
     let find_self_digests = |artifact_hex: &str| -> serde_json::Value {
@@ -12375,39 +12453,69 @@ fn dependency_repack_kernel_rejects_forged_cutoff() {
         assert!(patched > 0, "expected at least one index entry for {artifact_hex}");
         patched
     };
+    let build_only_dep_base_and_forge = |base_src: &str, forged: &serde_json::Value| -> String {
+        write("dep/DepBase.lean", base_src);
+        let (txt, _, rows) = build_in(&dep_dir, "DepBase", true);
+        assert!(
+            !rows.contains_key("DepMid"),
+            "building DepBase inside dep/ must not build DepMid:\n{txt}\n{rows:?}"
+        );
+        let art = rows["DepBase"]["artifact"].as_str().unwrap().to_owned();
+        forge_self_digests(&art, forged);
+        art
+    };
 
-    // 1. Cold build with `val : Nat := 1`; capture DepBase@v1's self_digests.
-    let (_, rows_v1) = build_target("app", true);
+    // 1. Cold build with `@[expose] public def val : Nat := 1` and `ok : val = 1 := rfl`.
+    let (_, _, rows_v1) = build_in(&dir, "app", true);
     let base_v1_art = rows_v1["DepBase"]["artifact"].as_str().unwrap().to_owned();
-    let forged_sd = find_self_digests(&base_v1_art);
+    let forged_v1 = find_self_digests(&base_v1_art);
+    assert_eq!(run_app(), "2");
 
-    // 2. Change DepBase to `public def val : UInt32 := 1` and build only DepBase, then forge its
-    //    cached `self_digests` back to v1's so `DepMid` gets a false `iface_key` hit whose cached
-    //    artifact computes `Nat.add val 1` over `val : UInt32`. The kernel must refuse the repack and
-    //    rebuild `DepMid` from source, succeeding with `out : UInt32`.
-    write("dep/DepBase.lean", "module\npublic def val : UInt32 := 1\n");
-    let (_, rows_base_v2) = build_target("DepBase", true);
-    let base_v2_art = rows_base_v2["DepBase"]["artifact"].as_str().unwrap().to_owned();
+    // 2. Exposed value change (`val : Nat := 1 -> 2`): DepBase's type is unchanged, but `ok : val = 1 := rfl`
+    //    is now false. Kernel repack must refuse DepMid and the source rebuild must fail.
+    let base_v2_art = build_only_dep_base_and_forge("module\n@[expose] public def val : Nat := 2\n", &forged_v1);
     assert_ne!(base_v2_art, base_v1_art);
-    forge_self_digests(&base_v2_art, &forged_sd);
-
-    let (txt, rows_v2) = build_target("app", true);
+    let (txt, blog, _) = build_in(&dir, "app", false);
     assert!(
-        txt.contains("DepMid: kernel repack failed, rebuilding from source"),
-        "expected kernel repack refusal and source rebuild:\n{txt}"
+        blog.contains("DepMid: kernel repack failed, rebuilding from source"),
+        "expected kernel repack refusal on exposed value change:\nbuild.log:\n{blog}\noutput:\n{txt}"
     );
-    assert_ne!(rows_v2["DepMid"]["cached"], true, "DepMid must be rebuilt from source after kernel refusal:\n{rows_v2:?}");
 
-    // 3. Repeat with `public def val : String := "bad"`: forged cutoff still triggers kernel repack
-    //    refusal, and rebuilding `DepMid` from source must fail with a type error (`String + 1`).
-    write("dep/DepBase.lean", "module\npublic def val : String := \"bad\"\n");
-    let (_, rows_base_v3) = build_target("DepBase", true);
-    let base_v3_art = rows_base_v3["DepBase"]["artifact"].as_str().unwrap().to_owned();
-    forge_self_digests(&base_v3_art, &forged_sd);
-
-    let (txt, _) = build_target("app", false);
+    // 3. Type change (`Nat -> String`): kernel repack must refuse DepMid before the source type error.
+    build_only_dep_base_and_forge("module\n@[expose] public def val : String := \"bad\"\n", &forged_v1);
+    let (txt, blog, _) = build_in(&dir, "app", false);
     assert!(
-        txt.contains("DepMid: kernel repack failed, rebuilding from source"),
-        "expected kernel repack refusal before source type error:\n{txt}"
+        blog.contains("DepMid: kernel repack failed, rebuilding from source"),
+        "expected kernel repack refusal on Nat -> String change:\nbuild.log:\n{blog}\noutput:\n{txt}"
     );
+
+    // 4. Type change where `DepMid` still elaborates (`Nat -> UInt32`, without `ok`): kernel repack must
+    //    refuse DepMid's old `Nat` artifact, rebuild DepMid from source as `UInt32`, produce the clean
+    //    executable output, and converge to a warm cached build with no repack refusal on the next run.
+    write("dep/DepBase.lean", "module\npublic def val : Nat := 1\n");
+    write("dep/DepMid.lean", "module\npublic import DepBase\npublic def out := val + 1\n");
+    let (_, _, rows_u0) = build_in(&dir, "app", true);
+    let forged_u0 = find_self_digests(rows_u0["DepBase"]["artifact"].as_str().unwrap());
+
+    build_only_dep_base_and_forge("module\npublic def val : UInt32 := 1\n", &forged_u0);
+    let (txt, blog, rows_u1) = build_in(&dir, "app", true);
+    assert!(
+        blog.contains("DepMid: kernel repack failed, rebuilding from source"),
+        "expected kernel repack refusal on Nat -> UInt32 change:\nbuild.log:\n{blog}\noutput:\n{txt}"
+    );
+    assert_ne!(rows_u1["DepMid"]["cached"], true, "DepMid must be rebuilt from source after kernel refusal:\n{rows_u1:?}");
+    assert_eq!(run_app(), "2");
+
+    // Follow-up build must hit the newly packed dependency set cleanly without re-triggering kernel refusal.
+    let _ = fs::remove_file(dir.join(".lake/leap/build.log"));
+    let (warm_txt, warm_blog, _) = build_in(&dir, "app", true);
+    assert!(
+        warm_txt.contains("Dependencies cached"),
+        "expected warm dependency cache hit after recovery:\n{warm_txt}"
+    );
+    assert!(
+        !warm_blog.contains("kernel repack failed"),
+        "follow-up build after recovery must not trigger kernel repack refusal:\n{warm_blog}"
+    );
+    assert_eq!(run_app(), "2");
 }
