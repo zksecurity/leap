@@ -1166,8 +1166,9 @@ fn frames_continue_the_last_ones_context() {
                     }
                 }
                 if random(5) == 0 && !saved.is_empty() {
-                    let (state, t, l, c) = saved.swap_remove(random(saved.len()));
-                    saved.retain(|s: &(_, usize, usize, usize)| s.1 <= t && s.2 <= l && s.3 <= c);
+                    // The states saved after it are gone with it.
+                    saved.truncate(random(saved.len()) + 1);
+                    let (state, t, l, c) = saved.pop().unwrap();
                     rt.elab().m.restore(state);
                     (terms.truncate(t), levels.truncate(l), contexts.truncate(c));
                 }
