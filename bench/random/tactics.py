@@ -1,13 +1,14 @@
 """Proofs in which tactics, terms and conversions written in Lean alternate with leap's own, over goals that are split, solved, named alike, given up and
 restored. Each says what it finds: the goals with their names, the hypotheses, and what of them is assigned. Then it leaves something itself: an assignment,
 a new goal or unknown, another name, a context of its own, or a failure. What it finds must be what the proof before it left, and nothing of a branch that
-was given up."""
+was given up. After some proofs, Lean code goes through their saved states, forwards and backwards, and runs `simp` again in several goals of each, as
+linters do: it must find in each what the tactic found there."""
 from random import Random
 
 COMPONENT = 'tactics'
 
 PRELUDE = '''import Lean
-open Lean Meta Elab Term Tactic
+open Lean Meta Elab Term Tactic Command
 set_option linter.all false
 set_option pp.mvars.levels false
 def shows (g : MVarId) : MetaM MessageData := g.withContext do
@@ -70,6 +71,26 @@ elab "term! " t:term : term => do
 elab "sides" : conv => withMainContext do
   let (l, r) ← Conv.getLhsRhs
   logInfo m!"{← instantiateMVars l} to {r.isMVar}"
+elab "again " cmd:command : command => do
+  elabCommand cmd
+  let mut states := #[]
+  for tree in ← getInfoTrees do
+    states := tree.foldInfo (init := states) fun ci info acc => match info with
+      | .ofTacticInfo i => acc ++ #[(ci, i.mctxBefore, i.goalsBefore), (ci, i.mctxAfter, i.goalsAfter)]
+      | _ => acc
+  let some step := [9, 7, 5, 3, 1].find? (states.size / · ≥ 6) | return
+  let picked := ((Array.range states.size).filter (· % step == 0)).filterMap (states[·]?) |>.extract 0 12
+  for (ci, mctx, goals) in picked ++ picked.reverse do
+    for g in goals.take 3 do
+      let some decl := mctx.decls.find? g | logInfo "no goal"
+      let m ← liftCoreM <| ci.runMetaM decl.lctx do withMCtx mctx do
+        let found ← shows g
+        let (e, used) ← try
+            let (r, stats) ← simp (← instantiateMVars (← g.getType)) (← Simp.mkContext (simpTheorems := #[← getSimpTheorems]))
+            pure (r.expr, stats.usedTheorems.toArray.map (·.key) |>.qsort Name.lt)
+          catch _ => pure (mkConst ``False, #[])
+        return m!"{found}, {← ppExpr e} by {used}"
+      logInfo m
 def shut (_ : Nat) : Prop := True
 theorem shut_intro (n : Nat) : shut n := trivial'''
 NAMES = ['left', 'right', 'inl', 'mine']
@@ -123,5 +144,5 @@ def declarations(r: Random, n: int) -> tuple[str, list[str]]:
     out = []
     for k in range(n):
         steps = ''.join(f'\n  try ({step(i, 2)})' for i in range(r.randrange(8, 26)))
-        out.append(f'example (a b : Nat) (h : {prop(1)}) : {prop(3)} := by{steps}\n  all_goals sees\n  all_goals sorry')
+        out.append(f'{r.choice(["", "", "again "])}example (a b : Nat) (h : {prop(1)}) : {prop(3)} := by{steps}\n  all_goals sees\n  all_goals sorry')
     return PRELUDE, out
