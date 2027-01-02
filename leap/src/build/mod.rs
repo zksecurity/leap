@@ -13,7 +13,7 @@ pub(crate) use checkpoint::MIN_WS_KERNEL_IMAGE_MODULES;
 mod closure_names;
 mod columns;
 pub(crate) use checkpoint::{commit_root, of_root, Waits, DEFER_ROOTS};
-pub(crate) use checkpoint::{covers_workspace_hits, has_dependency_image};
+pub(crate) use checkpoint::{covers_workspace_hits, has_dependency_image, published_rows};
 pub(crate) use driver::{ONLY_CACHED, ONLY_CACHED_STAGE};
 pub(crate) mod changes;
 pub(crate) mod compare_artifacts;

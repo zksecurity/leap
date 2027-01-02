@@ -73,7 +73,7 @@ impl CachedRows {
 }
 
 /// The status row of each module published in the checkpoints `dir`, by build index, in build order.
-pub(super) fn published_rows(dir: &Path) -> Vec<(usize, String)> {
+pub(crate) fn published_rows(dir: &Path) -> Vec<(usize, String)> {
     let made: Vec<(usize, PathBuf)> = fs::read_dir(dir).expect("lane checkpoints").filter_map(|e| {
         let e = e.ok()?;
         let k: usize = e.file_name().to_str()?.parse().ok()?;

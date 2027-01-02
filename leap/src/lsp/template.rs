@@ -249,7 +249,7 @@ pub(crate) fn ensure(
     }
     on_start();
     let exe = leap_sys::process::current_exe().map_err(|e| e.to_string())?;
-    let mut cmd = std::process::Command::new(exe);
+    let mut cmd = std::process::Command::new(&exe);
     let fail_path = failure_file_in(&state_dir, &name);
     let evict_path = evict_file_in(&state_dir, &name);
     // The template's cache failure is its own, not the failure file of the worker that starts it.
@@ -261,6 +261,7 @@ pub(crate) fn ensure(
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::inherit());
+    crate::cli::apply_leap_tool_env(&mut cmd, None, &exe);
     if let Some(tc) = toolchain_override {
         cmd.env("LEAP_TOOLCHAIN", tc).env_remove("LEAP_LEAN_PATH");
     }

@@ -112,6 +112,15 @@ fn command() {
             );
         }
         Some("executable-inputs") => cli::executable::check_inputs(std::path::Path::new(&args[2])),
+        Some("script-artifacts") => cli::script_artifacts(
+            std::path::Path::new(&args[2]),
+            std::path::Path::new(&args[3]),
+        ),
+        Some("script-objects") => cli::executable::compile_script_objects(
+            std::path::Path::new(&args[2]),
+            std::path::Path::new(&args[3]),
+            std::path::Path::new(&args[4]),
+        ),
         Some("tactic-dump") => {
             // tactic-dump PROJECT DEPS EXPORT META PARSE OUT MODULE START END [--parser-bootstrap SET] [TRACE…]:
             // MODULE's tactic trace in a build of MODULE and the project modules it imports over the dependency set DEPS.

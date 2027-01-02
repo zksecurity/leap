@@ -1631,13 +1631,232 @@ unsafe def driver (ws : Workspace) (kind : String) (out : System.FilePath) : IO 
     catch e => pure (failed (if configured.isEmpty then "none" else "error") (toString e))
   IO.FS.writeFile out row.compress
 
-/-- Run the script `name` of package `pkg` with the arguments `args`, as `lake test` and `lake lint` run a script
-driver (`Script.run`): the process exits with its exit code. -/
-unsafe def script (ws : Workspace) (pkg name : String) (args : List String) : IO Unit := do
-  let some p := ws.findPackageByName? pkg.toName | throw <| IO.userError s!"unknown package '{pkg}'"
-  let some s := p.scripts.find? name.toName | throw <| IO.userError s!"{p.prettyName}: unknown script '{name}'"
-  let code ← (s.run args).run (mkLakeContext ws)
-  IO.Process.exit code.toUInt8
+/-- Resolve a script specifier (`NAME` across the workspace, or `PACKAGE/NAME`) as stock `Lake/CLI/Main.lean` does. -/
+private def parseScriptSpec (ws : Workspace) (spec : String) : IO Script :=
+  match spec.splitOn "/" with
+  | [scriptName] =>
+    match ws.findScript? (stringToLegalOrSimpleName scriptName) with
+    | some script => return script
+    | none => throw <| IO.userError s!"unknown script {spec}"
+  | [pkgSpec, scriptName] => do
+    let pkg ←
+      if pkgSpec.isEmpty then pure ws.root
+      else match ws.findPackageByName? (stringToLegalOrSimpleName pkgSpec) with
+        | some pkg => pure pkg
+        | none => throw <| IO.userError s!"unknown package '{pkgSpec}'"
+    match pkg.scripts.find? (stringToLegalOrSimpleName scriptName) with
+    | some script => return script
+    | none => throw <| IO.userError s!"unknown script {spec}"
+  | _ => throw <| IO.userError s!"invalid script specifier '{spec}' (too many '/')"
+
+/-- Context passed by `leap` to `script-run` so scripts that call `ws.runBuild` can validate built Leap
+artifacts, check toolchain module presence under `lean.leanLibDir`, and compile native module `.o` files
+on demand via Leap's direct-LLVM object cache without writing extra files to `.lake/build` during builds. -/
+private structure ScriptCtx where
+  leap : System.FilePath
+  wsState : System.FilePath
+  nativesSysroot : System.FilePath
+  scriptLibDir : System.FilePath
+  kit : Option System.FilePath := none
+  sdkLibDir : Option System.FilePath := none
+  deriving FromJson
+
+private structure ScriptArtifact where
+  hash : String
+  path : System.FilePath
+  deriving FromJson, ToJson
+
+private structure ScriptObjReq where
+  name : String
+  weakLeancArgs : Array String
+  leancArgs : Array String
+  deriving ToJson
+
+private def loadScriptArtifacts (ctx : ScriptCtx) (ctxPath : System.FilePath) :
+    IO (Std.HashMap String ScriptArtifact) := do
+  let pid ← IO.Process.getPID
+  let nanos ← IO.monoNanosNow
+  let outFile := ctx.wsState / s!"script-arts-{pid}-{nanos}.json"
+  try
+    let res ← IO.Process.output {
+      cmd := ctx.leap.toString
+      args := #["script-artifacts", ctxPath.toString, outFile.toString]
+    }
+    unless res.exitCode == 0 do
+      let msg := res.stderr.trimAscii.toString
+      throw <| IO.userError (if msg.isEmpty then s!"script-artifacts failed (exit {res.exitCode})" else msg)
+    let raw ← IO.FS.readFile outFile
+    let pairs : List (String × ScriptArtifact) ← IO.ofExcept <| do
+      let j ← Json.parse raw
+      let obj ← j.getObj?
+      obj.toList.mapM fun (k, v) => return (k, ← fromJson? v)
+    return pairs.foldl (init := {}) fun m (k, v) => m.insert k v
+  finally
+    try IO.FS.removeFile outFile catch _ => pure ()
+
+private unsafe def scriptWorkspace (ws : Workspace) (ctxPath : System.FilePath) : IO Workspace := do
+  let ctx : ScriptCtx ← IO.ofExcept <| (Json.parse (← IO.FS.readFile ctxPath)).bind fromJson?
+  let baseInstall ← match ctx.kit with
+    | some kit =>
+      let wsKit ← withNativesSysroot ws kit ctx.sdkLibDir
+      pure wsKit.lakeEnv.lean
+    | none =>
+      nativesInstall ctx.nativesSysroot
+  let lean := { baseInstall with
+    lean := ctx.nativesSysroot / "bin" / "lean"
+    leanLibDir := ctx.scriptLibDir
+  }
+  let lake := { LakeInstall.ofLean lean with
+    home := ctx.nativesSysroot
+    lake := ctx.nativesSysroot / "bin" / "lake"
+  }
+  let ws := withLeapExecutables { ws with lakeEnv := { ws.lakeEnv with lean, lake, noCache := true } }
+  let artsMutex ← Std.Mutex.new (none : Option (Std.HashMap String ScriptArtifact))
+  let objsMutex ← Std.Mutex.new ({} : Std.HashMap String System.FilePath)
+  let pendingRef ← IO.mkRef (#[] : Array ScriptObjReq)
+  let getArts (refresh : Bool) : IO (Std.HashMap String ScriptArtifact) :=
+    artsMutex.atomically do
+      let cur ← get
+      match cur with
+      | some m =>
+        if !refresh then return m
+        let m' ← loadScriptArtifacts ctx ctxPath
+        set (some m')
+        return m'
+      | none =>
+        let m' ← loadScriptArtifacts ctx ctxPath
+        set (some m')
+        return m'
+  let mkArts (entry : ScriptArtifact) : Lake.ModuleOutputArtifacts :=
+    let art : Artifact := { descr := { hash := pureHash entry.hash, ext := "oleap" }, path := entry.path, mtime := 0 }
+    { isModule := false, olean := art, ilean := art }
+  let moduleArts (facet : Name) [FamilyOut FacetOut facet ModuleOutputArtifacts] (label : String) :
+      ModuleFacetConfig facet :=
+    mkFacetJobConfig fun mod =>
+      withRegisterJob s!"{mod.name}:{label}" <| Job.async do
+        let noBuild := (← getBuildContext).noBuild
+        let mut arts ← getArts false
+        let mut entry? := arts[mod.name.toString]?
+        if entry?.isNone then
+          if noBuild then
+            modifyThe JobState ({· with wantsRebuild := true})
+            error s!"module '{mod.name}' needs rebuilding"
+          let child ← IO.Process.spawn {
+            cmd := lake.lake.toString
+            args := #["build", s!"+{mod.name}"]
+            cwd := ws.root.dir
+            env := #[
+              ("LEAN_GITHASH", none),
+              ("LEAP_BUILD_LANES", none),
+              ("LEAP_ACTIVE_BUILD_BASE", none),
+              ("LEAP_ACTIVE_BUILD_OUT", none)
+            ]
+          }
+          let code ← child.wait
+          unless code == 0 do
+            error s!"building +{mod.name} failed with exit code {code}"
+          arts ← getArts true
+          entry? := arts[mod.name.toString]?
+        let some entry := entry?
+          | error s!"no built artifact for module '{mod.name}'"
+        let out := mkArts entry
+        newTrace s!"{mod.name}:{label}"
+        addTrace (BuildTrace.ofHash out.olean.hash s!"{mod.name}:oleap")
+        addLeanTrace
+        return out
+  let compileObj (req : ScriptObjReq) : IO System.FilePath :=
+    objsMutex.atomically do
+      let compiled ← get
+      if let some f := compiled[req.name]? then
+        return f
+      let queued ← pendingRef.modifyGet fun arr => (#[], arr)
+      let mut batch : Array ScriptObjReq := #[]
+      let mut seen : Std.HashSet String := {}
+      for item in queued.push req do
+        if !compiled.contains item.name && !seen.contains item.name then
+          seen := seen.insert item.name
+          batch := batch.push item
+      let arts ← getArts false
+      let artsJson := Json.mkObj (arts.toList.map fun (k, v) => (k, toJson v))
+      let payload := Json.mkObj [("modules", toJson batch), ("artifacts", artsJson)]
+      let pid ← IO.Process.getPID
+      let nanos ← IO.monoNanosNow
+      let reqFile := ctx.wsState / s!"script-objs-req-{pid}-{nanos}.json"
+      let outFile := ctx.wsState / s!"script-objs-out-{pid}-{nanos}.json"
+      try
+        IO.FS.writeFile reqFile payload.compress
+        let res ← IO.Process.output {
+          cmd := ctx.leap.toString
+          args := #["script-objects", ctxPath.toString, reqFile.toString, outFile.toString]
+        }
+        unless res.exitCode == 0 do
+          let msg := res.stderr.trimAscii.toString
+          throw <| IO.userError (if msg.isEmpty then s!"script-objects failed (exit {res.exitCode})" else msg)
+        let raw ← IO.FS.readFile outFile
+        let pairs : List (String × System.FilePath) ← IO.ofExcept <| do
+          let j ← Json.parse raw
+          let obj ← j.getObj?
+          obj.toList.mapM fun (k, v) => return (k, System.FilePath.mk (← fromJson? v))
+        let updated := pairs.foldl (init := compiled) fun m (k, v) => m.insert k v
+        set updated
+        let some f := updated[req.name]?
+          | throw <| IO.userError s!"no compiled object for {req.name}"
+        return f
+      finally
+        try IO.FS.removeFile reqFile catch _ => pure ()
+        try IO.FS.removeFile outFile catch _ => pure ()
+  let moduleObj (facet : Name) [FamilyOut FacetOut facet System.FilePath] (label : String) :
+      ModuleFacetConfig facet :=
+    mkFacetJobConfig fun mod => do
+      let req : ScriptObjReq := {
+        name := mod.name.toString
+        weakLeancArgs := mod.weakLeancArgs
+        leancArgs := mod.leancArgs
+      }
+      pendingRef.modify (·.push req)
+      withRegisterJob s!"{mod.name}:{label}" <| Job.async do
+        let file ← liftM (m := IO) (compileObj req)
+        newTrace s!"{mod.name}:{label}"
+        addTrace (← computeTrace file)
+        addLeanTrace
+        return file
+  return ((((((((ws.addModuleFacetConfig (moduleArts Lake.Module.elabArtsFacet "elabArts"))
+    |>.addModuleFacetConfig (moduleArts Lake.Module.irArtsFacet "irArts"))
+    |>.addModuleFacetConfig (moduleObj Lake.Module.oFacet "o"))
+    |>.addModuleFacetConfig (moduleObj Lake.Module.coFacet "c.o"))
+    |>.addModuleFacetConfig (moduleObj Lake.Module.oExportFacet "o.export"))
+    |>.addModuleFacetConfig (moduleObj Lake.Module.coExportFacet "c.o.export"))
+    |>.addModuleFacetConfig (moduleObj Lake.Module.oNoExportFacet "o.noexport"))
+    |>.addModuleFacetConfig (moduleObj Lake.Module.coNoExportFacet "c.o.noexport"))
+
+/-- Print all available scripts in the workspace (`lake script list` / `lake scripts`). -/
+unsafe def scriptList (ws : Workspace) : IO Unit := do
+  ws.packages.forM fun pkg =>
+    pkg.scripts.forM fun _ script =>
+      IO.println script.name
+
+/-- Print a script's docstring (`lake script doc`). -/
+unsafe def scriptDoc (ws : Workspace) (spec : String) : IO Unit := do
+  let script ← parseScriptSpec ws spec
+  match script.doc? with
+  | some doc => IO.println doc
+  | none => throw <| IO.userError s!"no documentation provided for `{script.name}`"
+
+/-- Run a workspace script (or the root package's default scripts when `spec?` is `none`) with `args`,
+exiting with the script's exit code. -/
+unsafe def scriptRun (ws : Workspace) (ctxPath : System.FilePath) (spec? : Option String) (args : List String) : IO Unit := do
+  let ws ← scriptWorkspace ws ctxPath
+  match spec? with
+  | some spec =>
+    let script ← parseScriptSpec ws spec
+    let code ← (script.run args).run (mkLakeContext ws)
+    IO.Process.exit code.toUInt8
+  | none =>
+    for script in ws.root.defaultScripts do
+      let code ← (script.run []).run (mkLakeContext ws)
+      if code != 0 then
+        IO.Process.exit code.toUInt8
+    IO.Process.exit 0
 
 /-- `leap-lake-options options TARGETS PREFIX`: the options of the modules the file TARGETS lists (`options`);
 `leap-lake-options plan OUT PREFIX KEEP TARGET…`: the build plan of the Lake targets in the file OUT, with the other
@@ -1652,7 +1871,9 @@ date for stock Lean of GITHASH, with their paths, in the file OUT (`stock`);
 `leap-lake-options stock-native MODULES OUT PREFIX GITHASH`: how Lake's build of the modules the file MODULES lists runs
 their `lean` and their native work, for stock Lean of GITHASH, in the file OUT (`stockNative`);
 `leap-lake-options driver KIND OUT PREFIX`: the root package's test or lint driver, in the file OUT (`driver`);
-`leap-lake-options script PACKAGE NAME PREFIX NATIVES-SYSROOT ARG…`: package PACKAGE's script NAME run with the ARGs (`script`);
+`leap-lake-options script-list PREFIX`: list all scripts in the workspace (`scriptList`);
+`leap-lake-options script-doc SPEC PREFIX`: print the docstring of script SPEC (`scriptDoc`);
+`leap-lake-options script-run CTX PREFIX (--default | SPEC ARG…)`: run script SPEC (or default scripts) (`scriptRun`);
 `leap-lake-options update PREFIX NATIVES-SYSROOT PACKAGE…`: `lake update` of the PACKAGEs, or of all (`update`).
 PREFIX is the toolchain's installation. -/
 unsafe def runMain : List String → IO Unit
@@ -1683,9 +1904,12 @@ unsafe def runMain : List String → IO Unit
   | ["stock-native", modules, out, installPath, githash] => do
       stockNative (← loadWorkspaceHere installPath) modules out githash
   | ["driver", kind, out, installPath] => do driver (← loadWorkspaceHere installPath) kind out
-  | "script" :: pkg :: name :: installPath :: nativesSysroot :: args => do
-      let ws ← withNativesSysroot (← loadWorkspaceForCLI installPath) nativesSysroot
-      script ws pkg name args
+  | ["script-list", installPath] => do scriptList (← loadWorkspaceForCLI installPath)
+  | ["script-doc", spec, installPath] => do scriptDoc (← loadWorkspaceForCLI installPath) spec
+  | ["script-run", ctxPath, installPath, "--default"] => do
+      scriptRun (← loadWorkspaceForCLI installPath) ctxPath none []
+  | "script-run" :: ctxPath :: installPath :: spec :: args => do
+      scriptRun (← loadWorkspaceForCLI installPath) ctxPath (some spec) args
   | ["fetch-source", installPath, name] => fetchSource installPath name
   | "update" :: installPath :: nativesSysroot :: packages => do update installPath nativesSysroot packages
   | ["finish-update", installPath, nativesSysroot] => do finishUpdate installPath nativesSysroot
@@ -1693,7 +1917,8 @@ unsafe def runMain : List String → IO Unit
       "expected `options TARGETS PREFIX`, `plan OUT PREFIX KEEP TARGET…`, `natives LIBRARIES OUT PREFIX NATIVES-SYSROOT`, " ++
       "`custom-targets TARGETS PREFIX NATIVES-SYSROOT`, `stock MODULES OUT PREFIX GITHASH`, " ++
       "`stock-native MODULES OUT PREFIX GITHASH`, `driver KIND OUT PREFIX`, " ++
-      "`script PACKAGE NAME PREFIX NATIVES-SYSROOT ARG…`, `fetch-source PREFIX NAME`, `update PREFIX NATIVES-SYSROOT PACKAGE…` or `finish-update PREFIX NATIVES-SYSROOT`"
+      "`script-list PREFIX`, `script-doc SPEC PREFIX`, `script-run CTX PREFIX (--default | SPEC ARG…)`, " ++
+      "`fetch-source PREFIX NAME`, `update PREFIX NATIVES-SYSROOT PACKAGE…` or `finish-update PREFIX NATIVES-SYSROOT`"
 
 end Leap.LakeOptions
 

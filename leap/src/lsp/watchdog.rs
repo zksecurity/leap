@@ -289,7 +289,7 @@ impl Watchdog {
         ));
 
         let exe = leap_sys::process::current_exe()?;
-        let mut cmd = Command::new(exe);
+        let mut cmd = Command::new(&exe);
         cmd.arg("lsp-worker")
             .env(super::template::WATCHDOG, std::process::id().to_string())
             .env(super::template::STATE_DIR, super::template::state_dir())
@@ -298,6 +298,7 @@ impl Watchdog {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit());
+        crate::cli::apply_leap_tool_env(&mut cmd, None, &exe);
         if crate::cli::is_verbose() {
             cmd.env("LEAP_VERBOSE", "1");
         }
