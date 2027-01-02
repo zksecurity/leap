@@ -972,7 +972,7 @@ impl<C: Core> Elab<C> {
             }
             args1.reverse();
             args2.reverse();
-            let cid = Syntax::ident(ctor);
+            let cid = self.ds_cident(ctor);
             pats.push(self.ds_explicit_app(cid.clone(), args1));
             pats.push(self.ds_explicit_app(cid, args2));
             let rhs = rhs.unwrap_or_else(|| self.ds_q("true", &["Bool.true"]));
@@ -1160,13 +1160,13 @@ impl<C: Core> Elab<C> {
                             }
                         }
                     }
-                    let c = Syntax::ident(c1);
+                    let c = self.ds_cident(c1);
                     pats.push(self.ds_explicit_app(c.clone(), p1));
                     pats.push(self.ds_explicit_app(c, p2));
                     let rhs = self.dec_eq_same_ctor_rhs(&todo);
                     alts.push((pats, rhs));
                 } else if self.compatible_ctors(c1, c2)? {
-                    pats.extend([self.ds_ellipsis_app(Syntax::ident(c1)), self.ds_ellipsis_app(Syntax::ident(c2))]);
+                    pats.extend([self.ds_ellipsis_app(self.ds_cident(c1)), self.ds_ellipsis_app(self.ds_cident(c2))]);
                     let hh = self.ds_q("h", &[]);
                     let intro = self.ds_tac_intro(hh.clone());
                     let inj = self.ds_tac_injection(hh);
@@ -1402,7 +1402,7 @@ impl<C: Core> Elab<C> {
         self.add_handler_const(crate::env::Const { name: thm, lparams: ind.lparams.clone(), ty, kind: crate::env::Kind::Thm { value: value.into(), all: crate::env::Block::Alone }, unsafe_: false })?;
         // The quotation's identifiers, under the command's macro scope (both `h`s are one name).
         let (x, y, h, aux, h2) = (self.ds_quoted("x"), self.ds_quoted("y"), self.ds_quoted("h"), self.ds_quoted("aux"), self.ds_quoted("h"));
-        let (t, of_nat_s, thm_s) = (self.ds_cident(ind.name), Syntax::ident(of_nat), Syntax::ident(thm));
+        let (t, of_nat_s, thm_s) = (self.ds_cident(ind.name), self.ds_cident(of_nat), self.ds_cident(thm));
         let congr_arg = self.ds_q("congrArg", &["congrArg"]);
         let by_cases = self.stx(
             r#"(Lean.Parser.Tactic.first "first" (null (group "|" (Lean.Parser.Tactic.tacticSeq (Lean.Parser.Tactic.tacticSeq1Indented (null (Lean.Parser.Tactic.tacticHave__ "have" (Lean.Parser.Term.letConfig (null)) (Lean.Parser.Term.letDecl (Lean.Parser.Term.letIdDecl (Lean.Parser.Term.letId $aux) (null) (null) ":=" (Lean.Parser.Term.app $congr (null $ofnat $h))))) ";" (Lean.Parser.Tactic.rwSeq "rw" (Lean.Parser.Tactic.optConfig (null)) (Lean.Parser.Tactic.rwRuleSeq "[" (null (Lean.Parser.Tactic.rwRule (null) $thm) "," (Lean.Parser.Tactic.rwRule (null) $thm)) "]") (null (Lean.Parser.Tactic.location "at" (Lean.Parser.Tactic.locationHyp (null $aux))))) ";" (Lean.Parser.Tactic.assumption "assumption"))))) (group "|" (Lean.Parser.Tactic.tacticSeq (Lean.Parser.Tactic.tacticSeq1Indented (null (Lean.Parser.Tactic.tacticRfl "rfl")))))))"#,
@@ -1569,7 +1569,7 @@ impl<C: Core> Elab<C> {
                     }
                 }
                 self.m.set_lctx(lctx);
-                pats.push(self.ds_explicit_app(Syntax::ident(ctor), args));
+                pats.push(self.ds_explicit_app(self.ds_cident(ctor), args));
                 // `Repr.addAppParen (Format.group (Format.nest (if prec >= max_prec then 1 else 2) (rhs))) prec`.
                 let max = self.ds_tactic_kind("termMax_prec", "max_prec");
                 let cond = self.ds_binop("term_≥_", ">=", prec.clone(), max);
@@ -1600,65 +1600,6 @@ impl<C: Core> Elab<C> {
         binders.push(self.ds_explicit_binder(prec, nat));
         let fmt = self.ds_q("Format", &["Std.Format"]);
         Ok(self.ds_def(true, ctx.is_some(), aux, binders, fmt, body, None))
-    }
-
-    /// Lean's `Hashable` handler (`mkHashableHandler`): `@[no_expose] def instHashableT.hash … : UInt64` mixing each
-    /// constructor's index with its fields' hashes, and the instance.
-    fn derive_hashable(&mut self, block: &[Name]) -> R<bool> {
-        let t = block[0];
-        let ctx = self.deriving_context("Hashable", "hash", t, true)?;
-        let mut defs = Vec::new();
-        for (ind, &aux) in ctx.types.clone().iter().zip(&ctx.aux.clone()) {
-            let h = self.header("Hashable", 1, ind)?;
-            let mut alts = Vec::new();
-            for (idx, &ctor) in ind.ctors.iter().enumerate() {
-                let c = self.m.find(ctor).cloned().ok_or_else(|| Ex::error("unknown constructor"))?;
-                let lctx = self.m.lctx();
-                let (xs, _) = self.m.forall_telescope_reducing(c.ty)?;
-                let mut pats: Vec<Syntax> = (0..ind.nindices).map(|_| self.ds_hole()).collect();
-                let mut rhs = self.ds_num(idx as u64);
-                let mut args: Vec<Syntax> = (0..ind.nparams).map(|_| self.ds_hole()).collect();
-                for &x in &xs[ind.nparams..] {
-                    let a = self.ds_fresh("a");
-                    args.push(a.clone());
-                    let xt = self.m.infer(x)?;
-                    let xt = self.m.whnf(xt)?;
-                    // `mixHash rhs (aux a)` for a field of a type of the block, `mixHash rhs (hash a)` otherwise.
-                    let h = match ctx.aux_of(self.m.st_ref().head_const(xt)) {
-                        Some(f) => self.ds_app(Syntax::ident(f), vec![a]),
-                        None => {
-                            let hash = self.ds_q("hash", &["Hashable.hash"]);
-                            self.ds_app(hash, vec![a])
-                        }
-                    };
-                    let h = self.ds_paren(h);
-                    let mix = self.ds_q("mixHash", &["mixHash"]);
-                    rhs = self.ds_app(mix, vec![rhs, h]);
-                }
-                self.m.set_lctx(lctx);
-                pats.push(self.ds_explicit_app(Syntax::ident(ctor), args));
-                alts.push((pats, rhs));
-            }
-            let mut discrs: Vec<Syntax> = h.args[ind.nparams..].to_vec();
-            discrs.push(h.targets[0].clone());
-            let body = self.ds_match(discrs, alts);
-            let body = if ctx.partial { self.local_instance_lets(&ctx, "Hashable", &h.args, body)? } else { body };
-            let uint64 = self.ds_q("UInt64", &["UInt64"]);
-            defs.push(self.ds_def(!ctx.partial, ctx.partial, aux, h.binders, uint64, body, None));
-        }
-        // `mkHashFuncs`: a `mutual` block, also of one function.
-        let mut cmds = vec![self.ds_mutual(defs)];
-        for (ind_i, &aux_i) in ctx.types.clone().iter().zip(&ctx.aux.clone()) {
-            if !block.contains(&ind_i.name) {
-                continue;
-            }
-            cmds.push(self.instance_cmd("Hashable", ind_i, aux_i, true, false)?);
-        }
-        self.deriving_trace("Elab.Deriving.hashable", Part::Syntaxes(&cmds))?;
-        for cmd in cmds {
-            self.ds_command(cmd);
-        }
-        Ok(true)
     }
 
     /// Lean's `Ord` handler (`Lean.Elab.Deriving.Ord.mkOrdInstance`): `compare x.ctorIdx y.ctorIdx` for an
@@ -1748,7 +1689,7 @@ impl<C: Core> Elab<C> {
                 }
             }
             self.m.set_lctx(lctx);
-            let cid = Syntax::ident(ctor);
+            let cid = self.ds_cident(ctor);
             let l_pat = self.ds_explicit_app(cid.clone(), args1);
             let r_pat = self.ds_explicit_app(cid, args2);
             let mut eq_pats = ind_pats.clone();

@@ -272,7 +272,7 @@ impl DeltaExpand<'_> {
         }
         let res = lean_rt::calls::core_instantiate_value_level_params(
             rt,
-            info,
+            info.borrow(),
             lvls.to_owned(),
             self.allow_opaque,
             self.core.ctx,

@@ -242,6 +242,7 @@ capi_unsafe! {
         o
     };
     lean_free_object(o: O) -> () => free_cell(o);
+    lean_ctor_0_uint8(value: u8) -> O => imp::ctor_0_uint8(value).into_raw();
     lean_dec_ref_cold(o: O) -> () => drop(own::<Any>(o));
     lean_inc_ref_huge_n(o: O, n: usize) -> () => {
         let count = bor::<Any>(o).ref_count().unsigned_abs() as u64;
@@ -457,19 +458,23 @@ capi_unsafe! {
         let v = own(v);
         if try_current().is_some() { word_to_o(dispatch_op(RtOp::StMkRef(v))) } else { imp::st_mk_ref_standalone(v).into_raw() }
     };
-    lean_st_ref_get(r: O) -> O => {
+    lean_st_ref_get_mt(r: O) -> O => {
         let r = bor(r);
         try_dispatch_op(RtOp::StRefGet(r)).map_or_else(|| imp::st_ref_get_standalone(r).into_raw(), word_to_o)
     };
-    lean_st_ref_put(r: O, v: O) -> O => {
+    lean_st_ref_get_field_mt(r: O, idx: u32) -> O => {
+        let r = bor(r);
+        try_dispatch_op(RtOp::StRefGetField { r, idx }).map_or_else(|| imp::st_ref_get_field_standalone(r, idx).into_raw(), word_to_o)
+    };
+    lean_st_ref_put_mt(r: O, v: O) -> O => {
         let (r, v) = (bor(r), own(v));
         if try_current().is_some() { word_to_o(dispatch_op(RtOp::StRefPut { r, v })) } else { imp::st_ref_put_standalone(r, v).into_raw() }
     };
-    lean_st_ref_take(r: O) -> O => {
+    lean_st_ref_take_mt(r: O) -> O => {
         let r = bor(r);
         try_dispatch_op(RtOp::StRefTake(r)).map_or_else(|| imp::st_ref_take_standalone(r).into_raw(), word_to_o)
     };
-    lean_st_ref_swap(r: O, v: O) -> O => {
+    lean_st_ref_swap_mt(r: O, v: O) -> O => {
         let (r, v) = (bor(r), own(v));
         if try_current().is_some() { word_to_o(dispatch_op(RtOp::StRefSwap { r, v })) } else { imp::st_ref_swap_standalone(r, v).into_raw() }
     };

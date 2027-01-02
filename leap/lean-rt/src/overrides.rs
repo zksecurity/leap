@@ -5714,21 +5714,21 @@ impl Signature for LcnfDeclExplicitRc {
     fn unpack(args: PrimArgs<'_>) -> Self::Params<'_> { (args.get(0), args.get(1), args.get(2), args.get(3), args.get(4), args.get(5), ) }
 }
 
-/// `_private.Lean.Compiler.LCNF.PushProj.0.Lean.Compiler.LCNF.Code.pushProj : Lean.Compiler.LCNF.Code Lean.Compiler.LCNF.Purity.impure → Lean.Compiler.LCNF.CompilerM (Lean.Compiler.LCNF.Code Lean.Compiler.LCNF.Purity.impure)`
+/// `_private.Lean.Compiler.LCNF.PushProj.0.Lean.Compiler.LCNF.Code.pushProj : Lean.Compiler.LCNF.Code Lean.Compiler.LCNF.Purity.impure → Bool → Lean.Compiler.LCNF.CompilerM (Lean.Compiler.LCNF.Code Lean.Compiler.LCNF.Purity.impure)`
 pub enum LcnfCodePushProj {}
 
 impl ParamAt<0> for LcnfCodePushProj { type T = LcnfCode; }
-impl ParamAt<1> for LcnfCodePushProj { type T = LcnfCompilerContext; }
-impl ParamAt<2> for LcnfCodePushProj { type T = StRef<CompilerMState>; }
-impl ParamAt<3> for LcnfCodePushProj { type T = CoreContext; }
-impl ParamAt<4> for LcnfCodePushProj { type T = StRef<CoreState>; }
+impl ParamAt<2> for LcnfCodePushProj { type T = LcnfCompilerContext; }
+impl ParamAt<3> for LcnfCodePushProj { type T = StRef<CompilerMState>; }
+impl ParamAt<4> for LcnfCodePushProj { type T = CoreContext; }
+impl ParamAt<5> for LcnfCodePushProj { type T = StRef<CoreState>; }
 impl Signature for LcnfCodePushProj {
     const NAME: &'static str = "_private.Lean.Compiler.LCNF.PushProj.0.Lean.Compiler.LCNF.Code.pushProj";
-    const SIG: &'static Sig = &Sig { params: &[<Obj<LcnfCode> as Param>::PASS, <Ref<'static, LcnfCompilerContext> as Param>::PASS, <Ref<'static, StRef<CompilerMState>> as Param>::PASS, <Ref<'static, CoreContext> as Param>::PASS, <Ref<'static, StRef<CoreState>> as Param>::PASS, <Erased as Param>::PASS], result: <Obj<EstOut<Any, Any, LcnfCode>> as Give>::PASS };
-    type Params<'a> = (Obj<LcnfCode>, Ref<'a, LcnfCompilerContext>, Ref<'a, StRef<CompilerMState>>, Ref<'a, CoreContext>, Ref<'a, StRef<CoreState>>, Erased, );
+    const SIG: &'static Sig = &Sig { params: &[<Obj<LcnfCode> as Param>::PASS, <bool as Param>::PASS, <Ref<'static, LcnfCompilerContext> as Param>::PASS, <Ref<'static, StRef<CompilerMState>> as Param>::PASS, <Ref<'static, CoreContext> as Param>::PASS, <Ref<'static, StRef<CoreState>> as Param>::PASS, <Erased as Param>::PASS], result: <Obj<EstOut<Any, Any, LcnfCode>> as Give>::PASS };
+    type Params<'a> = (Obj<LcnfCode>, bool, Ref<'a, LcnfCompilerContext>, Ref<'a, StRef<CompilerMState>>, Ref<'a, CoreContext>, Ref<'a, StRef<CoreState>>, Erased, );
     type Result = Obj<EstOut<Any, Any, LcnfCode>>;
     #[inline(always)]
-    fn unpack(args: PrimArgs<'_>) -> Self::Params<'_> { (args.get(0), args.get(1), args.get(2), args.get(3), args.get(4), args.get(5), ) }
+    fn unpack(args: PrimArgs<'_>) -> Self::Params<'_> { (args.get(0), args.get(1), args.get(2), args.get(3), args.get(4), args.get(5), args.get(6), ) }
 }
 
 /// `Lean.Compiler.LCNF.Decl.pullFunDecls : Lean.Compiler.LCNF.Decl Lean.Compiler.LCNF.Purity.pure → Lean.Compiler.LCNF.CompilerM (Lean.Compiler.LCNF.Decl Lean.Compiler.LCNF.Purity.pure)`

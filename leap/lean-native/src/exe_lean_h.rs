@@ -2763,6 +2763,112 @@ fn emit_misc_inline(f: &mut ExeFun<'_, '_>, c_sym: &str, vs: &[String]) -> Optio
             f.line(&format!("{r} = phi i64 [ 1, %{l_eq} ], [ 0, %{l_sc} ], [ {c64}, %{l_cold} ]"));
             r
         }
+        "lean_st_ref_get" => {
+            let rc = f.load("i32", &vs[0], 0);
+            let is_st = f.t();
+            f.line(&format!("{is_st} = icmp sgt i32 {rc}, 0"));
+            let (fast, slow, done) = (f.l(), f.l(), f.l());
+            f.line(&format!("br i1 {is_st}, label %{fast}, label %{slow}, !prof !2"));
+            f.begin(&fast);
+            let val = f.load("ptr", &vs[0], layout::CELL_VALUE);
+            f.inc_n(&val, 1);
+            let fast_end = f.cur();
+            f.line(&format!("br label %{done}"));
+            f.begin(&slow);
+            f.declare_c("lean_st_ref_get_mt", "declare ptr @lean_st_ref_get_mt(ptr)");
+            let vr = f.t();
+            f.line(&format!("{vr} = call ptr @lean_st_ref_get_mt(ptr {})", vs[0]));
+            let slow_end = f.cur();
+            f.line(&format!("br label %{done}"));
+            f.begin(&done);
+            f.phi_ptr((&val, &fast_end), (&vr, &slow_end))
+        }
+        "lean_st_ref_get_field" => {
+            let rc = f.load("i32", &vs[0], 0);
+            let is_st = f.t();
+            f.line(&format!("{is_st} = icmp sgt i32 {rc}, 0"));
+            let (fast, slow, done) = (f.l(), f.l(), f.l());
+            f.line(&format!("br i1 {is_st}, label %{fast}, label %{slow}, !prof !2"));
+            f.begin(&fast);
+            let val = f.load("ptr", &vs[0], layout::CELL_VALUE);
+            let objs = f.at(&val, layout::HEADER);
+            let slot = f.t();
+            f.line(&format!("{slot} = getelementptr ptr, ptr {objs}, i64 {}", vs[1]));
+            let field = f.t();
+            f.line(&format!("{field} = load ptr, ptr {slot}, align 8"));
+            f.inc_n(&field, 1);
+            let fast_end = f.cur();
+            f.line(&format!("br label %{done}"));
+            f.begin(&slow);
+            let idx32 = f.t();
+            f.line(&format!("{idx32} = trunc i64 {} to i32", vs[1]));
+            f.declare_c("lean_st_ref_get_field_mt", "declare ptr @lean_st_ref_get_field_mt(ptr, i32)");
+            let vr = f.t();
+            f.line(&format!("{vr} = call ptr @lean_st_ref_get_field_mt(ptr {}, i32 {idx32})", vs[0]));
+            let slow_end = f.cur();
+            f.line(&format!("br label %{done}"));
+            f.begin(&done);
+            f.phi_ptr((&field, &fast_end), (&vr, &slow_end))
+        }
+        "lean_st_ref_put" => {
+            let rc = f.load("i32", &vs[0], 0);
+            let is_st = f.t();
+            f.line(&format!("{is_st} = icmp sgt i32 {rc}, 0"));
+            let (fast, slow, done) = (f.l(), f.l(), f.l());
+            f.line(&format!("br i1 {is_st}, label %{fast}, label %{slow}, !prof !2"));
+            f.begin(&fast);
+            f.store_ptr(&vs[0], layout::CELL_VALUE, &vs[1]);
+            let fast_end = f.cur();
+            f.line(&format!("br label %{done}"));
+            f.begin(&slow);
+            f.declare_c("lean_st_ref_put_mt", "declare ptr @lean_st_ref_put_mt(ptr, ptr)");
+            let vr = f.t();
+            f.line(&format!("{vr} = call ptr @lean_st_ref_put_mt(ptr {}, ptr {})", vs[0], vs[1]));
+            let slow_end = f.cur();
+            f.line(&format!("br label %{done}"));
+            f.begin(&done);
+            f.phi_ptr(("inttoptr (i64 1 to ptr)", &fast_end), (&vr, &slow_end))
+        }
+        "lean_st_ref_take" => {
+            let rc = f.load("i32", &vs[0], 0);
+            let is_st = f.t();
+            f.line(&format!("{is_st} = icmp sgt i32 {rc}, 0"));
+            let (fast, slow, done) = (f.l(), f.l(), f.l());
+            f.line(&format!("br i1 {is_st}, label %{fast}, label %{slow}, !prof !2"));
+            f.begin(&fast);
+            let val = f.load("ptr", &vs[0], layout::CELL_VALUE);
+            f.store_ptr(&vs[0], layout::CELL_VALUE, "null");
+            let fast_end = f.cur();
+            f.line(&format!("br label %{done}"));
+            f.begin(&slow);
+            f.declare_c("lean_st_ref_take_mt", "declare ptr @lean_st_ref_take_mt(ptr)");
+            let vr = f.t();
+            f.line(&format!("{vr} = call ptr @lean_st_ref_take_mt(ptr {})", vs[0]));
+            let slow_end = f.cur();
+            f.line(&format!("br label %{done}"));
+            f.begin(&done);
+            f.phi_ptr((&val, &fast_end), (&vr, &slow_end))
+        }
+        "lean_st_ref_swap" => {
+            let rc = f.load("i32", &vs[0], 0);
+            let is_st = f.t();
+            f.line(&format!("{is_st} = icmp sgt i32 {rc}, 0"));
+            let (fast, slow, done) = (f.l(), f.l(), f.l());
+            f.line(&format!("br i1 {is_st}, label %{fast}, label %{slow}, !prof !2"));
+            f.begin(&fast);
+            let old = f.load("ptr", &vs[0], layout::CELL_VALUE);
+            f.store_ptr(&vs[0], layout::CELL_VALUE, &vs[1]);
+            let fast_end = f.cur();
+            f.line(&format!("br label %{done}"));
+            f.begin(&slow);
+            f.declare_c("lean_st_ref_swap_mt", "declare ptr @lean_st_ref_swap_mt(ptr, ptr)");
+            let vr = f.t();
+            f.line(&format!("{vr} = call ptr @lean_st_ref_swap_mt(ptr {}, ptr {})", vs[0], vs[1]));
+            let slow_end = f.cur();
+            f.line(&format!("br label %{done}"));
+            f.begin(&done);
+            f.phi_ptr((&old, &fast_end), (&vr, &slow_end))
+        }
         _ => return None,
     };
     Some(res)

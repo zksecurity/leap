@@ -29,6 +29,7 @@ pub(crate) enum RtOp<'a> {
     DbgTraceIfShared { s: Ref<'a>, a: Obj },
     StMkRef(Obj),
     StRefGet(Ref<'a>),
+    StRefGetField { r: Ref<'a>, idx: u32 },
     StRefPut { r: Ref<'a>, v: Obj },
     StRefTake(Ref<'a>),
     StRefSwap { r: Ref<'a>, v: Obj },
@@ -53,6 +54,7 @@ pub(crate) fn run_rt_op<H: Host>(rt: &mut Rt<H>, op: RtOp<'_>) -> R<u64> {
         RtOp::DbgTraceIfShared { s, a } => sys::dbg_trace_if_shared_in(rt, s, a).map(|o| o.into_raw() as u64),
         RtOp::StMkRef(v) => sys::st_mk_ref(rt, v).map(|o| o.into_raw() as u64),
         RtOp::StRefGet(r) => sys::st_ref_get(rt, r).map(|o| o.into_raw() as u64),
+        RtOp::StRefGetField { r, idx } => sys::st_ref_get_field(rt, r, idx).map(|o| o.into_raw() as u64),
         RtOp::StRefPut { r, v } => sys::st_ref_put(rt, r, v).map(|o| o.into_raw() as u64),
         RtOp::StRefTake(r) => sys::st_ref_take(rt, r).map(|o| o.into_raw() as u64),
         RtOp::StRefSwap { r, v } => sys::st_ref_swap(rt, r, v).map(|o| o.into_raw() as u64),
@@ -315,8 +317,19 @@ pub(crate) fn mk_io_user_error(msg: Obj) -> Obj { io::mk_io_user_error(msg) }
 
 // Fallback ST.Ref / Task.pure / dbgTraceIfShared / io_result_show_error when called outside a Lean Rt.
 
+pub(crate) fn ctor_0_uint8(value: u8) -> Obj {
+    static TABLE: std::sync::OnceLock<[Persistent; 256]> = std::sync::OnceLock::new();
+    let table = TABLE.get_or_init(|| {
+        std::array::from_fn(|i| Persistent::of(Obj::ctor(0, [Obj::scalar(i)], 0).persist()).expect("persistent ctor_0_uint8"))
+    });
+    table[value as usize].get().to_owned()
+}
+
 pub(crate) fn st_mk_ref_standalone(v: Obj) -> Obj { Obj::st_ref_unattached(v).erase() }
 pub(crate) fn st_ref_get_standalone(r: Ref<'_>) -> Obj { r.read_ref_cell(false) }
+pub(crate) fn st_ref_get_field_standalone(r: Ref<'_>, idx: u32) -> Obj {
+    r.read_ref_cell(false).borrow().field(idx as usize).to_owned()
+}
 pub(crate) fn st_ref_put_standalone(r: Ref<'_>, v: Obj) -> Obj {
     if r.is_shared_cell() { r.put_shared_ref(v); } else { r.set_local_ref(v); }
     Obj::scalar(0)

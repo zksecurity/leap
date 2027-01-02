@@ -115,6 +115,19 @@ private partial def code (body : Code .impure) : BuildM Unit := do
       let ctx ← read
       if f == ctx.decl && result == decl.fvarId then
         ownParams args ctx.params.map[ParamMap.Key.decl f]! (.tailCallPreservation f)
+  | .letValues results f args next =>
+    code next
+    for p in results do
+      seed p.fvarId (.functionCallResult p.fvarId)
+    let reason := .functionCallArg results[0]!.fvarId
+    if let some localParams := (← read).params.map[ParamMap.Key.decl f]? then
+      passArgs args localParams true reason
+      let ctx ← read
+      if f == ctx.decl && next.isReturnOfValues results then
+        ownParams args localParams (.tailCallPreservation f)
+    else
+      let some sig ← getImpureSignature? f | throwError "Failed to find LCNF signature for {f}"
+      passArgs args sig.params false reason
   | .jmp jp args =>
     let ctx ← read
     let params := ctx.params.map[ParamMap.Key.jp ctx.decl jp]!
@@ -122,6 +135,10 @@ private partial def code (body : Code .impure) : BuildM Unit := do
     ownParams args params (.jpTailCallPreservation jp)
   | .cases cs => cs.alts.forM (·.forCodeM code)
   | .uset _ _ _ next _ | .sset _ _ _ _ _ next _ => code next
+  | .returnValues args =>
+    let scope := (← read).inScope
+    args.forM fun arg => arg.forFVarM fun x => do
+      if scope.contains x then seed x .returnValue
   | .return .. | .unreach .. => pure ()
   | .inc .. | .dec .. | .setTag .. | .oset .. | .del .. => unreachable!
 

@@ -899,7 +899,7 @@ impl<C: Core> Elab<C> {
             let (idx_eq, g) = self.intro_n(g, 1, &[], false, true)?;
             self.goal_type(g);
             let idx = self.m.st().fvar(idx[0]);
-            let hyp2_ty = self.mk_const_app("Nat.hasNotBit", &[], &[mask, idx]);
+            let hyp2_ty = self.mk_const_app("Lean.HasNotBit", &[], &[mask, idx]);
             let hyp2_val = self.m.new_mvar(hyp2_ty, crate::meta::MKind::SyntheticOpaque);
             let (subst, hyp_goal) = self.subst_eq(self.mvar_id(hyp2_val), idx_eq[0], FVarSubst::default())?;
             let old = self.fsub_apply(&subst, hyp);

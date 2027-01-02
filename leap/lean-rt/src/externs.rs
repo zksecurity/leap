@@ -647,6 +647,7 @@ pub fn table<H: Host>() -> Vec<Extern<H>> {
         t("lean_runtime_mark_persistent_unshared", "Runtime.markPersistentUnshared", Definition, sys::runtime_mark_persistent_unshared()),
         t("lean_runtime_release_free_memory", "Runtime.releaseFreeMemory", Opaque, sys::runtime_release_free_memory()),
         t("lean_st_ref_get", "ST.Prim.Ref.get", Opaque, sys::ref_get()),
+        t("lean_st_ref_get_field", "ST.Prim.Ref.getField", Opaque, sys::ref_get_field()),
         t("lean_st_ref_ptr_eq", "ST.Prim.Ref.ptrEq", Opaque, sys::ref_ptr_eq()),
         t("lean_st_ref_put", "ST.Prim.Ref.put", Opaque, sys::ref_put()),
         t("lean_st_ref_swap", "ST.Prim.Ref.swap", Opaque, sys::ref_swap()),

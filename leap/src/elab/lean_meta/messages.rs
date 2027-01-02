@@ -1314,7 +1314,7 @@ fn extract_message_flags(message: Ref<'_, lean::BaseMessage<lean::MessageData>>)
                 stack.push(d.msg());
                 stack.extend(d.children().iter());
             }
-            D::OfFormatWithInfos(_) | D::OfGoal(_) | D::OfLazy(_) => {}
+            D::OfFormat(_) | D::OfFormatWithInfos(_) | D::OfGoal(_) | D::OfLazy(_) => {}
         }
     }
     flags

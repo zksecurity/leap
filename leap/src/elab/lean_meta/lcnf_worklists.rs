@@ -1700,6 +1700,7 @@ enum BorrowKey {
 struct BorrowGroup {
     key: BorrowKey,
     params: SmallVec<[ParamEntry; 8]>,
+    ret_is_scalar: bool,
 }
 
 struct BorrowCtx<'a> {
@@ -1708,8 +1709,9 @@ struct BorrowCtx<'a> {
     groups: Vec<BorrowGroup>,
     decl_map: HashTable<(u64, usize)>,
     jp_map: HashTable<(u64, usize)>,
-    ext_sig_cache: FxHashMap<u64, SmallVec<[(Obj<Name>, SmallVec<[(bool, bool); 8]>); 1]>>,
+    ext_sig_cache: FxHashMap<u64, SmallVec<[(Obj<Name>, bool, SmallVec<[(bool, bool); 8]>); 1]>>,
     in_scope: FxHashSet<u32>,
+    scalar_fvars: FxHashSet<u32>,
 }
 
 impl<'a> BorrowCtx<'a> {
@@ -1754,6 +1756,9 @@ impl<'a> BorrowCtx<'a> {
             }
             let ty = p.field(2);
             let is_scalar = raw_impure_type_is_scalar(ty);
+            if is_scalar {
+                self.scalar_fvars.insert(id);
+            }
             let is_possible_ref = raw_impure_type_is_possible_ref(ty);
             let init_borrow = if exported {
                 is_annotated_borrow && is_possible_ref
@@ -1784,6 +1789,7 @@ impl<'a> BorrowCtx<'a> {
                     self.groups.push(BorrowGroup {
                         key: BorrowKey::Jp(decl_name.to_owned(), jp_fv.to_owned()),
                         params,
+                        ret_is_scalar: false,
                     });
                     if let Some(slot) = self.jp_map.find_mut(h, |&(eh, gi)| {
                         eh == h
@@ -1870,11 +1876,17 @@ impl<'a> BorrowCtx<'a> {
     fn own_local_params(&mut self, args: Ref<'_>, group_idx: usize, forced: bool) -> R<()> {
         let n = args.array_size();
         for i in 0..n {
-            let p_fv = self.groups[group_idx].params[i].fvar_id;
+            let (p_fv, p_possible_ref) = {
+                let p = &self.groups[group_idx].params[i];
+                (p.fvar_id, p.is_possible_ref)
+            };
             let a = args.array_get(i);
             if !a.is_scalar() && a.tag() == 1 {
                 let x = self.fvs.intern(as_name(a.field(0))?);
                 self.fvs.edge(x, p_fv, forced);
+                if p_possible_ref && self.scalar_fvars.contains(&x) {
+                    self.fvs.seed(p_fv, forced);
+                }
             }
         }
         Ok(())
@@ -1884,12 +1896,12 @@ impl<'a> BorrowCtx<'a> {
         &mut self,
         rt: &mut Rt<H<C>>,
         fn_name: Ref<'_, Name>,
-    ) -> R<Option<SmallVec<[(bool, bool); 8]>>> {
+    ) -> R<Option<(bool, SmallVec<[(bool, bool); 8]>)>> {
         let h = lean_rt::name::hash(fn_name);
         if let Some(bucket) = self.ext_sig_cache.get(&h) {
-            for (k, v) in bucket {
+            for (k, ret_s, v) in bucket {
                 if k.borrow().same(fn_name) || lean_rt::name::eq(k.borrow(), fn_name) {
-                    return Ok(Some(v.clone()));
+                    return Ok(Some((*ret_s, v.clone())));
                 }
             }
         }
@@ -1900,14 +1912,16 @@ impl<'a> BorrowCtx<'a> {
         if opt_ref.is_scalar() {
             return Ok(None);
         }
-        let ps = opt_ref.field(0).field(3);
+        let sig = opt_ref.field(0);
+        let ret_is_scalar = raw_impure_type_is_scalar(sig.field(2));
+        let ps = sig.field(3);
         let mut info = SmallVec::with_capacity(ps.array_size());
         for i in 0..ps.array_size() {
             let p = ps.array_get(i);
             info.push((raw_impure_type_is_scalar(p.field(2)), raw_param_borrow(p)));
         }
-        self.ext_sig_cache.entry(h).or_default().push((fn_name.to_owned(), info.clone()));
-        Ok(Some(info))
+        self.ext_sig_cache.entry(h).or_default().push((fn_name.to_owned(), ret_is_scalar, info.clone()));
+        Ok(Some((ret_is_scalar, info)))
     }
 
     fn collect_let_value<C: Core>(&mut self, rt: &mut Rt<H<C>>, result: u32, val: Ref<'_>) -> R<bool> {
@@ -1953,6 +1967,9 @@ impl<'a> BorrowCtx<'a> {
                             if !a.is_scalar() && a.tag() == 1 {
                                 let x = self.fvs.intern(as_name(a.field(0))?);
                                 self.fvs.edge(x, result, false);
+                                if idx == 1 && self.scalar_fvars.contains(&x) {
+                                    self.fvs.seed(result, false);
+                                }
                             }
                         }
                     }
@@ -1964,7 +1981,7 @@ impl<'a> BorrowCtx<'a> {
                         }
                         self.pass_local_args(args, gi, false)?;
                     } else {
-                        let Some(sig) = self.ext_sig(rt, fn_name)? else {
+                        let Some((_, sig)) = self.ext_sig(rt, fn_name)? else {
                             return Ok(false);
                         };
                         if args.array_size() > sig.len() {
@@ -2038,6 +2055,21 @@ impl<'a> BorrowCtx<'a> {
                     let ld_fv = as_name(ld.field(0))?;
                     let res_id = self.fvs.intern(ld_fv);
                     let lv = ld.field(3);
+                    let is_scalar = if !lv.is_scalar() && lv.tag() == 9 {
+                        let f = as_name(lv.field(0))?;
+                        if let Some(gi) = self.find_decl_group(f) {
+                            self.groups[gi].ret_is_scalar
+                        } else if let Some((ret_s, _)) = self.ext_sig(rt, f)? {
+                            ret_s
+                        } else {
+                            break false;
+                        }
+                    } else {
+                        raw_impure_type_is_scalar(ld.field(2))
+                    };
+                    if is_scalar {
+                        self.scalar_fvars.insert(res_id);
+                    }
                     let tail = if !lv.is_scalar() && lv.tag() == 9 && !next.is_scalar() && next.tag() == 5 {
                         Some((as_name(lv.field(0))?, lv.field(1), ld_fv, as_name(next.field(0))?))
                     } else {
@@ -2153,6 +2185,7 @@ fn lcnf_infer_borrow<C: Core>(rt: &mut Rt<H<C>>, args: &[u64]) -> R<u64> {
         jp_map: HashTable::new(),
         ext_sig_cache: FxHashMap::default(),
         in_scope: FxHashSet::default(),
+        scalar_fvars: FxHashSet::default(),
     };
 
     // 1. Initialize ParamMap entries (`mkInitParamMap`).
@@ -2167,9 +2200,10 @@ fn lcnf_infer_borrow<C: Core>(rt: &mut Rt<H<C>>, args: &[u64]) -> R<u64> {
             )?;
             let exported = exported_val != 0;
             let params = ctx.init_params(sig.field(3), exported)?;
+            let ret_is_scalar = raw_impure_type_is_scalar(sig.field(2));
             let idx = ctx.groups.len();
             let h = lean_rt::name::hash(dname);
-            ctx.groups.push(BorrowGroup { key: BorrowKey::Decl(dname.to_owned()), params });
+            ctx.groups.push(BorrowGroup { key: BorrowKey::Decl(dname.to_owned()), params, ret_is_scalar });
             if let Some(slot) = ctx.decl_map.find_mut(h, |&(eh, gi)| {
                 eh == h
                     && match &ctx.groups[gi].key {

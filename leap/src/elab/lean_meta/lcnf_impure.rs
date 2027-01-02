@@ -7,7 +7,7 @@ use crate::env::Kind as ConstKind;
 use crate::name::Name as NativeName;
 use lean_rt::interp::{R, Rt, Trap};
 use lean_rt::obj::{Any, Obj, Ref};
-use lean_rt::typed::Erased;
+use lean_rt::typed::{Erased, Value};
 use lean_rt::view::{Array, Nat, Opt, StRef};
 use lean_rt::views::{
     CompilerMState, CoreContext, CoreState, EstOut, EstOutView, Expr, ExprView, FVarId, LcnfAlt,
@@ -414,7 +414,7 @@ impl<'a, 'e> ToImpureCtx<'a, 'e> {
         self.name_to_impure_type(rt, decl_name)
     }
 
-    fn lower_result_type<C: Core>(
+    fn result_type_for_arity<C: Core>(
         &mut self,
         rt: &mut Rt<H<C>>,
         ty: Ref<'_, Expr>,
@@ -433,7 +433,46 @@ impl<'a, 'e> ToImpureCtx<'a, 'e> {
                 _ => return Err(ImpErr::Bail),
             }
         }
+        Ok(cur)
+    }
+
+    fn lower_result_type<C: Core>(
+        &mut self,
+        rt: &mut Rt<H<C>>,
+        ty: Ref<'_, Expr>,
+        arity: usize,
+    ) -> ImpR<Obj<Expr>> {
+        let cur = self.result_type_for_arity(rt, ty, arity)?;
         self.to_impure_type(rt, cur.borrow())
+    }
+
+    fn specialize_proj_type<C: Core>(
+        &mut self,
+        rt: &mut Rt<H<C>>,
+        layout_ty: Obj<Expr>,
+        mono_ty: Ref<'_, Expr>,
+    ) -> ImpR<Obj<Expr>> {
+        if classify_impure_type(rt, layout_ty.borrow())? != ImpKind::TObject {
+            return Ok(layout_ty);
+        }
+        if terms::has_loose_bvars(rt, mono_ty)? || terms::has_fvar(rt, mono_ty)? {
+            return Ok(layout_ty);
+        }
+        let mut head = mono_ty;
+        while let ExprView::App(a) = head.view(rt)? {
+            head = a.fn_(rt)?;
+        }
+        if !matches!(head.view(rt)?, ExprView::Const(_)) {
+            return Ok(layout_ty);
+        }
+        let raw = self.to_impure_type(rt, mono_ty)?;
+        let boxed = self.consts.boxed(rt, raw.borrow())?;
+        let k = classify_impure_type(rt, boxed.borrow())?;
+        if matches!(k, ImpKind::Object | ImpKind::Tagged) {
+            Ok(boxed)
+        } else {
+            Ok(layout_ty)
+        }
     }
 
     /// `normFVarImp` with `translator := true` (single lookup in `subst`).
@@ -847,6 +886,7 @@ impl<'a, 'e> ToImpureCtx<'a, 'e> {
                             let spills = self.project_spills(rt, norm_fv.borrow(), layout.borrow().ctor_info(), spill_depth(field)?)?;
                             let (res, ty) =
                                 self.lower_proj(rt, norm_fv.borrow(), &spills, layout.borrow().ctor_info(), field)?;
+                            let ty = self.specialize_proj_type(rt, ty, decl.type_())?;
                             if matches!(res.borrow().view(), LcnfLetValueView::Erased) {
                                 self.subst
                                     .insert(decl.fvar_id().to_owned(), Obj::<LcnfArg>::erased());
@@ -1082,6 +1122,7 @@ impl<'a, 'e> ToImpureCtx<'a, 'e> {
                     let p = params.get(i).unwrap();
                     let f = fields.borrow().get(i).unwrap();
                     let (res, ty) = self.lower_proj(rt, discr, &spills, ctor_info.borrow(), f)?;
+                    let ty = self.specialize_proj_type(rt, ty, p.type_())?;
                     if matches!(res.borrow().view(), LcnfLetValueView::Erased) {
                         self.subst
                             .insert(p.fvar_id().to_owned(), Obj::<LcnfArg>::erased());
@@ -1281,12 +1322,32 @@ lean_rt::prim! {
             for p in params_in.iter() {
                 new_params.push(ctx.param_to_impure(rt, p)?);
             }
-            let mut result_ty =
-                ctx.lower_result_type(rt, sig.borrow().type_(), params_in.len())?;
+            let result_expr =
+                ctx.result_type_for_arity(rt, sig.borrow().type_(), params_in.len())?;
+            let mut result_ty = ctx.to_impure_type(rt, result_expr.borrow())?;
             let new_val = match val.borrow().view() {
                 LcnfDeclValueView::Code(c) => {
                     if tagged_return {
                         return Err(ImpErr::Bail);
+                    }
+                    if !new_params.is_empty() && compiler_ctx.config().unbox_results() {
+                        let mut head = result_expr.borrow();
+                        while let ExprView::App(a) = head.view(rt)? {
+                            head = a.fn_(rt)?;
+                        }
+                        if let ExprView::Const(cc) = head.view(rt)? {
+                            let head_name = cc.decl_name(rt)?.to_owned();
+                            let Some(has_unbox_fn) = rt.find_str("Lean.IR.UnboxResult.hasUnboxAttr") else {
+                                return Err(ImpErr::Bail);
+                            };
+                            let has_unbox = rt.call_values_scalar(
+                                has_unbox_fn,
+                                vec![Value::Obj(env_obj.clone()), Value::Obj(head_name.erase())],
+                            )?;
+                            if has_unbox != 0 {
+                                return Err(ImpErr::Bail);
+                            }
+                        }
                     }
                     let nc = ctx.code_to_impure(rt, c.code())?;
                     Obj::<LcnfDeclValue>::code(nc)
@@ -1486,6 +1547,258 @@ fn coalesce_array_exchange(
     Some(Obj::<LcnfCode>::let_(arr, out))
 }
 
+fn is_st_ref_get(n: Ref<'_, Name>) -> bool {
+    let NameView::Str(s4) = n.view() else { return false };
+    if s4.str().bytes() != b"get" { return false; }
+    let NameView::Str(s3) = s4.pre().view() else { return false };
+    if s3.str().bytes() != b"Ref" { return false; }
+    let NameView::Str(s2) = s3.pre().view() else { return false };
+    if s2.str().bytes() != b"Prim" { return false; }
+    is_name_1(s2.pre(), "ST")
+}
+
+fn dec_update_cont(drop: Ref<'_, LcnfCode>, rest: Obj<LcnfCode>) -> Option<Obj<LcnfCode>> {
+    let LcnfCodeView::Dec(d) = drop.view() else { return None };
+    Some(Obj::<LcnfCode>::dec(
+        d.fvar_id().to_owned(),
+        d.n().to_owned(),
+        d.check(),
+        d.persistent(),
+        d.objs().to_owned(),
+        rest,
+    ))
+}
+
+fn inc_update_cont(inc_code: Ref<'_, LcnfCode>, rest: Obj<LcnfCode>) -> Option<Obj<LcnfCode>> {
+    let LcnfCodeView::Inc(i) = inc_code.view() else { return None };
+    Some(Obj::<LcnfCode>::inc(
+        i.fvar_id().to_owned(),
+        i.n().to_owned(),
+        i.check(),
+        i.persistent(),
+        rest,
+    ))
+}
+
+fn ctor_info_is_scalar(info: Ref<'_, LcnfCtorInfo>) -> bool {
+    info.size().to_machine::<u64>() == Some(0)
+        && info.usize().to_machine::<u64>() == Some(0)
+        && info.ssize().to_machine::<u64>() == Some(0)
+}
+
+fn coalesce_ref_field<C: Core>(
+    rt: &mut Rt<H<C>>,
+    overlay: &mut ImpureOverlay,
+    read: Ref<'_, LcnfLetDecl>,
+    k: Ref<'_, LcnfCode>,
+) -> R<Option<Obj<LcnfCode>>> {
+    let LcnfLetValueView::Fap(rfap) = read.value().view() else { return Ok(None) };
+    if !is_st_ref_get(rfap.fn_()) {
+        return Ok(None);
+    }
+    let rargs = rfap.args();
+    if rargs.len() != 4 {
+        return Ok(None);
+    }
+    if !matches!(rargs.get(0).unwrap().view(), LcnfArgView::Erased)
+        || !matches!(rargs.get(1).unwrap().view(), LcnfArgView::Erased)
+        || !matches!(rargs.get(3).unwrap().view(), LcnfArgView::Erased)
+    {
+        return Ok(None);
+    }
+    let LcnfArgView::Fvar(r_arg) = rargs.get(2).unwrap().view() else { return Ok(None) };
+    let LcnfCodeView::Let(field_code) = k.view() else { return Ok(None) };
+    let field = field_code.decl();
+    let LcnfCodeView::Inc(inc) = field_code.k().view() else { return Ok(None) };
+    if inc.n().to_machine::<u64>() != Some(1) || inc.persistent() {
+        return Ok(None);
+    }
+    let LcnfCodeView::Dec(dec) = inc.k().view() else { return Ok(None) };
+    if dec.n().to_machine::<u64>() != Some(1) || dec.persistent() {
+        return Ok(None);
+    }
+    let LcnfLetValueView::Oproj(oproj) = field.value().view() else { return Ok(None) };
+    let x = oproj.var();
+    if !lean_rt::name::eq(x, read.fvar_id())
+        || !lean_rt::name::eq(inc.fvar_id(), field.fvar_id())
+        || !lean_rt::name::eq(dec.fvar_id(), x)
+    {
+        return Ok(None);
+    }
+    let Some(idx_u64) = oproj.i().to_machine::<u64>() else { return Ok(None) };
+    overlay.erase_let_id(read.fvar_id());
+    let idx_bn = overlay.mk_fresh_binder_name(Obj::<Name>::of_str("idx"));
+    let uint32_ty = terms::mk_const(rt, Obj::<Name>::of_str("UInt32"), Obj::list_of(std::iter::empty()))?;
+    let idx_decl = overlay.mk_let_decl(
+        idx_bn,
+        uint32_ty,
+        Obj::<LcnfLetValue>::lit(Obj::<LcnfLitValue>::uint32(idx_u64 as u32)),
+    );
+    let idx_fv = idx_decl.borrow().fvar_id().to_owned();
+    let new_field_val = Obj::<LcnfLetValue>::fap(
+        Obj::<Name>::of_str("ST.Prim.Ref.getField"),
+        Obj::array_of(
+            [
+                Obj::<LcnfArg>::erased(),
+                Obj::<LcnfArg>::erased(),
+                Obj::<LcnfArg>::fvar(r_arg.fvar_id().to_owned()),
+                Obj::<LcnfArg>::fvar(idx_fv),
+                Obj::<LcnfArg>::erased(),
+            ]
+            .into_iter(),
+        ),
+    );
+    let new_field = Obj::<LcnfLetDecl>::new(
+        field.fvar_id().to_owned(),
+        field.binder_name().to_owned(),
+        field.type_().to_owned(),
+        new_field_val,
+    );
+    overlay.add_let_update(new_field.clone());
+    Ok(Some(Obj::<LcnfCode>::let_(
+        idx_decl,
+        Obj::<LcnfCode>::let_(new_field, dec.k().to_owned()),
+    )))
+}
+
+fn borrow_projection_chain(d: Ref<'_, LcnfLetDecl>, k: Ref<'_, LcnfCode>) -> Option<Obj<LcnfCode>> {
+    fn go(drop: Ref<'_, LcnfCode>, parent: Ref<'_, FVarId>, code: Ref<'_, LcnfCode>) -> Option<Obj<LcnfCode>> {
+        let LcnfCodeView::Let(lc) = code.view() else { return None };
+        let next = lc.decl();
+        let next_k = lc.k();
+        match next.value().view() {
+            LcnfLetValueView::Oproj(op) => {
+                let LcnfCodeView::Inc(inc) = next_k.view() else { return None };
+                if inc.persistent() { return None; }
+                let LcnfCodeView::Dec(dec) = inc.k().view() else { return None };
+                if dec.n().to_machine::<u64>() != Some(1) || dec.persistent() { return None; }
+                if !lean_rt::name::eq(op.var(), parent)
+                    || !lean_rt::name::eq(dec.fvar_id(), parent)
+                    || !lean_rt::name::eq(inc.fvar_id(), next.fvar_id())
+                {
+                    return None;
+                }
+                if inc.n().to_machine::<u64>() == Some(1) {
+                    if let Some(tail) = go(drop, inc.fvar_id(), dec.k()) {
+                        return Some(Obj::<LcnfCode>::let_(next.to_owned(), tail));
+                    }
+                }
+                let inner = dec_update_cont(drop, dec.k().to_owned())?;
+                let outer = inc_update_cont(next_k, inner)?;
+                Some(Obj::<LcnfCode>::let_(next.to_owned(), outer))
+            }
+            LcnfLetValueView::Unbox(u) => {
+                let LcnfCodeView::Dec(dec) = next_k.view() else { return None };
+                if dec.n().to_machine::<u64>() != Some(1) || dec.persistent() { return None; }
+                if !lean_rt::name::eq(u.fvar_id(), parent) || !lean_rt::name::eq(dec.fvar_id(), parent) {
+                    return None;
+                }
+                Some(Obj::<LcnfCode>::let_(next.to_owned(), dec_update_cont(drop, dec.k().to_owned())?))
+            }
+            LcnfLetValueView::Uproj(u) => {
+                let LcnfCodeView::Dec(dec) = next_k.view() else { return None };
+                if dec.n().to_machine::<u64>() != Some(1) || dec.persistent() { return None; }
+                if !lean_rt::name::eq(u.var(), parent) || !lean_rt::name::eq(dec.fvar_id(), parent) {
+                    return None;
+                }
+                Some(Obj::<LcnfCode>::let_(next.to_owned(), dec_update_cont(drop, dec.k().to_owned())?))
+            }
+            LcnfLetValueView::Sproj(s) => {
+                let LcnfCodeView::Dec(dec) = next_k.view() else { return None };
+                if dec.n().to_machine::<u64>() != Some(1) || dec.persistent() { return None; }
+                if !lean_rt::name::eq(s.var(), parent) || !lean_rt::name::eq(dec.fvar_id(), parent) {
+                    return None;
+                }
+                Some(Obj::<LcnfCode>::let_(next.to_owned(), dec_update_cont(drop, dec.k().to_owned())?))
+            }
+            _ => None,
+        }
+    }
+    let LcnfLetValueView::Oproj(op) = d.value().view() else { return None };
+    let LcnfCodeView::Inc(inc) = k.view() else { return None };
+    if inc.n().to_machine::<u64>() != Some(1) || inc.persistent() { return None; }
+    let drop = inc.k();
+    let LcnfCodeView::Dec(dec) = drop.view() else { return None };
+    if dec.n().to_machine::<u64>() != Some(1) || dec.persistent() { return None; }
+    if !lean_rt::name::eq(op.var(), dec.fvar_id()) || !lean_rt::name::eq(inc.fvar_id(), d.fvar_id()) {
+        return None;
+    }
+    go(drop, inc.fvar_id(), dec.k())
+}
+
+fn borrow_discr(d: Ref<'_, LcnfLetDecl>, k: Ref<'_, LcnfCode>) -> Option<Obj<LcnfCode>> {
+    fn project(drop: Ref<'_, LcnfCode>, discr: Ref<'_, FVarId>, x: Ref<'_, FVarId>, code: Ref<'_, LcnfCode>) -> Option<Obj<LcnfCode>> {
+        let LcnfCodeView::Let(lc) = code.view() else { return None };
+        let ld = lc.decl();
+        let LcnfLetValueView::Oproj(op) = ld.value().view() else { return None };
+        if !lean_rt::name::eq(op.var(), x) { return None; }
+        let lk = lc.k();
+        if let LcnfCodeView::Inc(inc) = lk.view() {
+            if !inc.persistent() {
+                if let LcnfCodeView::Dec(dec) = inc.k().view() {
+                    if dec.n().to_machine::<u64>() == Some(1) && !dec.persistent() {
+                        if lean_rt::name::eq(inc.fvar_id(), ld.fvar_id()) && lean_rt::name::eq(dec.fvar_id(), discr) {
+                            let inner = dec_update_cont(drop, dec.k().to_owned())?;
+                            let outer = inc_update_cont(lk, inner)?;
+                            return Some(Obj::<LcnfCode>::let_(ld.to_owned(), outer));
+                        }
+                    }
+                }
+            }
+        }
+        let rest = project(drop, discr, ld.fvar_id(), lk)?;
+        Some(Obj::<LcnfCode>::let_(ld.to_owned(), rest))
+    }
+
+    fn before(root: Ref<'_, FVarId>, x: Ref<'_, FVarId>, code: Ref<'_, LcnfCode>) -> Option<Obj<LcnfCode>> {
+        if let LcnfCodeView::Let(lc) = code.view() {
+            let ld = lc.decl();
+            let LcnfLetValueView::Oproj(op) = ld.value().view() else { return None };
+            if !lean_rt::name::eq(op.var(), x) { return None; }
+            let rest = before(root, ld.fvar_id(), lc.k())?;
+            return Some(Obj::<LcnfCode>::let_(ld.to_owned(), rest));
+        }
+        let LcnfCodeView::Inc(inc) = code.view() else { return None };
+        if inc.n().to_machine::<u64>() != Some(1) || inc.persistent() { return None; }
+        let drop = inc.k();
+        let LcnfCodeView::Dec(dec) = drop.view() else { return None };
+        if dec.n().to_machine::<u64>() != Some(1) || dec.persistent() || dec.objs().get().is_some() {
+            return None;
+        }
+        let branches = dec.k();
+        let LcnfCodeView::Cases(cx) = branches.view() else { return None };
+        let cs = cx.cases();
+        if !lean_rt::name::eq(inc.fvar_id(), x)
+            || !lean_rt::name::eq(dec.fvar_id(), root)
+            || !lean_rt::name::eq(cs.discr(), x)
+            || cs.alts().len() != 2
+        {
+            return None;
+        }
+        let mut alts: SmallVec<[Obj<LcnfAlt>; 2]> = SmallVec::with_capacity(2);
+        for alt in cs.alts().iter() {
+            let LcnfAltView::CtorAlt(ca) = alt.view() else { return None };
+            let arm = ca.code();
+            let new_arm = if ctor_info_is_scalar(ca.info()) {
+                dec_update_cont(drop, arm.to_owned())?
+            } else {
+                project(drop, x, x, arm)?
+            };
+            alts.push(Obj::<LcnfAlt>::ctor_alt(ca.info().to_owned(), new_arm));
+        }
+        let nc = Obj::<LcnfCases>::new(
+            cs.type_name().to_owned(),
+            cs.result_type().to_owned(),
+            cs.discr().to_owned(),
+            Obj::array_of(alts.into_iter()),
+        );
+        Some(Obj::<LcnfCode>::cases(nc))
+    }
+
+    let LcnfLetValueView::Oproj(op) = d.value().view() else { return None };
+    before(op.var(), d.fvar_id(), k)
+}
+
 struct CoalesceRcBlock {
     inc_total: FVarMap<u64>,
     dec_total: FVarMap<u64>,
@@ -1503,7 +1816,7 @@ impl CoalesceRcBlock {
         }
     }
 
-    fn go(&mut self, overlay: &mut ImpureOverlay, code: Ref<'_, LcnfCode>) -> ImpR<Obj<LcnfCode>> {
+    fn go<C: Core>(&mut self, rt: &mut Rt<H<C>>, overlay: &mut ImpureOverlay, code: Ref<'_, LcnfCode>) -> ImpR<Obj<LcnfCode>> {
         match code.view() {
             LcnfCodeView::Inc(c) => {
                 let fv = c.fvar_id();
@@ -1515,7 +1828,7 @@ impl CoalesceRcBlock {
                     return Err(ImpErr::Bail);
                 };
                 self.inc_total.insert(fv.to_owned(), tot);
-                let nk = self.go(overlay, c.k())?;
+                let nk = self.go(rt, overlay, c.k())?;
                 let prev_acc = self.inc_accum.get(fv).copied().unwrap_or(0);
                 let acc = prev_acc + n;
                 self.inc_accum.insert(fv.to_owned(), acc);
@@ -1546,7 +1859,7 @@ impl CoalesceRcBlock {
                     return Err(ImpErr::Bail);
                 };
                 self.dec_total.insert(fv.to_owned(), tot);
-                let nk = self.go(overlay, c.k())?;
+                let nk = self.go(rt, overlay, c.k())?;
                 if self.dec_placed.get(fv).is_none() {
                     self.dec_placed.insert(fv.to_owned(), ());
                     let final_tot = *self.dec_total.get(fv).unwrap();
@@ -1567,7 +1880,12 @@ impl CoalesceRcBlock {
                 }
             }
             LcnfCodeView::Let(c) => {
-                let nk = self.go(overlay, c.k())?;
+                let k0 = borrow_projection_chain(c.decl(), c.k());
+                let nk = self.go(rt, overlay, k0.as_ref().map_or(c.k(), Obj::borrow))?;
+                if let Some(ref_field) = coalesce_ref_field(rt, overlay, c.decl(), nk.borrow())? {
+                    return Ok(ref_field);
+                }
+                let nk = borrow_discr(c.decl(), nk.borrow()).unwrap_or(nk);
                 if let Some(exchanged) = coalesce_array_exchange(overlay, c.decl(), nk.borrow()) {
                     return Ok(exchanged);
                 }
@@ -1580,7 +1898,7 @@ impl CoalesceRcBlock {
             LcnfCodeView::Jp(c) => {
                 let decl = c.decl();
                 let mut inner = CoalesceRcBlock::new();
-                let nval = inner.go(overlay, decl.value())?;
+                let nval = inner.go(rt, overlay, decl.value())?;
                 let new_decl = if nval.borrow().same(decl.value()) {
                     decl.to_owned()
                 } else {
@@ -1594,7 +1912,7 @@ impl CoalesceRcBlock {
                     overlay.add_fun_update(d.clone());
                     d
                 };
-                let nk = self.go(overlay, c.k())?;
+                let nk = self.go(rt, overlay, c.k())?;
                 if new_decl.borrow().same(decl) && nk.borrow().same(c.k()) {
                     Ok(code.to_owned())
                 } else {
@@ -1610,7 +1928,7 @@ impl CoalesceRcBlock {
                     let mut inner = CoalesceRcBlock::new();
                     match alt.view() {
                         LcnfAltView::CtorAlt(a) => {
-                            let nk = inner.go(overlay, a.code())?;
+                            let nk = inner.go(rt, overlay, a.code())?;
                             if nk.borrow().same(a.code()) {
                                 new_alts.push(alt.to_owned());
                             } else {
@@ -1619,7 +1937,7 @@ impl CoalesceRcBlock {
                             }
                         }
                         LcnfAltView::Default(d) => {
-                            let nk = inner.go(overlay, d.code())?;
+                            let nk = inner.go(rt, overlay, d.code())?;
                             if nk.borrow().same(d.code()) {
                                 new_alts.push(alt.to_owned());
                             } else {
@@ -1642,8 +1960,21 @@ impl CoalesceRcBlock {
                     Ok(Obj::<LcnfCode>::cases(nc))
                 }
             }
+            LcnfCodeView::LetValues(c) => {
+                let nk = self.go(rt, overlay, c.k())?;
+                if nk.borrow().same(c.k()) {
+                    Ok(code.to_owned())
+                } else {
+                    Ok(Obj::<LcnfCode>::let_values(
+                        c.results().to_owned(),
+                        c.fn_().to_owned(),
+                        c.args().to_owned(),
+                        nk,
+                    ))
+                }
+            }
             LcnfCodeView::Del(c) => {
-                let nk = self.go(overlay, c.k())?;
+                let nk = self.go(rt, overlay, c.k())?;
                 if nk.borrow().same(c.k()) {
                     Ok(code.to_owned())
                 } else {
@@ -1651,7 +1982,7 @@ impl CoalesceRcBlock {
                 }
             }
             LcnfCodeView::Oset(c) => {
-                let nk = self.go(overlay, c.k())?;
+                let nk = self.go(rt, overlay, c.k())?;
                 if nk.borrow().same(c.k()) {
                     Ok(code.to_owned())
                 } else {
@@ -1664,7 +1995,7 @@ impl CoalesceRcBlock {
                 }
             }
             LcnfCodeView::Uset(c) => {
-                let nk = self.go(overlay, c.k())?;
+                let nk = self.go(rt, overlay, c.k())?;
                 if nk.borrow().same(c.k()) {
                     Ok(code.to_owned())
                 } else {
@@ -1677,7 +2008,7 @@ impl CoalesceRcBlock {
                 }
             }
             LcnfCodeView::Sset(c) => {
-                let nk = self.go(overlay, c.k())?;
+                let nk = self.go(rt, overlay, c.k())?;
                 if nk.borrow().same(c.k()) {
                     Ok(code.to_owned())
                 } else {
@@ -1692,7 +2023,7 @@ impl CoalesceRcBlock {
                 }
             }
             LcnfCodeView::SetTag(c) => {
-                let nk = self.go(overlay, c.k())?;
+                let nk = self.go(rt, overlay, c.k())?;
                 if nk.borrow().same(c.k()) {
                     Ok(code.to_owned())
                 } else {
@@ -1703,9 +2034,10 @@ impl CoalesceRcBlock {
                     ))
                 }
             }
-            LcnfCodeView::Return(_) | LcnfCodeView::Jmp(_) | LcnfCodeView::Unreach(_) => {
-                Ok(code.to_owned())
-            }
+            LcnfCodeView::Return(_)
+            | LcnfCodeView::ReturnValues(_)
+            | LcnfCodeView::Jmp(_)
+            | LcnfCodeView::Unreach(_) => Ok(code.to_owned()),
             LcnfCodeView::Fun(_) => Err(ImpErr::Bail),
         }
     }
@@ -1721,7 +2053,7 @@ lean_rt::prim! {
             return rt.fallback_fn((decl, compiler_ctx, compiler_st, core_ctx, core_st, w));
         };
         let mut blk = CoalesceRcBlock::new();
-        let new_code = match blk.go(&mut overlay, code_obj.borrow()) {
+        let new_code = match blk.go(rt, &mut overlay, code_obj.borrow()) {
             Ok(c) => c,
             Err(ImpErr::Bail) => {
                 drop(overlay);
@@ -1802,6 +2134,11 @@ impl TopoCtx {
                         }
                     }
                 }
+                LcnfCodeView::LetValues(c) => {
+                    let dn = c.fn_().to_owned();
+                    self.visit_const(rt, dn.borrow())?;
+                    stack.push(c.k().to_owned());
+                }
                 LcnfCodeView::Inc(c) => stack.push(c.k().to_owned()),
                 LcnfCodeView::Dec(c) => stack.push(c.k().to_owned()),
                 LcnfCodeView::Del(c) => stack.push(c.k().to_owned()),
@@ -1809,7 +2146,10 @@ impl TopoCtx {
                 LcnfCodeView::Uset(c) => stack.push(c.k().to_owned()),
                 LcnfCodeView::Sset(c) => stack.push(c.k().to_owned()),
                 LcnfCodeView::SetTag(c) => stack.push(c.k().to_owned()),
-                LcnfCodeView::Return(_) | LcnfCodeView::Jmp(_) | LcnfCodeView::Unreach(_) => {}
+                LcnfCodeView::Return(_)
+                | LcnfCodeView::ReturnValues(_)
+                | LcnfCodeView::Jmp(_)
+                | LcnfCodeView::Unreach(_) => {}
             }
         }
         Ok(())
@@ -1896,28 +2236,47 @@ fn requires_boxed_version<C: Core>(
     rt: &mut Rt<H<C>>,
     env_obj: &Obj<Any>,
     sig: Ref<'_, LcnfSignature>,
-) -> R<bool> {
+    core_ctx: Ref<'_, CoreContext>,
+    core_st: Ref<'_, StRef<CoreState>>,
+) -> ImpR<bool> {
     let ps = sig.params();
     if ps.len() > CLOSURE_MAX_ARGS {
         return Ok(true);
     }
-    if ps.is_empty() {
-        return Ok(false);
-    }
-    let ret_k = classify_impure_type(rt, sig.type_())?;
-    if is_scalar_kind(ret_k) {
-        return Ok(true);
-    }
-    for p in ps.iter() {
-        if p.borrow() {
+    if !ps.is_empty() {
+        let ret_k = classify_impure_type(rt, sig.type_())?;
+        if is_scalar_kind(ret_k) {
             return Ok(true);
         }
-        let pk = classify_impure_type(rt, p.type_())?;
-        if is_scalar_kind(pk) || pk == ImpKind::Void {
+        for p in ps.iter() {
+            if p.borrow() {
+                return Ok(true);
+            }
+            let pk = classify_impure_type(rt, p.type_())?;
+            if is_scalar_kind(pk) || pk == ImpKind::Void {
+                return Ok(true);
+            }
+        }
+        if lean_rt::calls::lcnf_is_extern(rt, env_obj.borrow(), sig.name().to_owned())? {
             return Ok(true);
         }
     }
-    lean_rt::calls::lcnf_is_extern(rt, env_obj.borrow(), sig.name().to_owned())
+    let Some(get_layout_fn) = rt.find_str("Lean.Compiler.LCNF.getResultLayout?") else {
+        return Err(ImpErr::Bail);
+    };
+    let out = rt.call_values(
+        get_layout_fn,
+        vec![
+            Value::Obj(sig.name().to_owned().erase()),
+            Value::Obj(core_ctx.to_owned().erase()),
+            Value::Obj(core_st.to_owned().erase()),
+            Value::Obj(Obj::scalar(0)),
+        ],
+    )?;
+    if out.borrow().tag() != 0 {
+        return Err(ImpErr::Bail);
+    }
+    Ok(!out.borrow().field(0).is_scalar())
 }
 
 struct ExplicitBoxingCtx<'a> {
@@ -2600,13 +2959,42 @@ fn mk_boxed_version<C: Core>(
     rt: &mut Rt<H<C>>,
     overlay: &mut ImpureOverlay,
     consts: &mut ImpureTypeConsts,
-    sig: Ref<'_, LcnfSignature>,
+    env_obj: &Obj<Any>,
+    original: Ref<'_, LcnfDecl>,
 ) -> ImpR<Obj<LcnfDecl>> {
+    let sig = original.to_signature();
     let ps = sig.params();
     let mut new_params: SmallVec<[Obj<LcnfParam>; 8]> = SmallVec::with_capacity(ps.len());
     for p in ps.iter() {
         let bty = consts.boxed(rt, p.type_())?;
         new_params.push(overlay.mk_param(p.binder_name().to_owned(), bty, false));
+    }
+    let ret_k = classify_impure_type(rt, sig.type_())?;
+    let ret_boxed_ty = consts.boxed(rt, sig.type_())?;
+    let finish = |code: Obj<LcnfCode>, new_params: SmallVec<[Obj<LcnfParam>; 8]>| {
+        let bsig = Obj::<LcnfSignature>::new(
+            mk_boxed_name(sig.name()),
+            Obj::list_of(std::iter::empty()),
+            ret_boxed_ty.clone(),
+            Obj::array_of(new_params.into_iter()),
+            true,
+        );
+        Obj::<LcnfDecl>::new(bsig, Obj::<LcnfDeclValue>::code(code), false, Obj::none())
+    };
+    if let LcnfDeclValueView::Code(c) = original.value().view()
+        && let LcnfCodeView::Return(r) = c.code().view()
+        && !is_scalar_kind(ret_k)
+        && !is_void_or_erased_kind(ret_k)
+        && !lean_rt::calls::lcnf_is_extern(rt, env_obj.borrow(), sig.name().to_owned())?
+    {
+        for (p, q) in ps.iter().zip(new_params.iter()) {
+            if lean_rt::name::eq(p.fvar_id(), r.fvar_id())
+                && terms::expr_eq(rt, p.type_(), sig.type_(), true)?
+            {
+                let ret_code = Obj::<LcnfCode>::return_(q.borrow().fvar_id().to_owned());
+                return Ok(finish(ret_code, new_params));
+            }
+        }
     }
     let mut body: SmallVec<[Obj<LcnfLetDecl>; 8]> = SmallVec::new();
     let mut args: SmallVec<[Obj<LcnfArg>; 8]> = SmallVec::with_capacity(ps.len());
@@ -2633,8 +3021,6 @@ fn mk_boxed_version<C: Core>(
     let app_fv = app_decl.borrow().fvar_id().to_owned();
     body.push(app_decl);
 
-    let ret_k = classify_impure_type(rt, sig.type_())?;
-    let ret_boxed_ty = consts.boxed(rt, sig.type_())?;
     let ret_fv = if !is_scalar_kind(ret_k) {
         app_fv
     } else {
@@ -2651,19 +3037,7 @@ fn mk_boxed_version<C: Core>(
     for d in body.into_iter().rev() {
         code = Obj::<LcnfCode>::let_(d, code);
     }
-    let bsig = Obj::<LcnfSignature>::new(
-        mk_boxed_name(sig.name()),
-        Obj::list_of(std::iter::empty()),
-        ret_boxed_ty,
-        Obj::array_of(new_params.into_iter()),
-        true,
-    );
-    Ok(Obj::<LcnfDecl>::new(
-        bsig,
-        Obj::<LcnfDeclValue>::code(code),
-        false,
-        Obj::none(),
-    ))
+    Ok(finish(code, new_params))
 }
 
 lean_rt::prim! {
@@ -2738,8 +3112,17 @@ lean_rt::prim! {
         let mut boxed_decls: Vec<Obj<LcnfDecl>> = Vec::new();
         for (d, _) in &pending {
             let sig = d.borrow().to_signature();
-            if requires_boxed_version(rt, &cur_env, sig)? {
-                let bdecl = match mk_boxed_version(rt, &mut overlay, &mut consts, sig) {
+            let needs_boxed = match requires_boxed_version(rt, &cur_env, sig, core_ctx, core_st) {
+                Ok(b) => b,
+                Err(ImpErr::Bail) => {
+                    drop(overlay);
+                    core_st.modify(rt, |_| (orig_core_st, ()))?;
+                    return rt.fallback_fn((decls, compiler_ctx, compiler_st, core_ctx, core_st, w));
+                }
+                Err(ImpErr::Trap(t)) => return Err(t),
+            };
+            if needs_boxed {
+                let bdecl = match mk_boxed_version(rt, &mut overlay, &mut consts, &cur_env, d.borrow()) {
                     Ok(bd) => bd,
                     Err(ImpErr::Bail) => {
                         drop(overlay);

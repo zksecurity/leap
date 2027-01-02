@@ -63,6 +63,11 @@ crate::prim! {
     }
 }
 crate::prim! {
+    pub(crate) fn ref_get_field(rt, _s: Erased, _t: Erased, r: Ref, idx: u32, _w: Erased) -> Obj {
+        st_ref_get_field(rt, r, idx)
+    }
+}
+crate::prim! {
     pub(crate) fn ref_put(rt, _s: Erased, _t: Erased, r: Ref, v: Obj, _w: Erased) -> Obj {
         st_ref_put(rt, r, v)
     }
@@ -753,6 +758,15 @@ pub(crate) fn st_ref_get<H: Host>(_rt: &mut Rt<H>, r: Ref<'_>) -> R<Obj> {
         mark_impure();
     }
     Ok(r.read_ref_cell(false))
+}
+/// `ST.Prim.Ref.getField` / `lean_st_ref_get_field`.
+#[inline(always)]
+pub(crate) fn st_ref_get_field<H: Host>(_rt: &mut Rt<H>, r: Ref<'_>, idx: u32) -> R<Obj> {
+    if r.is_persistent() || r.is_shared_cell() {
+        mark_impure();
+    }
+    let val = r.read_ref_cell(false);
+    Ok(val.borrow().field(idx as usize).to_owned())
 }
 /// `ST.Prim.Ref.set` / `lean_st_ref_put`.
 #[inline(always)]
