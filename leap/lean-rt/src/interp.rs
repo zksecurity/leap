@@ -1534,11 +1534,6 @@ impl<H: Host> ByText<H> {
             })
             .map(|e| (&*e.0, e.1, e.2))
     }
-
-    /// The primitive named `n`, whose `text_hash` is `h`.
-    fn get(&self, h: u64, n: Ref<'_, crate::views::Name>) -> Option<(Prim<H>, Own)> {
-        self.get_with_key(h, n).map(|(_, f, own)| (f, own))
-    }
 }
 
 /// Canonical sorted table of a runtime's registered primitives and overrides, pairing each deterministic
@@ -3817,13 +3812,14 @@ impl<H: Host> Rt<H> {
         if let Some((p, own, _)) = self.fns.quick_prim(f as usize)
             && let Some(sig) = self.fns.quick_sig_bytes(f as usize)
         {
-            let nparams = sig.len().saturating_sub(1);
+            let nparams = u16::from_le_bytes([sig[2], sig[3]]) as usize;
             if nparams > 64 { return; }
             let mut owned = 0u64;
             if own == Own::Borrow {
-                for (i, &b) in sig[1..].iter().enumerate() {
-                    let borrow = b & 0x80 != 0;
-                    if !borrow && crate::ir::ty_of_code(b & 0x7f).is_obj() {
+                for i in 0..nparams {
+                    let ty = crate::ir::ty_of_code(sig[4 + i * 6 + 4]);
+                    let borrow = sig[4 + i * 6 + 5] != 0;
+                    if !borrow && ty.is_obj() {
                         owned |= 1 << i;
                     }
                 }
