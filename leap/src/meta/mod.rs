@@ -4355,25 +4355,6 @@ impl Meta {
             Undo::LAssign(m, Some(_)) | Undo::LReassign(m, _) | Undo::LRedeclare(m, _) => m >= s.lmvars,
         })
     }
-    /// MEASURING: why `grew_since` is false.
-    pub fn shrank_why(&self, s: &Saved, undone: &UndoneBelow) -> String {
-        if s.trail > self.trail.len() || self.floor_since(s) != s.trail { return "back".into(); }
-        if self.undone_below(s) != *undone { return "undone".into(); }
-        let mut why = std::collections::BTreeSet::new();
-        for u in &self.trail[s.trail..] { match *u {
-            Undo::SetAssignment(m, _, _) if m < s.mvars => { why.insert("set"); }
-            Undo::Delayed(m, Some(_)) if m < s.mvars => { why.insert("delayed"); }
-            Undo::Kind(m, _) if m < s.mvars => { why.insert("kind"); }
-            Undo::UserName(m, _) if m < s.mvars => { why.insert("name"); }
-            Undo::Reassign(m, _, _, _) if m < s.mvars => { why.insert("compressed"); }
-            Undo::Redeclare(m, _) if m < s.mvars => { why.insert("redeclared"); }
-            Undo::LAssign(m, Some(_)) if m < s.lmvars => { why.insert("lset"); }
-            Undo::LReassign(m, _) if m < s.lmvars => { why.insert("lcompressed"); }
-            Undo::LRedeclare(m, _) if m < s.lmvars => { why.insert("lredeclared"); }
-            _ => {}
-        } }
-        why.into_iter().collect::<Vec<_>>().join("+")
-    }
     /// The lowest point the trail went down to since `(undo_epoch, trail_len)`.
     pub(super) fn unchanged_trail_prefix(&self, undo_epoch: u64, trail_len: usize) -> usize {
         let first = self.undo_floors.partition_point(|&(e, _)| e <= undo_epoch);

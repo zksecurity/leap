@@ -2695,24 +2695,11 @@ pub(super) fn run_dropped<C: Core>(rt: &mut Rt<MetaHost<C>>, env: usize) {
 /// locals reach it, with the newest context that a frame of the declaration started with and that the engine's state
 /// extends (`Chain`). So a frame costs what was added since.
 pub(super) fn frame_context<C: Core>(rt: &mut Rt<MetaHost<C>>, roots: &[Expr], lctx: Ctx) -> R<Obj<lean::MetavarContext>> {
-    static COUNTS: std::sync::LazyLock<Option<std::sync::Mutex<std::fs::File>>> = std::sync::LazyLock::new(|| std::env::var_os("LEAP_COUNT_STARTS")
-        .map(|dir| std::sync::Mutex::new(std::fs::File::create(std::path::Path::new(&dir).join(std::process::id().to_string())).expect("counts"))));
-    let mut why = Vec::new();
-    let nested = !rt.host.sync.versions.is_empty();
-    if COUNTS.is_some() && !nested {
-        let (el, sync) = rt.host.elab_and_sync();
-        for e in sync.frames.entries.iter().rev() {
-            if e.extended(&el.m) { break; }
-            let deep = e.version.depth > el.m.mctx_depth() as usize || e.scope.is_some_and(|id| !el.m.has_native_mctx_scope(id));
-            why.push(if deep { "depth".to_string() } else if e.edits != el.m.local_edits() { "edits".into() } else { el.m.shrank_why(C::point_saved(e.version.point.as_ref().unwrap()), &e.undone) });
-        }
-    }
     let (el, sync) = rt.host.elab_and_sync();
     let last = if sync.versions.is_empty() { sync.frames.newest(&el.m).map(Version::retained) } else { None };
     let before = last.as_ref().map(|last| (last.declared.clone(), last.lmvars.clone())).unwrap_or_default();
     let (mut terms, contexts) = uncovered_locals(&el.m, lctx, last.as_ref().map_or(&Covered::default(), |last| &last.covered));
     terms.extend_from_slice(roots);
-    let outcome = if nested { "nested" } else if last.is_some() { "continued" } else if why.is_empty() { "first" } else { "nothing" };
     let continued = last.is_some();
     let m = match last {
         Some(last) => continue_frame(rt, last, &terms)?,
@@ -2723,10 +2710,6 @@ pub(super) fn frame_context<C: Core>(rt: &mut Rt<MetaHost<C>>, roots: &[Expr], l
     let top = rt.host.sync.versions.last().expect("the frame's context").retained();
     let el = &rt.elab().m;
     let undone = top.declared.added(&before.0).into_iter().any(|i| el.undone_mvar(i)) || top.lmvars.added(&before.1).into_iter().any(|i| el.undone_lmvar(i));
-    if let Some(file) = &*COUNTS {
-        use std::io::Write;
-        let _ = writeln!(file.lock().unwrap(), "{outcome} {} {} {} {} {}", why.len(), why.last().map_or("-", String::as_str), top.declared.len(), top.declared.added(&before.0).len(), undone as u8);
-    }
     if !undone && let Some(entry) = chain_entry(rt, top) { rt.host.sync.frames.entries.push(entry); }
     if check::enabled() { check::frame(rt, m.borrow(), roots, lctx, continued); }
     Ok(m)

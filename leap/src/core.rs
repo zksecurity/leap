@@ -710,7 +710,6 @@ pub trait Core: 'static {
     /// `Meta::undone_below`, `Meta::grew_since`.
     fn undone_below(&self, s: &Self::Saved) -> crate::meta::UndoneBelow;
     fn grew_since(&self, s: &Self::Saved, undone: &crate::meta::UndoneBelow) -> bool;
-    fn shrank_why(&self, s: &Self::Saved, undone: &crate::meta::UndoneBelow) -> String;
     fn snapshot(&self, base: &Self::Saved) -> Self::Snap;
     fn goto(&mut self, base: &Self::Saved, snap: &Self::Snap);
     /// `Meta::origin`, `Meta::adopt_snapshot`.
@@ -2316,7 +2315,6 @@ impl Core for Meta {
     fn undone_below(&self, s: &Saved) -> crate::meta::UndoneBelow {
         Meta::undone_below(self, s)
     }
-    fn shrank_why(&self, s: &Saved, undone: &crate::meta::UndoneBelow) -> String { Meta::shrank_why(self, s, undone) }
     fn grew_since(&self, s: &Saved, undone: &crate::meta::UndoneBelow) -> bool {
         Meta::grew_since(self, s, undone)
     }
