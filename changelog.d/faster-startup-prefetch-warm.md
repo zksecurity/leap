@@ -1,0 +1,1 @@
+- Avoid duplicate `stat` passes in bundled startup prefetch and cap `.oleap` warm-cache probes to 32 evenly-spaced samples while still probing every non-`.oleap` file.
