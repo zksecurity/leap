@@ -388,8 +388,8 @@ pub fn apply_dynamic<H: Host>(rt: &mut Rt<H>, prepared: PreparedDynamic<H>) -> A
         PreparedDynamicInner::Direct { im, ir_dup_collisions } => {
             let base_fn = rt.fns.len() as u32;
             let headless_before: FxHashSet<u32> = rt.fns.headless_ids().into_iter().collect();
-            for m in im.modules() {
-                if let Some(ds) = Images::ir_decls(m) {
+            for i in 0..im.modules().len() {
+                if let Some(ds) = im.ir_decls(i) {
                     for d in ds.iter() {
                         let _ = rt.add_ir_decl_checked(d);
                     }

@@ -841,6 +841,10 @@ impl<H: Host> ImportedFunctions<H> {
         match &self.storage {
             ImportedStorage::Eager(fns) => fns[id].head.is_some(),
             ImportedStorage::Mapped { src, .. } => src.has_decl_at(id),
+            ImportedStorage::Segmented { segments } => {
+                let (seg, local) = find_segment(segments, id);
+                seg.quick_has_decl(local)
+            }
         }
     }
 
@@ -849,6 +853,8 @@ impl<H: Host> ImportedFunctions<H> {
         match &self.storage {
             ImportedStorage::Eager(_) => None,
             ImportedStorage::Mapped { src, .. } => src.decl_location_at(id),
+            // Each segment's `MappedRows` holds segment-local module indices rather than global `rt.host.im` indices.
+            ImportedStorage::Segmented { .. } => None,
         }
     }
 
@@ -857,6 +863,7 @@ impl<H: Host> ImportedFunctions<H> {
         match &self.storage {
             ImportedStorage::Eager(_) => None,
             ImportedStorage::Mapped { src, .. } => Some(src.images()),
+            ImportedStorage::Segmented { segments } => segments.first().and_then(|(_, s)| s.imported_images()),
         }
     }
 

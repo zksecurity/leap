@@ -913,13 +913,14 @@ impl Cache {
     pub(super) fn prepare_dynamic<H: Host>(
         &self, rt: &Rt<H>, im: &Images,
     ) -> Result<Option<PreparedMappedDynamic<H>>, Error> {
-        let mut candidates = vec![self.path.clone()];
-        if let Some(dir_name) = self.path.parent().and_then(|p| p.file_name()) {
-            for root in &im.startup_search_dirs {
-                let cand = root.join(dir_name).join("ir-functions.bin");
-                if !candidates.contains(&cand) {
-                    candidates.push(cand);
-                }
+        let mut candidates = Vec::new();
+        if let Some(path) = &self.write_path {
+            candidates.push(path.clone());
+        }
+        for root in &im.startup_search_dirs {
+            let cand = root.join(&self.dir_name).join("ir-functions.bin");
+            if !candidates.contains(&cand) {
+                candidates.push(cand);
             }
         }
         for cand in candidates {
@@ -968,14 +969,13 @@ impl Cache {
         let Some(rows_bytes) = map_readonly_file(&rows_path, dir.rows_file.1, true)? else { return Ok(None) };
         let slots_path = sidecar_path_beside(dir_path, "ir-slots", &dir.slots_file.0);
         let Some(slots_bytes) = map_readonly_file(&slots_path, dir.slots_file.1, true)? else { return Ok(None) };
-        let regions = Regions::new(im).ordered.into_boxed_slice();
         let mut registered = FxHashMap::with_capacity_and_hasher(dir.registered_ids.len(), Default::default());
         for &id in &dir.registered_ids {
             let base = (id as usize) * FLAT_ROW_BYTES;
             let chunk = &rows_bytes[base..base + FLAT_ROW_BYTES];
             let name_region = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
             let name_offset = u64::from_le_bytes([chunk[8], chunk[9], chunk[10], chunk[11], chunk[12], chunk[13], chunk[14], chunk[15]]);
-            let Some(raw_name) = resolve_location(&regions, name_region, name_offset) else { return Ok(None) };
+            let Some(raw_name) = resolve_location_lazy(im, name_region, name_offset) else { return Ok(None) };
             let Ok(name) = raw_name.downcast::<crate::views::Name>() else { return Ok(None) };
             registered.insert(id, rt.registered_kind(name));
         }
@@ -983,7 +983,7 @@ impl Cache {
         let base_fn = u32::try_from(rt.fns.len()).expect("dynamic function base fits u32");
         let mut mapped = MappedRows {
             rows: Bytes::Mapped(rows_bytes),
-            regions,
+            images: im.clone(),
             sig_table,
             signatures,
             len: n,

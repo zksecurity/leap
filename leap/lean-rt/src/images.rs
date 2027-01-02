@@ -703,9 +703,24 @@ impl Images {
         let Some(slot) = lazy.entries.get(ext) else {
             return Ok(Some(Vec::new()));
         };
-        self.decode_lazy_entry_loc_rows(&lazy.raw, slot.offset, slot.count)
-            .map(Some)
-            .map_err(region::Error::Format)
+        match &lazy.source {
+            LazySource::Raw(raw) => self
+                .decode_lazy_entry_loc_rows(raw, slot.offset, slot.count)
+                .map(Some)
+                .map_err(region::Error::Format),
+            LazySource::Segmented(segments) => {
+                let mut rows = Vec::new();
+                for (offset, seg) in segments {
+                    let Some(seg_rows) = Images::from_mapped(Arc::clone(seg)).extension_entry_locations(ext)? else {
+                        return Ok(None);
+                    };
+                    for (m, locs) in seg_rows {
+                        rows.push((offset + m, locs));
+                    }
+                }
+                Ok(Some(rows))
+            }
+        }
     }
 
     fn decode_lazy_entry_rows(
