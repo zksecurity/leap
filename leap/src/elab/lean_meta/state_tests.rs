@@ -1158,7 +1158,8 @@ fn a_frame_has_a_locals_variable_that_was_undone_and_is_back() {
         let LNode::MVar(l) = m.st.lv.get(level) else { unreachable!() };
         let got = frame_of(rt, &[], c);
         assert!(declares(rt, &got, i));
-        rt.elab().m.goto_point(&before);
+        rt.elab().m.restore_point(before);
+        assert!(rt.elab().m.undone_mvar(i));
         let got = frame_of(rt, &[], Ctx(0));
         assert!(!declares(rt, &got, i), "undone");
         rt.elab().m.goto_point(&after);
@@ -1167,6 +1168,26 @@ fn a_frame_has_a_locals_variable_that_was_undone_and_is_back() {
         let id = super::super::handles::level_name(&mut rt.host, l);
         assert!(super::super::phm::id_value(got.borrow().l_decls(), id.borrow()).is_some(), "the universe is back too");
         assert_ne!(first, c);
+    });
+}
+
+/// A local whose type is replaced in place has the variables of its type now.
+#[test]
+#[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]
+fn a_frame_has_the_variables_of_a_locals_new_type() {
+    with_frames(|rt| {
+        use crate::{core::Core as _, meta::MKind};
+        let m = &mut rt.elab().m;
+        let prop = m.st.prop();
+        let [a, b] = [0, 1].map(|_| m.new_mvar(prop, MKind::Natural));
+        let [i, j] = [a, b].map(|e| match m.st.get(e) { E::MVar(i) => i, _ => unreachable!() });
+        let x = m.push_local_raw(crate::name::Name::ANON, a, None, crate::expr::BI::Default);
+        let (x, c) = (m.fvar_id(x), m.lctx());
+        let got = frame_of(rt, &[], c);
+        assert!(declares(rt, &got, i) && !declares(rt, &got, j));
+        rt.elab().m.set_local_type_value(x, b, None);
+        let got = frame_of(rt, &[], c);
+        assert!(declares(rt, &got, j), "the new type's variable");
     });
 }
 
@@ -1284,7 +1305,8 @@ fn frames_continue_the_last_ones_context() {
                 }
                 if scope.is_none() && random(5) == 0 && !saved.is_empty() {
                     let (point, t, l, c) = saved[random(saved.len())].clone();
-                    rt.elab().m.goto_point(&point);
+                    // Going back, the variables made since are undone, or left alone as those of another branch.
+                    if random(2) == 0 { rt.elab().m.restore_point(point); } else { rt.elab().m.goto_point(&point); }
                     (terms, levels, contexts) = (t, l, c);
                     if saved.len() > 20 { saved.remove(random(20)); }
                 }
@@ -3035,7 +3057,7 @@ fn cheap_instantiate_sync_classifies_same_small_and_large_disjoint() {
         lopen: IdSet::default(),
         depth: 0,
         declared: IdSet::default(),
-        covered: IdSet::default(),
+        covered: Covered::default(),
         renamed: super::super::handles::Renames::default(),
         clamped: false,
         scan_open: false,
