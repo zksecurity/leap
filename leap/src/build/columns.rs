@@ -1158,6 +1158,8 @@ pub(crate) fn decode_registry(columns: &[u8], base: &[u8], size: usize, mut out:
     let modules = count(plain.get(REGISTRY_HEAD..REGISTRY_HEAD + 4).ok_or_else(short)?);
     let owners_at = modules.checked_mul(IDENTITY).map(|n| (REGISTRY_HEAD + 4 + n).next_multiple_of(4)).ok_or_else(short)?;
     let head = columns[Rows::Plain as usize].take(owners_at.checked_add(4).ok_or_else(short)?)?;
+    let past = || "rows past their registry".to_string();
+    let mut left = size.checked_sub(head.len()).ok_or_else(past)?;
     out(head)?;
     let owners = count(&head[owners_at..]);
     let mut buf: Vec<u8> = Vec::new();
@@ -1169,8 +1171,6 @@ pub(crate) fn decode_registry(columns: &[u8], base: &[u8], size: usize, mut out:
             to += width;
         })
     };
-    let past = || "rows past their registry".to_string();
-    let mut left = size.checked_sub(head.len()).ok_or_else(past)?;
     buf.resize(owners.checked_mul(8).filter(|&n| n <= left.min(TABLE)).ok_or_else(past)?, 0);
     fill(&mut columns, Rows::OwnerModule, &mut buf, owners, 0, 8)?;
     fill(&mut columns, Rows::OwnerRow, &mut buf, owners, 4, 8)?;
