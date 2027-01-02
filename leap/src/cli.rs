@@ -16475,8 +16475,9 @@ pub(crate) struct LspWorkspaceSetup {
     pub file_path: PathBuf,
     pub module_name: String,
     pub module_settings: Option<String>,
-    /// What Lean loads for the workspace's modules.
+    /// What Lean loads for the workspace's modules, the document with its imports among them, and for the modules as they are saved.
     pub lists: crate::build::load_order::Lists,
+    pub saved_lists: crate::build::load_order::Lists,
     pub precompiled: Vec<String>,
     /// The modules of the plugins of the file's library, which are built and in the set as its imports are.
     pub plugins: Vec<String>,
@@ -17394,6 +17395,7 @@ pub(crate) fn resolve_lsp_document_with_progress(
                 file_path,
                 module_settings: None,
                 lists: Default::default(),
+                saved_lists: Default::default(),
                 precompiled: Vec::new(),
                 plugins: Vec::new(),
                 src_search_path: plan_src_search_path(None),
@@ -17413,6 +17415,7 @@ pub(crate) fn resolve_lsp_document_with_progress(
         file_path: file_path.clone(),
         module_settings: None,
         lists: Default::default(),
+        saved_lists: Default::default(),
         precompiled: Vec::new(),
         plugins: Vec::new(),
         src_search_path: plan_src_search_path(None),
@@ -17482,6 +17485,7 @@ pub(crate) fn resolve_lsp_document_with_progress(
         file_path: file_path.clone(),
         module_settings: None,
         lists: Default::default(),
+        saved_lists: Default::default(),
         precompiled: Vec::new(),
         plugins: Vec::new(),
         src_search_path: plan_src_search_path(None),
@@ -17627,6 +17631,7 @@ pub(crate) fn resolve_lsp_document_with_progress(
             module_name: identified_mod.map(|m| m.module).unwrap_or(module_name),
             module_settings,
             lists: Default::default(),
+            saved_lists: Default::default(),
             precompiled: Vec::new(),
             plugins: Vec::new(),
             src_search_path: plan_src_search_path(Some(&plan)),
@@ -17637,6 +17642,7 @@ pub(crate) fn resolve_lsp_document_with_progress(
             startup_error: Some(err),
         };
     }
+    let saved_tables = plan.load_tables.clone();
     let plugins: Vec<String> = if !configured {
         Vec::new()
     } else if plan.workspace.libraries.is_empty() && plan.workspace.root_plugins.is_empty() {
@@ -17817,6 +17823,7 @@ pub(crate) fn resolve_lsp_document_with_progress(
             module_name: identified_mod.map(|m| m.module).unwrap_or(module_name),
             module_settings,
             lists: Default::default(),
+            saved_lists: Default::default(),
             precompiled,
             plugins,
             src_search_path: plan_src_search_path(Some(&plan)),
@@ -17830,6 +17837,7 @@ pub(crate) fn resolve_lsp_document_with_progress(
 
     crate::build::lsp_env::lsp_phase("setup: dependency set");
     let lists = if configured { plan.lists(&native_rows) } else { Default::default() };
+    let saved_lists = saved_tables.filter(|_| configured).map(|tables| crate::build::load_order::Lists::new(tables, &native_rows)).unwrap_or_default();
     let skip_precompile = plan.unverified_native_modules(&verified_natives);
     let precompiled: Vec<String> = precompiled
         .into_iter()
@@ -17851,6 +17859,7 @@ pub(crate) fn resolve_lsp_document_with_progress(
         module_name,
         module_settings,
         lists,
+        saved_lists,
         precompiled,
         plugins,
         src_search_path,

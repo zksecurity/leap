@@ -517,13 +517,6 @@ impl Lists {
     /// What is loaded for `module`.
     pub fn of(&self, module: &str) -> &[Load] { self.of.get(module).map_or(&[], |&list| &self.lists[list as usize]) }
 
-    /// These without the list of `module`, which its own session loads.
-    pub fn without(&self, module: &str) -> Self {
-        let mut lists = self.clone();
-        lists.of.remove(module);
-        lists
-    }
-
     /// Leave out the files that `natives` don't have: those of a library whose C code isn't up to date.
     pub fn keep_files(&mut self, natives: &[super::plan::NativeFile]) {
         let kept = |file: &File| natives.iter().any(|row| row.contents.contains_key(&file.path));

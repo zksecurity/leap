@@ -1229,6 +1229,7 @@ pub fn run(_args: &[String]) -> i32 {
         module_name: module_name.clone(),
         settings: setup.module_settings,
         lists: setup.lists,
+        saved_lists: setup.saved_lists,
         precompiled: setup.precompiled,
         plugins: setup.plugins,
         olean_search_path: setup.olean_search_path,

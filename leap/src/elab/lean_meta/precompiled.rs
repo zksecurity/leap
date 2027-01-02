@@ -136,12 +136,6 @@ pub fn begin_module(module: &str) {
     CURRENT.with(|c| *c.borrow_mut() = list);
 }
 
-/// A file's session begins, for which Lean loads `list`.
-pub fn begin_file(list: &[Load]) {
-    load_list(list, "the file");
-    CURRENT.with(|c| *c.borrow_mut() = Some(list.to_vec()));
-}
-
 /// Whether this process can build `module`. C code finds other C code as the process does, among all that is loaded: a process that has loaded
 /// some has it for one list, and builds modules of this list, and ones without any.
 pub fn fits(module: &str) -> bool {
