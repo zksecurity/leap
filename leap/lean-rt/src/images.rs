@@ -500,11 +500,11 @@ impl Images {
                 Module {
                     name: Obj::<crate::views::Name>::of_str(name).persist(),
                     ir: OnceLock::new(),
-                    deferred_ir: Some(DeferredIr {
-                        fingerprint: ir_fp,
-                        imports: Persistent::empty_array(),
-                        map: Box::new(move || panic!("unexpected deferred IR mapping for {name_owned}")),
-                    }),
+                    deferred_ir: Some(DeferredIr::new(
+                        ir_fp,
+                        Vec::new(),
+                        Box::new(move || panic!("unexpected deferred IR mapping for {name_owned}")),
+                    )),
                     ir_sig: None,
                     olean,
                     deferred_olean: None,
