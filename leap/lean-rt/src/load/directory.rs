@@ -2123,9 +2123,10 @@ mod tests {
 
         // Warm load over deferred IR regions must map 0 IR sections during restore, resolve_calls,
         // preloaded find_str lookups, and call_objs on a registered primitive.
-        let owned_specs: Vec<(String, Region, [u8; 32])> = regions.iter().enumerate()
-            .map(|(i, &r)| (format!("Mod{i}"), r, *blake3::hash(format!("olean-{i}").as_bytes()).as_bytes())).collect();
-        let specs: Vec<(&str, Region, [u8; 32])> = owned_specs.iter().map(|(n, r, f)| (n.as_str(), *r, *f)).collect();
+        use crate::typed::Arg;
+        let owned_specs: Vec<(String, [u8; 32], [u8; 32])> = regions.iter().enumerate()
+            .map(|(i, &r)| (format!("Mod{i}"), r.fingerprint, *blake3::hash(format!("olean-{i}").as_bytes()).as_bytes())).collect();
+        let specs: Vec<(&str, [u8; 32], [u8; 32])> = owned_specs.iter().map(|(n, ir_fp, f)| (n.as_str(), *ir_fp, *f)).collect();
         let mut im_warm = Images::from_test_deferred_ir_regions(&specs);
         let identity = blake3::hash(format!("id-{}", regions.len()).as_bytes());
         im_warm.registration_cache = Some((cache.join("ir-functions.bin"), identity));
@@ -2151,7 +2152,12 @@ mod tests {
         crate::prims::register(&mut rt_bad);
         setup_with_preload(&mut rt_bad);
         let c_bad = Cache::new(&rt_bad, &im_warm, &[false; 3]).unwrap();
-        write_dir_record(&dir_path, c_bad.key, &bad);
+        let payload = bincode::serialize(&bad).unwrap();
+        let mut framed = Vec::with_capacity(64 + payload.len());
+        framed.extend_from_slice(&c_bad.key);
+        framed.extend_from_slice(blake3::hash(&payload).as_bytes());
+        framed.extend_from_slice(&payload);
+        std::fs::write(&dir_path, framed).unwrap();
         assert!(!c_bad.restore(&mut rt_bad, &im_warm).unwrap(), "out-of-bounds reg_idx must be rejected");
         let _ = std::fs::remove_dir_all(&dir);
     }
