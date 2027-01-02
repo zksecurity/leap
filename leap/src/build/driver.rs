@@ -1127,6 +1127,9 @@ fn build_with(
         ));
     }
     crate::elab::lean_meta::set_build_imports(&roots, startup_roots, &layout.names[full_deps..], images);
+    if program_extra.is_empty() {
+        crate::elab::lean_meta::seed_toolchain_set_from_build_imports(&set.dir, &[]);
+    }
     crate::elab::lean_meta::set_program_roots(program_roots);
     crate::elab::lean_meta::set_direct_imports(direct_fallback.zip(reachable_names));
     if lanes.is_none() {

@@ -288,7 +288,6 @@ fn fork_child_lazy_table_init_and_parent_slot_absorption() {
         ]);
         let def_cache = dir.join("startup_def").join("ir-functions.bin");
         std::fs::create_dir_all(def_cache.parent().unwrap()).unwrap();
-        let empty_imports = lean_rt::obj::Persistent::empty_array();
         let make_def_images = || {
             let specs = [("ForkDefA", dp_a.clone(), dlen_a, dh_a), ("ForkDefB", dp_b.clone(), dlen_b, dh_b)];
             let roots = [Obj::<Name>::of_str("ForkDefA").persist(), Obj::<Name>::of_str("ForkDefB").persist()];
@@ -299,13 +298,13 @@ fn fork_child_lazy_table_init_and_parent_slot_absorption() {
                 let fp = lean_rt::region::section_fingerprint(&hash);
                 let olean_path = path.clone();
                 Some(lean_rt::images::Provided {
-                    ir: Some(lean_rt::images::ProvidedIr::Deferred(lean_rt::images::DeferredIr {
-                        fingerprint: fp,
-                        imports: empty_imports,
-                        map: Box::new(move || {
+                    ir: Some(lean_rt::images::ProvidedIr::Deferred(lean_rt::images::DeferredIr::new(
+                        fp,
+                        Vec::new(),
+                        Box::new(move || {
                             lean_rt::region::map_section(&path, &std::fs::File::open(&path).unwrap(), 0, len, &hash).unwrap()
                         }),
-                    })),
+                    ))),
                     olean: lean_rt::images::ProvidedOlean::Deferred(lean_rt::images::DeferredOlean {
                         fingerprint: fp,
                         map: Box::new(move || {
