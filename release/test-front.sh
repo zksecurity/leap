@@ -36,7 +36,7 @@ if [ "$os" = Darwin ]; then
 else
   export PATH=/usr/local/bin:/usr/bin:/bin
 fi
-unset LEAP_HOME ELAN_HOME LEAP_GITHUB_TOKEN
+unset LEAP_HOME ELAN_HOME ELAN_TOOLCHAIN LEAP_GITHUB_TOKEN
 mkdir -p "$site/release" "$site/download" "$HOME"
 cp "$here/../install.sh" "$site/"
 
@@ -213,6 +213,29 @@ done
 # A Lean version leap has no release for: refused with the ones it has.
 if out=$(cd "$tmp/p30" && "$leap" build 2>&1); then fail "Lean 4.30.0 was not refused: $out"; fi
 case $out in *"leap has no release for Lean 4.30.0: it supports Lean 4.35.0, "*"$active"*) ;; *) fail "refusal: $out" ;; esac
+
+# The version that ELAN_TOOLCHAIN names comes before the directory's, also when leap has none for that; one that leap has no release for, or that
+# is no version, leaves the directory's.
+named() { (cd "$tmp/$2" && ELAN_TOOLCHAIN=$1 "$HOME/.leap/front/bin/lean" --run X 2> /dev/null); }
+expect "$(named "leanprover/lean4:v$active" p30)" "lean $active_series-0.6 --run X" "ELAN_TOOLCHAIN over an unsupported lean-toolchain"
+expect "$(named leanprover/lean4:v4.35.0 p_active)" "lean 4.35-0.6 --run X" "ELAN_TOOLCHAIN over another lean-toolchain"
+for same in 4.35.0 v4.35.0 4.35.0-leap leanprover/lean4:v4.35.0-leap; do expect "$(named "$same" p_active)" "lean 4.35-0.6 --run X" "ELAN_TOOLCHAIN=$same"; done
+for other in leanprover/lean4:v4.30.0 leap ''; do expect "$(named "$other" p35)" "lean 4.35-0.6 --run X" "ELAN_TOOLCHAIN=$other"; done
+if out=$(named leanprover/lean4:v4.30.0 p30); then fail "Lean 4.30.0 was not refused: $out"; fi
+(
+  # Not installed yet: on its first use, as a lean-toolchain's.
+  export HOME=$tmp/named
+  mkdir "$HOME"
+  sh "$site/install.sh" "$active_series-0.6" > /dev/null
+  # A release that can't be had is no reason to run the directory's version.
+  for file in "download/4.35-0.6/SHA256SUMS" release/versions.txt; do
+    mv "$site/$file" "$site/$file.good"
+    if out=$(named leanprover/lean4:v4.35.0 p_active); then fail "a failed install of ELAN_TOOLCHAIN's Lean 4.35.0 was ignored: $out"; fi
+    expect "$out" "" "a failed install of ELAN_TOOLCHAIN's Lean 4.35.0"
+    mv "$site/$file.good" "$site/$file"
+  done
+  expect "$(named leanprover/lean4:v4.35.0 p30)" "lean 4.35-0.6 --run X" "first use of ELAN_TOOLCHAIN's Lean 4.35.0"
+)
 
 # `leap update` updates each installed Lean version; `--prune` keeps the newest of each and current.
 stub 4.35-0.7 4.35.0

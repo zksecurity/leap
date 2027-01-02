@@ -4,6 +4,7 @@ mod prints;
 mod build;
 mod cli;
 mod commands;
+mod lean_version;
 mod launch;
 mod lsp;
 mod shared;
