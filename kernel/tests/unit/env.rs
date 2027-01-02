@@ -39,6 +39,31 @@ impl Environment {
 mod tests {
     use super::*;
     #[test]
+    fn package_replay_reuses_names_in_both_interners() {
+        for compact in [false, true] {
+            let mut env = Environment::new();
+            if compact {
+                env.enable_compact_name_intern(16);
+            }
+            let prefix = env.str_name(0, "«a");
+            let owner = env.str_name(prefix, "b»");
+            let root = env.str_name(0, "Root");
+            let n = env.names().len();
+            let aux = env.str_name(root, "aux");
+            let index = env.num_name(aux, 7u32.into());
+            let alias = env.str_name(0, "«a».«b»");
+            assert_eq!(env.names()[owner as usize], env.names()[alias as usize]);
+            env.rewind_package_names(n);
+            assert_eq!(env.name_map()[&env.names()[owner as usize]], owner);
+            assert_eq!(env.str_name(0, "Root"), root);
+            assert!(!env.name_map().contains_key("Root.aux"));
+            assert_eq!(env.str_name(root, "other"), aux);
+            assert_eq!(env.str_name(root, "aux"), index);
+            assert_ne!(env.num_name(aux, 7u32.into()), index);
+        }
+    }
+
+    #[test]
     fn declarations_cannot_have_the_anonymous_name() {
         let mut env = Environment::new();
         let error = env

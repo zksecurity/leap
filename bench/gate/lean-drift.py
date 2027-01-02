@@ -21,10 +21,12 @@ Commands:
         1. Every drifting or unresolved item for each (other_ver, target_ver) pair to have a
            reviewed row in bench/gate/lean-drift.tsv matching its Lean digests and item-scoped code
            digest.
-        2. Every non-test Rust file under leap/ whose changes from a foreign-version merge parent
-           were dropped during a cross-version merge in BASE..HEAD (or reverted before HEAD) to
-           have a reviewed `dropped` row in bench/gate/lean-drift.tsv matching the digest of its
-           dropped lines.
+        2. Every non-test Rust file under leap/ or kernel/src/ whose changes from a foreign-version
+           merge parent were dropped during a cross-version merge in BASE..HEAD (or reverted before
+           HEAD) to have a reviewed `dropped` row in bench/gate/lean-drift.tsv matching the digest
+           of its dropped lines. For `kernel/src/`, reviewed rows may record either a version-rule
+           reason or `pending #<issue-or-pr>`, and are only re-flagged when the foreign branch
+           changes that file again.
       Never installs toolchains unless `--install` is passed.
 
 Known limits (a green check does NOT prove zero drift):
@@ -39,7 +41,7 @@ Known limits (a green check does NOT prove zero drift):
   - Builtin options are tracked only when leap references the option name as a string literal; a
     brand-new Lean option leap never names shows up only through the Lean function that reads it.
   - The `dropped` check covers non-test Rust files under `leap/src/`, `leap/lean-rt/src/`,
-    `leap/leap-sys/src/`, and `leap/lean-native/src/` only; `leap/lean-meta/*.lean`, `kernel/`,
+    `leap/leap-sys/src/`, `leap/lean-native/src/`, and `kernel/src/` only; `leap/lean-meta/*.lean`,
     generated files (`views.rs`, `calls.rs`, `overrides.rs`), and everything outside those
     prefixes are not inspected by `dropped`.
 """
@@ -64,6 +66,7 @@ DROPPED_RS_PREFIXES = (
     'leap/lean-rt/src/',
     'leap/leap-sys/src/',
     'leap/lean-native/src/',
+    'kernel/src/',
 )
 DROPPED_EXCLUDED_FILES = {
     VIEWS_RS,
@@ -1062,9 +1065,9 @@ def cross_version_merges(base, head, cwd=None):
 
 
 def compute_dropped(base, head, cwd=None, target=None, merges=None):
-    """Find non-test Rust files under leap/ where a cross-version merge in BASE..HEAD dropped changes
-    from a foreign-version parent (either during conflict resolution / `-s ours` or in a follow-up
-    commit before HEAD).
+    """Find non-test Rust files under leap/ or kernel/src/ where a cross-version merge in BASE..HEAD
+    dropped changes from a foreign-version parent (either during conflict resolution / `-s ours` or
+    in a follow-up commit before HEAD).
 
     Returns sorted list of `(from_v, to_v, path, summary, digest, sample_lines)`.
     """

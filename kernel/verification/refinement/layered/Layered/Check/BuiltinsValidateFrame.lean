@@ -151,7 +151,7 @@ private theorem bind_loop0_priv_ext {self : check.Checker}
     {fps : std.collections.hash.map.HashMap U64 Unit rustc_hash.FxBuildHasher alloc.alloc.Global}
     {keys : std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global}
     {closures : std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global} {spineSearch : nbe.SpineSearch} {retry : Option (nbe.V × nbe.V × U32)}
-    {o1 : Option U32} {b4 : Bool} {fl : Option nbe.Failure} {o2 : Option inductive.Gadgets}
+    {o1 : Option U32} {b4 : Option nbe.ProbeAbort} {fl : Option nbe.Failure} {o2 : Option inductive.Gadgets}
     {lambda : Bool} {first last first1 last1 lo : U32} {t₀ : term.Terms} :
     ∀ (iter : core.iter.adapters.rev.Rev (core.ops.range.Range U32))
       (t : term.Terms) (body : U32) (res : term.Terms × U32),
@@ -210,7 +210,7 @@ private theorem bind_loop1_priv_ext {self : check.Checker}
     {fps : std.collections.hash.map.HashMap U64 Unit rustc_hash.FxBuildHasher alloc.alloc.Global}
     {keys : std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global}
     {closures : std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global} {spineSearch : nbe.SpineSearch} {retry : Option (nbe.V × nbe.V × U32)}
-    {o1 : Option U32} {b4 : Bool} {fl : Option nbe.Failure} {lambda : Bool} {t₀ : term.Terms} :
+    {o1 : Option U32} {b4 : Option nbe.ProbeAbort} {fl : Option nbe.Failure} {lambda : Bool} {t₀ : term.Terms} :
     ∀ (iter : core.iter.adapters.rev.Rev (core.slice.iter.Iter U32))
       (t : term.Terms) (body : U32) (res : term.Terms × U32),
       check.Checker.bind_loop1 self iter t e c s v v1 v2 t1 t2 v3 i b k cf o b1 nativeMode wideInference wideRemaining wanted i1 i2 i3 b2 a b3
@@ -3384,7 +3384,7 @@ theorem store_release_values_restrict_arenas {t₀ t₁ : term.Terms} {ev : env.
   obtain ⟨s1, hs1, h⟩ := bind_eq_ok h
   cases Result.ok_injective h
   obtain ⟨hpost, _, _, _⟩ := store_default_spec hs1
-  have hpost' : StorePostInit { s1 with seed := s.seed, speculative := s.speculative, proof_eta := s.proof_eta, native := hm.1, signatures := hm1.1, generation := s.generation, verdict_known := s.verdict_known } := by
+  have hpost' : StorePostInit { s1 with seed := s.seed, speculative := s.speculative, diverged := s.diverged, proof_eta := s.proof_eta, native := hm.1, signatures := hm1.1, generation := s.generation, verdict_known := s.verdict_known } := by
     cases hpost with
     | mk hcl hemp hvals hspines hsa henvs hfv hlists hnats hsubsts hlocals hlids =>
       exact ⟨by cases hcl; constructor <;> assumption,

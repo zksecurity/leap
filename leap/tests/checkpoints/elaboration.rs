@@ -842,6 +842,11 @@ fn outer_tactic_info_resumes_after_nested_commands() {
 }
 
 #[test]
+fn tactics_run_again_in_the_saved_states_of_several_goals() {
+    check_project(&[("Aeneas", include_str!("../fixtures/saved_states_rerun.lean"))]);
+}
+
+#[test]
 fn focused_tactic_goals_keep_shared_assignments() {
     check_project(&[("Aeneas", include_str!("../fixtures/focused_tactic_assignments.lean"))]);
 }
@@ -3074,4 +3079,10 @@ fn a_macro_that_declines_is_asked_once() {
 #[test]
 fn declarations_of_each_kind_are_stocks() {
     check_project(&[("CompPoly", include_str!("../fixtures/elaboration_cases.lean"))]);
+}
+
+/// `AbstractNestedProofs` does not abstract `Lean.Grind.nestedProof` wrappers, matching stock's `_proof_N` numbering.
+#[test]
+fn grind_nested_proof_not_abstracted() {
+    check_project(&[("Aeneas", include_str!("../fixtures/nested_proof_grind.lean"))]);
 }

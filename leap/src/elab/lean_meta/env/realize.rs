@@ -1163,10 +1163,13 @@ fn isolated_scope<C: Core, T>(rt: &mut Rt<H<C>>, id: usize, query: bool, f: impl
     // The fork shares the caller's term store and so its name table.
     let outer_pending = filter_visible_outer_pending(&core, captured_pending);
     let kinds = rt.elab().k.clone();
-    let mut elab = crate::elab::Elab::with_kinds(core, kinds);
-    elab.module = ctx.module;
-    elab.module_file = ctx.module_file;
-    elab.in_file = in_file;
+    // `isolated_scope` runs a realization or query against an environment rather than a source
+    // file, so `file_text`, `file_lines`, and `project_options` remain empty.
+    let mut elab = crate::elab::Elab::with_kinds(
+        core,
+        kinds,
+        crate::elab::ElabContext { module: ctx.module, main_module: None, module_file: ctx.module_file, in_file },
+    );
     elab.isolated_realization = true;
     elab.m.engine().isolated_outer_pending = outer_pending;
     elab.reset_command_aux_names();
@@ -1198,23 +1201,8 @@ fn isolated_scope<C: Core, T>(rt: &mut Rt<H<C>>, id: usize, query: bool, f: impl
         scopes.next_invocation = scopes.next_invocation.checked_add(1).expect("realization context identities");
         assert!(scopes.next_invocation < BOOTSTRAP_CONTEXT);
         let invocation = std::mem::replace(&mut scopes.invocation, scopes.next_invocation);
-        let mut names = super::super::handles::Handles::default();
-        rt.host.hs.swap_context(&mut names);
-        let fns = rt.host.sync.f;
         let (mvars, lmvars) = (rt.elab().m.num_mvars(), rt.elab().m.num_lmvars());
-        let sync = std::mem::replace(&mut rt.host.sync, super::super::state::Sync::for_isolated_scope(fns, mvars, lmvars));
-        let reducibility = std::mem::take(&mut rt.host.reducibility);
-        let grind = std::mem::take(&mut rt.host.grind_simprocs);
-        let command = std::mem::replace(&mut rt.host.command, false);
-        let forward_depth = std::mem::replace(&mut rt.host.forward_depth, 0);
-        let lean_frames = std::mem::replace(&mut rt.host.lean_frames, 0);
-        let core_state = rt.host.replace_core_state(None);
-        let realizing = std::mem::take(&mut rt.host.realizing);
-        let adds_native = rt.host.adds_native.take();
-        let depth = rt.host.realize_scope.as_ref().map_or(1, |s| s.borrow().depth + 1);
-        let prev_realize_scope = rt.host.realize_scope.replace(Rc::new(std::cell::RefCell::new(
-            super::super::RealizeRunScope { depth, runs: 0, lmvar_counts: Vec::new() },
-        )));
+        let saved_host = super::super::SavedScopeHost::enter(&mut rt.host, mvars, lmvars, super::super::ScopeHostMode::Isolated);
         let mut result = super::super::state::initial(rt, &[]).and_then(|initial| {
             drop(initial);
             f(rt)
@@ -1223,20 +1211,8 @@ fn isolated_scope<C: Core, T>(rt: &mut Rt<H<C>>, id: usize, query: bool, f: impl
         if let Err(e) = super::flush_isolated_pending(rt) && result.is_ok() {
             result = Err(e);
         }
-        rt.host.realize_scope = prev_realize_scope;
         super::super::messages::freeze(rt);
-        rt.host.adds_native = adds_native;
-        rt.host.realizing = realizing;
-        rt.host.replace_core_state(core_state);
-        rt.host.lean_frames = lean_frames;
-        rt.host.forward_depth = forward_depth;
-        rt.host.command = command;
-        rt.host.grind_simprocs = grind;
-        rt.host.reducibility = reducibility;
-        rt.host.sync.end_declaration();
-        rt.host.sync = sync;
-        rt.host.hs.swap_context(&mut names);
-        names.end_declaration();
+        saved_host.exit(&mut rt.host);
         rt.host.exts.realizations.active = active;
         rt.host.exts.realizations.command_scope = command_scope;
         rt.host.exts.realizations.invocation = invocation;
@@ -1282,6 +1258,7 @@ fn isolated_scope<C: Core, T>(rt: &mut Rt<H<C>>, id: usize, query: bool, f: impl
 pub(in crate::elab::lean_meta) fn with_command_context<C: Core, T>(
     rt: &mut Rt<H<C>>,
     frozen_env: Ref<'_>,
+    in_file: bool,
     setup: impl FnOnce(&mut crate::elab::Elab<C>, &mut crate::elab::Elab<C>),
     f: impl FnOnce(&mut Rt<H<C>>) -> R<T>,
     teardown: impl FnOnce(&mut crate::elab::Elab<C>, &mut crate::elab::Elab<C>),
@@ -1296,9 +1273,12 @@ pub(in crate::elab::lean_meta) fn with_command_context<C: Core, T>(
         (rt.elab().m.fork_realization(&body.native), body.realization_barriers.clone())
     };
     let kinds = rt.elab().k.clone();
-    let mut elab = crate::elab::Elab::with_kinds(core, kinds);
-    elab.module = ctx.module;
-    elab.module_file = ctx.module_file;
+    // `setup` below installs any captured source text, line map, and project options.
+    let mut elab = crate::elab::Elab::with_kinds(
+        core,
+        kinds,
+        crate::elab::ElabContext { module: ctx.module, main_module: None, module_file: ctx.module_file, in_file },
+    );
     elab.reset_command_aux_names();
     elab.realization_barriers = barriers;
     elab.begin_command_records();
@@ -1360,35 +1340,15 @@ fn activate_command<C: Core, T>(
     scopes.next_invocation = scopes.next_invocation.checked_add(1).expect("realization context identities");
     assert!(scopes.next_invocation < BOOTSTRAP_CONTEXT);
     let invocation = std::mem::replace(&mut scopes.invocation, scopes.next_invocation);
-    let mut names = super::super::handles::Handles::default();
-    rt.host.hs.swap_context(&mut names);
-    let fns = rt.host.sync.f;
     let (mvars, lmvars) = (rt.elab().m.num_mvars(), rt.elab().m.num_lmvars());
-    let sync = std::mem::replace(&mut rt.host.sync, super::super::state::Sync::for_isolated_scope(fns, mvars, lmvars));
-    let reducibility = std::mem::take(&mut rt.host.reducibility);
-    let grind = std::mem::take(&mut rt.host.grind_simprocs);
-    let command = std::mem::replace(&mut rt.host.command, false);
-    let forward_depth = std::mem::replace(&mut rt.host.forward_depth, 0);
-    let core_state = rt.host.replace_core_state(None);
-    let realizing = std::mem::take(&mut rt.host.realizing);
-    let adds_native = rt.host.adds_native.take();
+    let saved_host = super::super::SavedScopeHost::enter(&mut rt.host, mvars, lmvars, super::super::ScopeHostMode::Command);
     // A native command starts without a Lean metavariable frame.
     // Its first callback establishes the base at that callback's entry,
     // after any intervening native assignments.
     let result = f(rt);
     lean_rt::tasks::finish_scope(rt);
     super::super::messages::freeze(rt);
-    rt.host.adds_native = adds_native;
-    rt.host.realizing = realizing;
-    rt.host.replace_core_state(core_state);
-    rt.host.forward_depth = forward_depth;
-    rt.host.command = command;
-    rt.host.grind_simprocs = grind;
-    rt.host.reducibility = reducibility;
-    rt.host.sync.end_declaration();
-    rt.host.sync = sync;
-    rt.host.hs.swap_context(&mut names);
-    names.end_declaration();
+    saved_host.exit(&mut rt.host);
     rt.host.exts.realizations.active = active;
     rt.host.exts.realizations.command_scope = command_scope;
     rt.host.exts.realizations.invocation = invocation;
@@ -1605,14 +1565,14 @@ pub(super) fn run_in_command_scope<C: Core>(
     let command_state = replace_field(command_state.borrow(), 0, retagged_env);
     let outer_pending = filter_visible_outer_pending(&core, captured_pending);
     let kinds = rt.elab().k.clone();
-    let mut elab = crate::elab::Elab::with_kinds(core, kinds);
-    elab.in_file = true;
+    let mut elab = crate::elab::Elab::with_kinds(
+        core,
+        kinds,
+        crate::elab::ElabContext { module: src_ctx.module, main_module, module_file: is_module, in_file: true },
+    );
     elab.isolated_realization = true;
     elab.owns_command_locals = isolate_locals;
     elab.m.engine().isolated_outer_pending = outer_pending;
-    elab.module = src_ctx.module;
-    elab.main_module = main_module;
-    elab.module_file = is_module;
     elab.file_text = input_str.borrow().as_str().into();
     elab.file_lines = crate::parse::engine::line_starts(&elab.file_text).into();
     elab.reset_command_aux_names();
@@ -1642,38 +1602,8 @@ pub(super) fn run_in_command_scope<C: Core>(
         scopes.next_invocation = scopes.next_invocation.checked_add(1).expect("realization context identities");
         assert!(scopes.next_invocation < BOOTSTRAP_CONTEXT);
         let invocation = std::mem::replace(&mut scopes.invocation, scopes.next_invocation);
-        let mut names = super::super::handles::Handles::default();
-        rt.host.hs.swap_context(&mut names);
-        let fns = rt.host.sync.f;
         let (mvars, lmvars) = (rt.elab().m.num_mvars(), rt.elab().m.num_lmvars());
-        let sync = std::mem::replace(&mut rt.host.sync, super::super::state::Sync::for_isolated_scope(fns, mvars, lmvars));
-        let reducibility = std::mem::take(&mut rt.host.reducibility);
-        let grind = std::mem::take(&mut rt.host.grind_simprocs);
-        let command = std::mem::replace(&mut rt.host.command, false);
-        let lean_frames = std::mem::replace(&mut rt.host.lean_frames, 0);
-        let core_state = rt.host.replace_core_state(None);
-        let realizing = std::mem::take(&mut rt.host.realizing);
-        let adds_native = rt.host.adds_native.take();
-        let scope_frame = rt.host.scope_frame.take();
-        let outer_scopes = std::mem::take(&mut rt.host.outer_scopes);
-        let opened = std::mem::take(&mut rt.host.opened);
-        let open_decls_cache = rt.host.open_decls_cache.take();
-        let section_vars = rt.host.section_vars.take();
-        let forward_depth = std::mem::replace(&mut rt.host.forward_depth, 0);
-        let lean_commands = std::mem::replace(&mut rt.host.lean_commands, 0);
-        let applied_parser_effects = std::mem::take(&mut rt.host.applied_parser_effects);
-        let message_scope = rt.host.message_scope.take();
-        let term_states = std::mem::take(&mut rt.host.term_states);
-        let macro_stacks = std::mem::take(&mut rt.host.macro_stacks);
-        let fresh_marks = std::mem::take(&mut rt.host.fresh_marks);
-        let command_aux = std::mem::replace(&mut rt.host.command_aux, 0);
-        let sync_kernel_refusals = std::mem::take(&mut rt.host.sync_kernel_refusals);
-        let log_at_kernel_refusal = rt.host.log_at_kernel_refusal.take();
-        let info_projection = rt.host.info_projection.take();
-        let info_history = std::mem::take(&mut rt.host.info_history);
-        let info_conv = rt.host.info_conv.take();
-        let expanded_macro_decls = std::mem::take(&mut rt.host.expanded_macro_decls);
-        let source_text = rt.host.source_text.take();
+        let saved_host = super::super::SavedScopeHost::enter(&mut rt.host, mvars, lmvars, super::super::ScopeHostMode::CommandSession);
         let pair = Obj::pair(file_name.clone(), file_map);
         let prev_file_ref = match rt.find_str("Leap.fileRef") {
             Some(func) => match rt.call_objs(func, Vec::new()).and_then(|r| {
@@ -1731,55 +1661,7 @@ pub(super) fn run_in_command_scope<C: Core>(
             view: final_view,
             epoch: final_epoch,
         });
-        rt.host.source_text = source_text;
-        rt.host.expanded_macro_decls = expanded_macro_decls;
-        rt.host.info_conv = info_conv;
-        rt.host.info_history = info_history;
-        rt.host.info_projection = info_projection;
-        rt.host.log_at_kernel_refusal = log_at_kernel_refusal;
-        rt.host.sync_kernel_refusals = sync_kernel_refusals;
-        rt.host.command_aux = command_aux;
-        rt.host.fresh_marks = fresh_marks;
-        rt.host.macro_stacks = macro_stacks;
-        rt.host.term_states = term_states;
-        rt.host.message_scope = message_scope;
-        rt.host.applied_parser_effects = applied_parser_effects;
-        rt.host.lean_commands = lean_commands;
-        rt.host.forward_depth = forward_depth;
-        rt.host.section_vars = section_vars;
-        rt.host.open_decls_cache = open_decls_cache;
-        rt.host.opened = opened;
-        rt.host.outer_scopes = outer_scopes;
-        rt.host.scope_frame = scope_frame;
-        rt.host.adds_native = adds_native;
-        rt.host.realizing = realizing;
-        rt.host.replace_core_state(core_state);
-        rt.host.lean_frames = lean_frames;
-        rt.host.command = command;
-        rt.host.grind_simprocs = grind;
-        rt.host.reducibility = reducibility;
-        rt.host.sync.end_declaration();
-        rt.host.sync = sync;
-        if isolate_locals {
-            rt.host.clear_volatile_caches();
-            rt.host.hs.forget_variable_memos();
-            rt.host.hs.sweep_unused_local_entries();
-            if !rt.tasks.has_pending()
-                && rt.host.suspended_calls.get() == 0
-                && super::super::other_fibers_idle(rt)
-                && rt.host.hs.has_no_open_local_handles(rt.host.elab_ref().m.st_ref())
-            {
-                rt.host.hs.swap_context(&mut names);
-                names.end_declaration();
-                rt.host.hs.forget_variable_conversions();
-            } else {
-                names.end_declaration();
-                rt.elab().m.keep_command_locals();
-            }
-        } else {
-            rt.host.hs.swap_context(&mut names);
-            names.end_declaration();
-        }
+        saved_host.exit_command_session(rt, isolate_locals);
         rt.host.exts.realizations.active = active;
         rt.host.exts.realizations.command_scope = command_scope;
         rt.host.exts.realizations.invocation = invocation;

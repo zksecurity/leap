@@ -167,9 +167,7 @@ impl Observations {
 /// File state belongs to the command's input. A saved environment can
 /// demand the same job from an elaborator with no active source file.
 pub(super) struct File {
-    module: crate::name::Name,
-    module_file: bool,
-    in_file: bool,
+    context: crate::elab::ElabContext,
     text: Arc<str>,
     lines: crate::shared::Shared<Vec<u32>>,
     project_options: crate::shared::Shared<Vec<(String, String)>>,
@@ -179,16 +177,18 @@ pub(super) struct File {
 impl File {
     fn capture(e: &Elab<NativeMeta>) -> Self {
         Self {
-            module: e.module, module_file: e.module_file, in_file: e.in_file,
+            context: crate::elab::ElabContext::of(e),
             text: e.file_text.clone(), lines: e.file_lines.clone(),
             project_options: e.project_options.clone(), kinds: e.k.clone(),
         }
     }
 
+    pub(super) fn context(&self) -> crate::elab::ElabContext {
+        self.context
+    }
+
     pub(super) fn install(&self, e: &mut Elab<NativeMeta>) {
-        e.module = self.module;
-        e.module_file = self.module_file;
-        e.in_file = self.in_file;
+        self.context.apply(e);
         e.reset_command_aux_names();
         e.file_text = self.text.clone();
         e.file_lines = self.lines.clone();
@@ -430,7 +430,7 @@ impl Reader {
         // The small-object free lists are thread-local. Reclaim a finished
         // proof's shared roots in the runtime that allocated them.
         self.released.try_iter().for_each(drop);
-        let mut e = Elab::with_kinds(self.engine.enter(input.environment), self.file.kinds.clone());
+        let mut e = Elab::with_kinds(self.engine.enter(input.environment), self.file.kinds.clone(), self.file.context);
         self.file.install(&mut e);
         let run = || -> Result<Vec<Obj>, String> {
             let values = {
@@ -594,7 +594,7 @@ mod tests {
             super::super::set_source_file(rt, "ProofContext.lean",
                 super::super::persistent_source("import Lean\n")).unwrap();
             let frozen = env::freeze_current(rt, module).unwrap();
-            env::with_command_context(rt, frozen.borrow(), |_, _| {}, |rt| {
+            env::with_command_context(rt, frozen.borrow(), false, |_, _| {}, |rt| {
                 assert!(!rt.elab().in_file);
                 assert_eq!(rt.elab().command_pos, 0);
                 drop(lean_rt::calls::set_command_pos(rt, Obj::<Nat>::small(71), Erased)?);
