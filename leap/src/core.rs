@@ -587,7 +587,7 @@ pub trait Core: 'static {
     fn synthetic_hole(&mut self, name: Name, expected: Option<Expr>) -> R<Expr>;
     fn new_type_mvar(&mut self) -> Expr;
     fn new_lmvar(&mut self) -> Level;
-    fn new_lean_lmvar(&mut self, order: crate::meta::LMVarOrder) -> Level;
+    fn new_lean_lmvar(&mut self, order: crate::meta::LMVarOrder, index: u32) -> Level;
     /// Lean's `hasAssignableMVar`.
     fn has_assignable_mvar(&self, e: Expr) -> bool;
     fn mdecl(&self, m: u32) -> &MVarDecl;
@@ -596,12 +596,22 @@ pub trait Core: 'static {
     fn redeclare_mvar(&mut self, m: u32, ty: Expr, lctx: Ctx, kind: MKind, depth: u32, user_name: Name);
     /// Mark metavariable `m` undeclared (`Meta::undeclare_mvar`).
     fn undeclare_mvar(&mut self, m: u32, name: Name);
-    /// Set `m`'s `MetavarDecl.numScopeArgs` (`Meta::set_num_scope_args`).
-    fn set_num_scope_args(&mut self, m: u32, n: u32);
+    /// `Meta::set_lean_decl`.
+    fn set_lean_decl(&mut self, m: u32, num_scope_args: u32, index: u32);
+    /// `Meta::lean_mvar_made`.
+    fn lean_mvar_made(&mut self, m: u32, name: Name);
+    /// `Meta::lean_lmvar_made`.
+    fn lean_lmvar_made(&mut self, m: u32);
+    /// `Meta::set_user_name_holder`.
+    fn set_user_name_holder(&mut self, name: Name, m: Option<u32>);
+    /// `Meta::redeclare_lean_mvar`.
+    fn redeclare_lean_mvar(&mut self, m: u32, d: crate::meta::MVarDecl);
     /// Declare universe metavariable `m` anew at `depth` (`Meta::redeclare_lmvar`).
-    fn redeclare_lmvar(&mut self, m: u32, depth: u32);
+    fn redeclare_lmvar(&mut self, m: u32, depth: u32, index: u32);
     /// The depth universe metavariable `m` is declared at.
     fn lmvar_depth(&self, m: u32) -> u32;
+    /// Universe metavariable `m`'s declaration as Lean has it (`LMVarDecl::decl`).
+    fn lmvar_decl(&self, m: u32) -> crate::meta::LevelDecl;
     /// The number of metavariables created so far in this declaration (Lean's `mvarCounter`).
     fn num_mvars(&self) -> usize;
     fn num_lmvars(&self) -> usize;
@@ -2093,8 +2103,8 @@ impl Core for Meta {
     fn new_lmvar(&mut self) -> Level {
         Meta::new_lmvar(self)
     }
-    fn new_lean_lmvar(&mut self, order: crate::meta::LMVarOrder) -> Level {
-        Meta::new_lean_lmvar(self, order)
+    fn new_lean_lmvar(&mut self, order: crate::meta::LMVarOrder, index: u32) -> Level {
+        Meta::new_lean_lmvar(self, order, index)
     }
     fn has_assignable_mvar(&self, e: Expr) -> bool {
         Meta::has_assignable_mvar(self, e)
@@ -2111,11 +2121,26 @@ impl Core for Meta {
     fn undeclare_mvar(&mut self, m: u32, name: Name) {
         Meta::undeclare_mvar(self, m, name)
     }
-    fn set_num_scope_args(&mut self, m: u32, n: u32) {
-        Meta::set_num_scope_args(self, m, n)
+    fn set_lean_decl(&mut self, m: u32, num_scope_args: u32, index: u32) {
+        Meta::set_lean_decl(self, m, num_scope_args, index)
     }
-    fn redeclare_lmvar(&mut self, m: u32, depth: u32) {
-        Meta::redeclare_lmvar(self, m, depth)
+    fn lean_mvar_made(&mut self, m: u32, name: Name) {
+        Meta::lean_mvar_made(self, m, name)
+    }
+    fn lean_lmvar_made(&mut self, m: u32) {
+        Meta::lean_lmvar_made(self, m)
+    }
+    fn set_user_name_holder(&mut self, name: Name, m: Option<u32>) {
+        Meta::set_user_name_holder(self, name, m)
+    }
+    fn redeclare_lean_mvar(&mut self, m: u32, d: crate::meta::MVarDecl) {
+        Meta::redeclare_lean_mvar(self, m, d)
+    }
+    fn redeclare_lmvar(&mut self, m: u32, depth: u32, index: u32) {
+        Meta::redeclare_lmvar(self, m, depth, index)
+    }
+    fn lmvar_decl(&self, m: u32) -> crate::meta::LevelDecl {
+        self.lmvars[m as usize].decl()
     }
     fn lmvar_depth(&self, m: u32) -> u32 {
         self.lmvars[m as usize].depth

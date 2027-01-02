@@ -569,7 +569,6 @@ fn abstract_go<C: Core>(
     if !ctx.any_fvar_alt
         && let Some((k, _)) = er.external_word()
         && k & 0xff == super::handles::K_EXPR
-        && !rt.host.hs.has_rebound_names()
     {
         let native = crate::expr::Expr((k >> 32) as u32);
         if ctx.need_mask & (1 << 41) == 0 || !rt.elab().m.st_ref().ex.has_mvar(native) {
@@ -3104,9 +3103,6 @@ fn native_covers_mctx_bounded<C: Core>(
     use crate::expr::E as EN;
     if root_bound == u64::MAX && e_assign_empty && d_assign_empty && l_assign_empty {
         return true;
-    }
-    if rt.host.hs.has_rebound_names() {
-        return false;
     }
     if let Some(mc) = memo.as_deref() {
         let covered = if root_bound == u64::MAX {

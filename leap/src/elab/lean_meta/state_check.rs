@@ -132,7 +132,7 @@ impl<P: Clone> Check<'_, P> {
         ensure(d.depth().to_machine::<u32>() == Some(decl.depth), || "its depth".into())?;
         ensure(num_scope_args(d).ok() == Some(decl.num_scope_args), || "its scope arguments".into())?;
         let index = d.index_().to_machine::<usize>();
-        ensure(index.is_some() && index == rt.host.sync.expr_indices.get(i), || format!("its index {index:?}"))?;
+        ensure(index.is_some() && index == rt.host.sync.expr_indices.index(i, decl.index), || format!("its index {index:?}"))?;
         ensure(index < context.mvar_counter().to_machine::<usize>(), || "its index is past the counter".into())?;
         self.locals(rt, d.lctx(), decl.lctx)?;
         same_term(rt, d.type_(), decl.ty, decl.lctx, "its type")?;
@@ -166,9 +166,10 @@ impl<P: Clone> Check<'_, P> {
         let id = id.borrow();
         ensure(rt.host.hs.known_mvar(id, true) == Some(i), || "its Lean name is another's".into())?;
         let d = id_value(context.l_decls(), id).ok_or("declared, but not in the map")?.erase();
+        let lean = rt.elab().m.lmvar_decl(i).index;
         ensure(trapped(nat_field(d, 0))?.to_machine::<u32>() == Some(rt.elab().m.lmvar_depth(i)), || "its depth".into())?;
         let index = trapped(nat_field(d, 1))?.to_machine::<usize>();
-        ensure(index.is_some() && index == rt.host.sync.level_indices.get(i), || format!("its index {index:?}"))?;
+        ensure(index.is_some() && index == rt.host.sync.level_indices.index(i, lean), || format!("its index {index:?}"))?;
         ensure(index < context.lmvar_counter().to_machine::<usize>(), || "its index is past the counter".into())?;
         let known = match id_value(context.l_assignment(), id) {
             None => None,

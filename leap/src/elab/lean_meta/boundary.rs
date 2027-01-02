@@ -3829,7 +3829,10 @@ fn binding_of<C: Core>(rt: &mut Rt<H<C>>, xs: Ref<'_, Array<lean::Expr>>, e: Obj
         let first = entered_try!(rt, old, ngen.idx().small().map_or_else(|| trap("name generator index out of range"), Ok));
         for i in before..after {
             let name = Obj::<lean::Name>::num(ngen.name_prefix().to_owned(), Obj::<Nat>::small(first + i - before));
-            rt.host.hs.binding_mvar_name(i as u32, name);
+            if rt.host.hs.binding_mvar_name(i as u32, name.clone()) {
+                let shown = super::syntax::native_name_ref(&mut rt.host, name.borrow());
+                rt.elab().m.lean_mvar_made(i as u32, shown);
+            }
         }
         drop(core);
         entered_try!(rt, old, advance_ngen(rt, m.csref, (after - before) as u64));
@@ -3904,7 +3907,7 @@ fn mk_app_m_of<C: Core>(rt: &mut Rt<H<C>>, head: AppHead<'_>, lean_xs: Ref<'_, A
             // Outer variables are read-only at a new depth. Extend the caller's persistent
             // context with the builder's private bindings only for the throwing action.
             ctx.variables.exprs.retain(|(_, d, _, _)| d.depth >= ctx.variables.depth);
-            ctx.variables.levels.retain(|(_, depth, _)| *depth >= ctx.variables.depth);
+            ctx.variables.levels.retain(|(_, decl, _)| decl.depth >= ctx.variables.depth);
             // Normal write-back numbers the private variables without exporting them.
             let caller = leave(rt, old, &[])?;
             let base = m.sref.with_value(rt, |st| st.mctx().to_owned());

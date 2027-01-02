@@ -2,7 +2,7 @@
 use crate::core::Core;
 use crate::expr::{E, Expr};
 use crate::level::{LNode, Level};
-use super::{Ctx, Delayed, MVarDecl, Meta, diagnostic_state::{Bindings, History as VersionHistory, Indexed, Variable, Version}};
+use super::{Ctx, Delayed, LevelDecl, MVarDecl, Meta, diagnostic_state::{Bindings, History as VersionHistory, Indexed, Variable, Version}};
 pub(crate) use super::diagnostic_state::Variable as Reference;
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
@@ -360,8 +360,8 @@ impl Reached {
 
     /// Take in the binding of universe metavariable `i`, and what it mentions.
     fn read_level(&mut self, i: u32, m: &Meta, indexed: &Indexed<'_>, dependencies: &mut Dependencies, changes: &mut Changes) {
-        let (depth, value) = indexed.level(m, i);
-        let binding = LevelBinding { depth, value };
+        let (decl, value) = indexed.level(m, i);
+        let binding = LevelBinding { depth: decl.depth, value };
         if self.levels.get(&i) == Some(&binding) { return; }
         if let Some(l) = value { self.walk.extend(dependencies.level(m, l)); }
         changes.levels.push((i, self.levels.insert(i, binding)));
@@ -512,8 +512,8 @@ impl Dependencies {
 
 /// A metavariable: its ID, declaration, assignment and delayed assignment.
 pub(crate) type ExprVariable = (u32, MVarDecl, Option<Expr>, Option<Delayed>);
-/// A universe metavariable: its ID, depth and assignment.
-pub(crate) type LevelVariable = (u32, u32, Option<Level>);
+/// A universe metavariable: its ID, declaration and assignment.
+pub(crate) type LevelVariable = (u32, LevelDecl, Option<Level>);
 
 #[derive(Default, PartialEq, Eq)]
 pub(crate) struct Metavariables {
@@ -532,9 +532,9 @@ impl Metavariables {
             (i, decl, value, delayed)
         }).collect();
         let mut levels: Vec<_> = levels.into_iter().map(|i| {
-            let depth = bindings.level_depths.remove(&i).unwrap_or_else(|| m.lmvar_depth(i));
+            let decl = bindings.level_decls.remove(&i).unwrap_or_else(|| m.lmvar_decl(i));
             let value = bindings.level_assignments.remove(&i).unwrap_or_else(|| m.lassignment(i));
-            (i, depth, value)
+            (i, decl, value)
         }).collect();
         exprs.sort_unstable_by_key(|d| d.0);
         levels.sort_unstable_by_key(|d| d.0);

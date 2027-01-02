@@ -5673,7 +5673,7 @@ fn bundled_programs_lake_configs_hit_on_cold_build_and_first_rebuild() {
         String::from_utf8_lossy(&bundle_out.stderr),
     );
 
-    // Every bundled `programs/lake-config` trace must carry `leap-<resolver_key>`.
+    // Every bundled `programs/lake-config` trace must carry `leap-<version>-<resolver_key>`, of the Lean patch that bundled it.
     let resolver_keys: Vec<String> = fs::read_dir(programs.join("resolver"))
         .unwrap()
         .filter_map(|e| e.ok())
@@ -5683,7 +5683,7 @@ fn bundled_programs_lake_configs_hit_on_cold_build_and_first_rebuild() {
     assert_eq!(resolver_keys.len(), 1, "expected one bundled resolver key: {resolver_keys:?}");
     let resolver_key = &resolver_keys[0];
     assert_eq!(resolver_key.len(), 32, "resolver key must be 32-hex: {resolver_key}");
-    let expected_hash = format!("leap-{resolver_key}");
+    let expected_hash = format!("leap-{}-{resolver_key}", lean_rt::patches::base().version);
 
     let lake_cfg_key = |bytes: &[u8]| -> String {
         let h = blake3::Hasher::new()
@@ -6175,6 +6175,306 @@ def main : IO Unit := do\n\
     assert!(find_image(64).is_some(), "recovery under run_main should publish a clean 64-module image");
     let out_rec2 = run_bin(".lake/build/bin/loader_app");
     assert_eq!(String::from_utf8_lossy(&out_rec2.stdout).trim(), "63 true true");
+}
+
+/// Repeated edits to a small local dependency skip writing a new dependency `kernel.image`,
+/// live-replay the layered dependency suffix on subsequent workspace edits, and still reject
+/// an invalid proof in the kernel.
+#[test]
+fn incremental_dependency_edits_skip_kernel_image_and_still_kernel_check() {
+    use std::fs;
+    use std::os::unix::process::CommandExt;
+
+    let project = Project::temporary("DepEditSkipImg");
+    let dir = &project.0;
+    let write = |path: &str, body: &str| fs::write(dir.join(path), body).unwrap();
+    fs::create_dir_all(dir.join("dep/Lib")).unwrap();
+    write("lean-toolchain", include_str!("../../lean-meta/lean-toolchain"));
+    write(
+        "lakefile.toml",
+        "name = \"App\"\n\
+[[require]]\nname = \"lib\"\npath = \"dep\"\n\
+[[lean_lib]]\nname = \"Main\"\n",
+    );
+    write("dep/lakefile.toml", "name = \"lib\"\n[[lean_lib]]\nname = \"Lib\"\n");
+
+    let mut leaf_imports = String::new();
+    for i in 0..9 {
+        write(&format!("dep/Lib/M{i}.lean"), &format!("def m{i} : Nat := {i}\n"));
+        leaf_imports.push_str(&format!("import Lib.M{i}\n"));
+    }
+    write("dep/Lib/M9.lean", &format!("{leaf_imports}def m9 : Nat := m0 + m8 + 1\n"));
+    write("Main.lean", "import Lib.M9\ndef answer : Nat := m9 + 1\n");
+
+    let run_leap_raw = |args: &[&str]| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_leap-elab"));
+        cmd.arg0("leap").args(args).current_dir(dir)
+            .env("HOME", dir).env("LEAP_TOOLCHAIN", toolchain_set()).env("LEAP_NATIVE", "off")
+            .env_remove("LEAP_BUILD_CACHE").env_remove("LEAP_RUN_CACHE_DIR")
+            .env("LEAP_LOG_STARTUP", "1").env("LEAP_NO_INSTR", "1");
+        run_fixture_command(&mut cmd)
+    };
+    let run_leap = |args: &[&str]| {
+        let output = run_leap_raw(args);
+        assert!(
+            output.status.success(),
+            "leap {:?} failed:\nstdout:\n{}\nstderr:\n{}",
+            args,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output
+    };
+    let cache = dir.join(".cache/leap");
+    let toolchain = fs::read_to_string(toolchain_set().join("modules.txt")).unwrap().lines().count();
+    let count_images = || {
+        fs::read_dir(cache.join("snapshots"))
+            .map(|rd| {
+                rd.flatten()
+                    .filter(|e| e.path().join("kernel.image").is_file())
+                    .count()
+            })
+            .unwrap_or(0)
+    };
+    let count_dep_images = || {
+        fs::read_dir(cache.join("snapshots"))
+            .map(|rd| {
+                rd.flatten()
+                    .filter(|e| {
+                        let p = e.path();
+                        p.join("kernel.image").is_file()
+                            && fs::metadata(p.join("sections.bin"))
+                                .is_ok_and(|m| m.len() > 36 * toolchain as u64)
+                    })
+                    .count()
+            })
+            .unwrap_or(0)
+    };
+
+    // Cold build creates the initial 10-module dependency kernel image (plus any toolchain image).
+    run_leap(&["build", "--offline", "--no-olean", "-j", "2", "Main"]);
+    let images_after_cold = count_images();
+    assert_eq!(count_dep_images(), 1, "cold build should publish one dependency kernel image");
+
+    // Three consecutive edits to the local dependency skip rewriting `kernel.image`.
+    for v in 2..=4 {
+        write("dep/Lib/M9.lean", &format!("{leaf_imports}def m9 : Nat := m0 + m8 + {v}\n"));
+        run_leap(&["build", "--offline", "--no-olean", "-j", "2", "Main"]);
+        assert_eq!(
+            count_images(),
+            images_after_cold,
+            "incremental dependency edit #{v} must not write a new kernel.image"
+        );
+    }
+
+    // A subsequent workspace edit live-replays the 10-module layered dependency suffix in memory.
+    // Verify the kernel sees the updated `m9 = 12` (not the cold image's stale `m9 = 9`) via
+    // `addDecl`: `m9 = 9` with `Eq.refl` must be rejected by the kernel, while `m9 = 12` succeeds.
+    let main_check_m9 = |expected: u32, name: &str| {
+        format!(
+            "import Lib.M9\n\
+import Lean\n\
+open Lean Elab Command\n\
+elab \"#check_m9\" : command => do\n\
+  let d := Declaration.thmDecl {{\n\
+    name := `{name}\n\
+    levelParams := []\n\
+    type := mkApp3 (mkConst ``Eq [Level.succ .zero]) (mkConst ``Nat) (mkConst `m9) (mkNatLit {expected})\n\
+    value := mkApp2 (mkConst ``Eq.refl [Level.succ .zero]) (mkConst ``Nat) (mkConst `m9)\n\
+  }}\n\
+  liftCoreM <| addDecl d\n\
+#check_m9\n\
+def answer : Nat := m9 + 2\n"
+        )
+    };
+    write("Main.lean", &main_check_m9(9, "staleM9"));
+    let stale = run_leap_raw(&["build", "--offline", "--no-olean", "-j", "2", "Main"]);
+    assert!(!stale.status.success(), "stale m9 = 9 proof must fail in the kernel");
+    let stale_out = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&stale.stdout),
+        String::from_utf8_lossy(&stale.stderr)
+    );
+    assert!(
+        stale_out.contains("(kernel)"),
+        "expected kernel rejection for stale m9 = 9, got:\n{stale_out}"
+    );
+    let stale_log = fs::read_to_string(dir.join(".lake/leap/build.log")).unwrap();
+    assert!(
+        stale_log.contains("kernel.image: live-replayed 10 modules over"),
+        "expected layered dependency live replay in build.log:\n{stale_log}"
+    );
+
+    write("Main.lean", &main_check_m9(12, "freshM9"));
+    run_leap(&["build", "--offline", "--no-olean", "-j", "2", "Main"]);
+    let build_log = fs::read_to_string(dir.join(".lake/leap/build.log")).unwrap();
+    assert!(
+        build_log.contains("kernel.image: live-replayed 10 modules over"),
+        "expected layered dependency live replay in build.log:\n{build_log}"
+    );
+    assert_eq!(
+        count_images(),
+        images_after_cold,
+        "workspace edit over live-replayed dependency suffix must not write a new kernel.image"
+    );
+    assert!(
+        !dir.join(".lake/leap/ready.pid").exists(),
+        "10-module dependency (< 16) must not spawn background image warming"
+    );
+
+    // An edit that adds a kernel-rejected false proof in the dependency must still fail in the kernel.
+    write(
+        "dep/Lib/M9.lean",
+        &format!(
+            "{leaf_imports}import Lean\n\
+open Lean Elab Command\n\
+elab \"#add_bad\" : command => do\n\
+  let d := Declaration.thmDecl {{\n\
+    name := `badDepProof\n\
+    levelParams := []\n\
+    type := mkConst ``False\n\
+    value := mkConst ``True.intro\n\
+  }}\n\
+  liftCoreM <| addDecl d\n\
+#add_bad\n\
+def m9 : Nat := m0 + m8 + 5\n"
+        ),
+    );
+    let bad = run_leap_raw(&["build", "--offline", "--no-olean", "-j", "2", "Main"]);
+    assert!(!bad.status.success(), "false proof in local dependency must fail the build");
+    let combined = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&bad.stdout),
+        String::from_utf8_lossy(&bad.stderr)
+    );
+    assert!(
+        combined.contains("(kernel) declaration type mismatch"),
+        "expected kernel rejection diagnostic, got:\n{combined}"
+    );
+
+    // Restoring a valid dependency recovers cleanly without writing a new kernel image, and the
+    // kernel accepts the updated `m9 = 14` value.
+    write("dep/Lib/M9.lean", &format!("{leaf_imports}def m9 : Nat := m0 + m8 + 6\n"));
+    write("Main.lean", &main_check_m9(14, "recoveredM9"));
+    run_leap(&["build", "--offline", "--no-olean", "-j", "2", "Main"]);
+    assert_eq!(
+        count_images(),
+        images_after_cold,
+        "recovery edit must still avoid writing a redundant kernel.image"
+    );
+}
+
+/// A workspace edit over a live-replayed dependency suffix of at least `MIN_WS_KERNEL_IMAGE_MODULES`
+/// (16) modules warms the dependency set's exact `kernel.image` in the background (`image_in_background`)
+/// so subsequent workspace builds map the cached image with no live replay.
+#[test]
+fn workspace_edit_warms_large_dependency_kernel_image_in_background() {
+    use std::fs;
+    use std::os::unix::process::CommandExt;
+    use std::time::{Duration, Instant};
+
+    let project = Project::temporary("DepEditBgWarm");
+    let dir = &project.0;
+    let write = |path: &str, body: &str| fs::write(dir.join(path), body).unwrap();
+    fs::create_dir_all(dir.join("dep/Lib")).unwrap();
+    write("lean-toolchain", include_str!("../../lean-meta/lean-toolchain"));
+    write(
+        "lakefile.toml",
+        "name = \"App\"\n\
+[[require]]\nname = \"lib\"\npath = \"dep\"\n\
+[[lean_lib]]\nname = \"Main\"\n",
+    );
+    write("dep/lakefile.toml", "name = \"lib\"\n[[lean_lib]]\nname = \"Lib\"\n");
+
+    let mut leaf_imports = String::new();
+    for i in 0..15 {
+        write(&format!("dep/Lib/M{i}.lean"), &format!("def m{i} : Nat := {i}\n"));
+        leaf_imports.push_str(&format!("import Lib.M{i}\n"));
+    }
+    write("dep/Lib/M15.lean", &format!("{leaf_imports}def m15 : Nat := m0 + m14 + 1\n"));
+    write("Main.lean", "import Lib.M15\ndef answer : Nat := m15 + 1\n");
+
+    let run_leap = |args: &[&str]| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_leap-elab"));
+        cmd.arg0("leap").args(args).current_dir(dir)
+            .env("HOME", dir).env("LEAP_TOOLCHAIN", toolchain_set()).env("LEAP_NATIVE", "off")
+            .env_remove("LEAP_BUILD_CACHE").env_remove("LEAP_RUN_CACHE_DIR")
+            .env("LEAP_LOG_STARTUP", "1").env("LEAP_NO_INSTR", "1");
+        let output = run_fixture_command(&mut cmd);
+        assert!(
+            output.status.success(),
+            "leap {:?} failed:\nstdout:\n{}\nstderr:\n{}",
+            args,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output
+    };
+    let cache = dir.join(".cache/leap");
+    let count_images = || {
+        fs::read_dir(cache.join("snapshots"))
+            .map(|rd| {
+                rd.flatten()
+                    .filter(|e| e.path().join("kernel.image").is_file())
+                    .count()
+            })
+            .unwrap_or(0)
+    };
+    let ready_running = || {
+        let Ok(text) = fs::read_to_string(dir.join(".lake/leap/ready.pid")) else {
+            return false;
+        };
+        let pid = text.trim();
+        !pid.is_empty()
+            && Command::new("kill")
+                .args(["-0", pid])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success())
+    };
+
+    // 1. Cold build publishes the initial 16-module dependency kernel image.
+    run_leap(&["build", "--offline", "--no-olean", "-j", "2", "Main"]);
+    let images_after_cold = count_images();
+
+    // 2. Editing one dependency module skips rewriting `kernel.image` and does not start warming.
+    write("dep/Lib/M15.lean", &format!("{leaf_imports}def m15 : Nat := m0 + m14 + 2\n"));
+    run_leap(&["build", "--offline", "--no-olean", "-j", "2", "Main"]);
+    assert_eq!(count_images(), images_after_cold, "dependency edit must not write a new kernel.image");
+    assert!(!dir.join(".lake/leap/ready.pid").exists(), "dependency edit must not start background image warming");
+
+    // 3. First workspace edit live-replays the 16-module suffix and triggers `image_in_background`.
+    write("Main.lean", "import Lib.M15\ndef answer : Nat := m15 + 2\n");
+    run_leap(&["build", "--offline", "--no-olean", "-j", "2", "Main"]);
+    let first_ws_log = fs::read_to_string(dir.join(".lake/leap/build.log")).unwrap();
+    assert!(
+        first_ws_log.contains("kernel.image: live-replayed 16 modules over"),
+        "expected first workspace edit to live-replay 16 modules:\n{first_ws_log}"
+    );
+
+    // 4. Wait for the background `leap cache ready --image` job to publish the exact image and exit.
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while count_images() <= images_after_cold || ready_running() {
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for background dependency kernel.image (images={}, after_cold={}, ready_running={})",
+            count_images(),
+            images_after_cold,
+            ready_running()
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(count_images(), images_after_cold + 1, "background warming should publish the exact dependency image");
+
+    // 5. Next workspace edit maps the warmed exact image directly without live replay.
+    write("Main.lean", "import Lib.M15\ndef answer : Nat := m15 + 3\n");
+    run_leap(&["build", "--offline", "--no-olean", "-j", "2", "Main"]);
+    let next_ws_log = fs::read_to_string(dir.join(".lake/leap/build.log")).unwrap();
+    assert!(
+        !next_ws_log.contains("live-replayed"),
+        "workspace edit after background warming must map exact kernel.image without live replay:\n{next_ws_log}"
+    );
 }
 
 /// Interactive LSP queries (`plainGoal`, `getInteractiveGoals`, `hover`, `completion`) must answer

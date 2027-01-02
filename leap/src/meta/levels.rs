@@ -332,8 +332,8 @@ mod tests {
         let names = &mut m.st.names;
         let uniq = names.of("_uniq");
         let (u_name, v_name) = (names.num(uniq, 3), names.num(uniq, 5));
-        let v = m.new_lean_lmvar(crate::meta::LMVarOrder { created_after: 0, lean_name: v_name });
-        let u = m.new_lean_lmvar(crate::meta::LMVarOrder { created_after: 0, lean_name: u_name });
+        let v = m.new_lean_lmvar(crate::meta::LMVarOrder { created_after: 0, lean_name: v_name }, 0);
+        let u = m.new_lean_lmvar(crate::meta::LMVarOrder { created_after: 0, lean_name: u_name }, 0);
         let (u1, v1) = (m.st.lv.succ(u), m.st.lv.succ(v));
         let max = m.st.lv.max_raw(v1, u1);
         let normal = m.normalize_level(max);

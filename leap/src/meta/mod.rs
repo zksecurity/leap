@@ -762,6 +762,9 @@ impl LazyMVarTys {
     }
 }
 
+/// The index of a declaration that the engine made: the meta layer numbers it when Lean code sees it.
+pub const NO_INDEX: u32 = u32::MAX;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MVarDecl {
     pub ty: Expr,
@@ -770,6 +773,8 @@ pub struct MVarDecl {
     pub depth: u32,
     pub user_name: Name,
     pub num_scope_args: u32,
+    /// `MetavarDecl.index`, for a declaration that Lean made (`NO_INDEX` otherwise).
+    pub index: u32,
     /// An instance argument of an instance being tried: assignments must keep its type up to instances
     /// transparency (Lean's `markInstanceTyped`).
     pub instance_typed: bool,
@@ -1187,7 +1192,20 @@ pub struct Delayed {
 #[derive(Clone, Copy, Debug)]
 pub struct LMVarDecl {
     pub depth: u32,
+    /// `LevelMetavarDecl.index`, for a declaration that Lean made (`NO_INDEX` otherwise).
+    pub index: u32,
     pub order: LMVarOrder,
+}
+
+/// A universe metavariable's declaration as Lean has it, `{ depth, index }` (`LMVarDecl`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct LevelDecl {
+    pub depth: u32,
+    pub index: u32,
+}
+
+impl LMVarDecl {
+    pub fn decl(&self) -> LevelDecl { LevelDecl { depth: self.depth, index: self.index } }
 }
 
 /// Where a universe metavariable stands in the order of Lean's metavariable names, which `Level.normLt` sorts them by:
@@ -1224,7 +1242,8 @@ enum Undo {
     Reassign(u32, Expr, bool, bool),
     LReassign(u32, Level),
     Redeclare(u32, Box<MVarDecl>),
-    LRedeclare(u32, u32),
+    /// The depth and the index.
+    LRedeclare(u32, u32, u32),
     /// The let variable newly recorded by zeta-delta tracking.
     Zeta(u64, u32),
 }
@@ -1397,7 +1416,7 @@ enum SnapEntry {
     UserName(u32, Name),
     Reassign(u32, Expr, bool, bool),
     Redeclare(u32, Box<MVarDecl>),
-    LRedeclare(u32, u32),
+    LRedeclare(u32, u32, u32),
     Zeta(u64, u32),
 }
 
@@ -3807,7 +3826,7 @@ impl Meta {
 
     pub fn new_mvar_in(&mut self, ty: Expr, lctx: Ctx, kind: MKind, user_name: Name) -> Expr {
         let id = self.mvars.len() as u32;
-        self.mvars.push(MVarDecl { ty, lctx, kind, depth: self.depth, user_name, num_scope_args: 0, instance_typed: false });
+        self.mvars.push(MVarDecl { ty, lctx, kind, depth: self.depth, user_name, num_scope_args: 0, index: NO_INDEX, instance_typed: false });
         if lctx != UNDECLARED && !user_name.is_anon() {
             self.user_names.insert(user_name, id);
         }
@@ -3872,22 +3891,22 @@ impl Meta {
     /// (`redeclare_lmvar`).
     pub fn undeclared_lmvar(&mut self, order: LMVarOrder) -> Level {
         let id = self.lmvars.len() as u32;
-        self.lmvars.push(LMVarDecl { depth: u32::MAX, order });
+        self.lmvars.push(LMVarDecl { depth: u32::MAX, index: NO_INDEX, order });
         self.lassign.declare();
         self.lassign_epoch.push(0);
         self.st.lv.mvar(id)
     }
     /// A universe metavariable Lean code made, at the current depth.
-    pub fn new_lean_lmvar(&mut self, order: LMVarOrder) -> Level {
+    pub fn new_lean_lmvar(&mut self, order: LMVarOrder, index: u32) -> Level {
         let id = self.lmvars.len() as u32;
-        self.lmvars.push(LMVarDecl { depth: self.depth, order });
+        self.lmvars.push(LMVarDecl { depth: self.depth, index, order });
         self.lassign.declare();
         self.lassign_epoch.push(0);
         self.st.lv.mvar(id)
     }
     pub fn new_lmvar(&mut self) -> Level {
         let id = self.lmvars.len() as u32;
-        self.lmvars.push(LMVarDecl { depth: self.depth, order: LMVarOrder { created_after: id, lean_name: Name::ANON } });
+        self.lmvars.push(LMVarDecl { depth: self.depth, index: NO_INDEX, order: LMVarOrder { created_after: id, lean_name: Name::ANON } });
         self.lassign.declare();
         self.lassign_epoch.push(0);
         self.st.lv.mvar(id)
@@ -4202,27 +4221,60 @@ impl Meta {
             self.user_names.insert(name, m);
         }
     }
-    /// Declare universe metavariable `m` anew at `depth` (where it is assignable).
-    pub fn redeclare_lmvar(&mut self, m: u32, depth: u32) {
-        let old = std::mem::replace(&mut self.lmvars[m as usize].depth, depth);
-        self.push_trail(Undo::LRedeclare(m, old), true);
+    /// Declare universe metavariable `m` anew at `depth` (where it is assignable) with Lean's `index`.
+    pub fn redeclare_lmvar(&mut self, m: u32, depth: u32, index: u32) {
+        let d = &mut self.lmvars[m as usize];
+        let old = (std::mem::replace(&mut d.depth, depth), std::mem::replace(&mut d.index, index));
+        self.push_trail(Undo::LRedeclare(m, old.0, old.1), true);
         self.assign_epoch += 1;
         self.lassign_epoch[m as usize] = self.assign_epoch;
         self.last_lassign_change = self.imv_epoch();
         self.undo_epoch += 1;
         self.mark_l(m);
     }
-    /// Declare metavariable `m` anew, as Lean code that declares its name again does: its type, context, kind, depth
-    /// and user name are the new declaration's.
+    /// Declare metavariable `m` anew: its type, context, kind, depth and user name are the new declaration's.
     pub fn redeclare_mvar(&mut self, m: u32, ty: Expr, lctx: Ctx, kind: MKind, depth: u32, user_name: Name) {
         let d = MVarDecl { ty, lctx, kind, depth, user_name, ..self.mvars[m as usize].clone() };
         self.redeclare_mvar_decl(m, d);
     }
+    /// Declare metavariable `m` as `d`, the declaration that Lean code made of its name.
+    pub fn redeclare_lean_mvar(&mut self, m: u32, d: MVarDecl) {
+        if self.mvars[m as usize] != d { self.redeclare_mvar_decl(m, d); }
+    }
+    /// Give `m`, which was just made for a declaration of Lean's, that one's `numScopeArgs` and index.
+    pub fn set_lean_decl(&mut self, m: u32, num_scope_args: u32, index: u32) {
+        let d = &mut self.mvars[m as usize];
+        (d.num_scope_args, d.index) = (num_scope_args, index);
+    }
+    /// `m` was just made for a name of Lean's, `name`: going back to before undeclares it, as its name goes on meaning it.
+    /// No term mentioned it yet, so the state's answers stay.
+    pub fn lean_mvar_made(&mut self, m: u32, name: Name) {
+        let before = self.undeclared(m, name);
+        self.push_trail(Undo::Redeclare(m, Box::new(before)), false);
+    }
+    /// `lean_mvar_made` of universe metavariable `m`.
+    pub fn lean_lmvar_made(&mut self, m: u32) {
+        self.push_trail(Undo::LRedeclare(m, u32::MAX, NO_INDEX), false);
+    }
+    /// The user-name table's entry of `name`: metavariable `m`, or none.
+    pub fn set_user_name_holder(&mut self, name: Name, m: Option<u32>) {
+        let holder = self.find_user_mvar(name);
+        if holder == m { return; }
+        // The trail has every change of what a name of an earlier state means (`grew_since`).
+        if let Some(i) = m.or(holder) { self.push_trail(Undo::UserName(i, self.mvars[i as usize].user_name), false); }
+        match m {
+            Some(m) => { self.user_names.insert(name, m); }
+            None => { self.user_names.remove(&name); }
+        }
+    }
+    fn undeclared(&mut self, m: u32, name: Name) -> MVarDecl {
+        let ty = self.st.mvar(m);
+        MVarDecl { ty, lctx: UNDECLARED, kind: MKind::Natural, depth: u32::MAX, user_name: name, num_scope_args: 0, index: NO_INDEX, instance_typed: false }
+    }
     /// Mark `m` undeclared (matching `undeclared_mvar`: own type, `UNDECLARED` local context, depth `u32::MAX`),
     /// preserving the previous declaration and `user_names` entry on rollback.
     pub fn undeclare_mvar(&mut self, m: u32, name: Name) {
-        let ty = self.st.mvar(m);
-        let d = MVarDecl { ty, lctx: UNDECLARED, kind: MKind::Natural, depth: u32::MAX, user_name: name, num_scope_args: 0, instance_typed: false };
+        let d = self.undeclared(m, name);
         self.redeclare_mvar_decl(m, d);
     }
     fn redeclare_mvar_decl(&mut self, m: u32, d: MVarDecl) {
@@ -4236,19 +4288,6 @@ impl Meta {
                 self.user_names.insert(user_name, m);
             }
         }
-        self.push_trail(Undo::Redeclare(m, Box::new(old)), true);
-        self.assign_epoch += 1;
-        self.massign_epoch[m as usize] = self.assign_epoch;
-        self.undo_epoch += 1;
-        self.mark_m(m);
-    }
-    /// Set `m`'s `MetavarDecl.numScopeArgs`, as a declaration Lean made carries it.
-    pub fn set_num_scope_args(&mut self, m: u32, n: u32) {
-        if self.mvars[m as usize].num_scope_args == n {
-            return;
-        }
-        let old = self.mvars[m as usize].clone();
-        self.mvars[m as usize].num_scope_args = n;
         self.push_trail(Undo::Redeclare(m, Box::new(old)), true);
         self.assign_epoch += 1;
         self.massign_epoch[m as usize] = self.assign_epoch;
@@ -4352,7 +4391,7 @@ impl Meta {
             Undo::Assign(_) | Undo::Zeta(..) | Undo::Delayed(_, None) | Undo::LAssign(_, None) => true,
             Undo::SetAssignment(m, _, _) | Undo::Delayed(m, Some(_)) | Undo::Kind(m, _) | Undo::UserName(m, _)
             | Undo::Reassign(m, _, _, _) | Undo::Redeclare(m, _) => m >= s.mvars,
-            Undo::LAssign(m, Some(_)) | Undo::LReassign(m, _) | Undo::LRedeclare(m, _) => m >= s.lmvars,
+            Undo::LAssign(m, Some(_)) | Undo::LReassign(m, _) | Undo::LRedeclare(m, _, _) => m >= s.lmvars,
         })
     }
     /// The lowest point the trail went down to since `(undo_epoch, trail_len)`.
@@ -4753,8 +4792,9 @@ impl Meta {
                     self.massign_epoch[m as usize] = self.assign_epoch;
                     self.mark_m(m);
                 }
-                Undo::LRedeclare(m, depth) => {
-                    self.lmvars[m as usize].depth = depth;
+                Undo::LRedeclare(m, depth, index) => {
+                    let d = &mut self.lmvars[m as usize];
+                    (d.depth, d.index) = (depth, index);
                     self.lassign_epoch[m as usize] = self.assign_epoch;
                     self.last_lassign_change = self.imv_epoch();
                     self.mark_l(m);
@@ -4908,8 +4948,9 @@ impl Meta {
                     self.massign_epoch[m as usize] = self.assign_epoch;
                     self.mark_m(m);
                 }
-                Undo::LRedeclare(m, depth) => {
-                    self.lmvars[m as usize].depth = depth;
+                Undo::LRedeclare(m, depth, index) => {
+                    let d = &mut self.lmvars[m as usize];
+                    (d.depth, d.index) = (depth, index);
                     self.lassign_epoch[m as usize] = self.assign_epoch;
                     self.last_lassign_change = self.imv_epoch();
                     self.mark_l(m);
@@ -4937,7 +4978,7 @@ impl Meta {
         let mut cur_l: FxHashMap<u32, Option<Level>> = FxHashMap::default();
         let mut cur_d: FxHashMap<u32, Option<Delayed>> = FxHashMap::default();
         let mut cur_decl: FxHashMap<u32, MVarDecl> = FxHashMap::default();
-        let mut cur_ldepth: FxHashMap<u32, u32> = FxHashMap::default();
+        let mut cur_ldecl: FxHashMap<u32, (u32, u32)> = FxHashMap::default();
         for u in self.trail[from..].iter().rev() {
             entries.push(match u {
                 Undo::Assign(m) => {
@@ -4985,10 +5026,10 @@ impl Meta {
                     cur_decl.insert(*m, (**old).clone());
                     SnapEntry::Redeclare(*m, Box::new(decl))
                 }
-                Undo::LRedeclare(m, old) => {
-                    let depth = cur_ldepth.get(m).copied().unwrap_or(self.lmvars[*m as usize].depth);
-                    cur_ldepth.insert(*m, *old);
-                    SnapEntry::LRedeclare(*m, depth)
+                Undo::LRedeclare(m, depth, index) => {
+                    let d = &self.lmvars[*m as usize];
+                    let now = cur_ldecl.insert(*m, (*depth, *index)).unwrap_or((d.depth, d.index));
+                    SnapEntry::LRedeclare(*m, now.0, now.1)
                 }
                 Undo::Zeta(id, x) => SnapEntry::Zeta(*id, *x),
             });
@@ -5235,7 +5276,7 @@ impl Meta {
                 }
             }
             SnapEntry::Redeclare(m, d) => self.redeclare_mvar_decl(*m, (**d).clone()),
-            SnapEntry::LRedeclare(m, depth) => self.redeclare_lmvar(*m, *depth),
+            SnapEntry::LRedeclare(m, depth, index) => self.redeclare_lmvar(*m, *depth, *index),
             SnapEntry::Zeta(id, x) => {
                 if let Some(t) = &mut self.zeta_tracked && t.id == *id {
                     t.fvars.insert(*x);
@@ -6289,14 +6330,15 @@ mod depth_scope_tests {
         m.lassign_set(l1_id, one);
         m.lassign_set(l2_id, l1);
         m.set_mvar_user_name(mv_id, n1);
-        m.set_num_scope_args(mv_id, 2);
+        let scoped = |m: &Meta, n: u32| MVarDecl { num_scope_args: n, index: n, ..m.mvars[mv_id as usize].clone() };
+        m.redeclare_lean_mvar(mv_id, scoped(&m, 2));
         let between = m.save();
 
-        // Path-compress l2 (l1 -> one), overwrite l1, rename mv, change num_scope_args, then save.
+        // Path-compress l2 (l1 -> one), overwrite l1, rename mv, change num_scope_args and the index, then save.
         assert_eq!(m.instantiate_level(l2), one);
         m.set_level_assignment(l1_id, Some(two));
         m.set_mvar_user_name(mv_id, n2);
-        m.set_num_scope_args(mv_id, 5);
+        m.redeclare_lean_mvar(mv_id, scoped(&m, 5));
         let after_writes = m.save();
 
         m.assign(mv2_id, prop);
@@ -6306,20 +6348,20 @@ mod depth_scope_tests {
         m.goto_point(&base);
         m.goto_point(&here);
         assert_eq!(m.trail.len(), trail_len);
-        assert_eq!(m.mvars[mv_id as usize].num_scope_args, 5);
+        assert_eq!((m.mvars[mv_id as usize].num_scope_args, m.mvars[mv_id as usize].index), (5, 5));
 
         m.restore(after_writes);
         assert_eq!(m.assignment(mv2_id), None);
         assert_eq!(m.lassignment(l1_id), Some(two));
         assert_eq!(m.lassignment(l2_id), Some(one));
         assert_eq!(m.mvars[mv_id as usize].user_name, n2);
-        assert_eq!(m.mvars[mv_id as usize].num_scope_args, 5);
+        assert_eq!((m.mvars[mv_id as usize].num_scope_args, m.mvars[mv_id as usize].index), (5, 5));
 
         m.restore(between);
         assert_eq!(m.lassignment(l1_id), Some(one));
         assert_eq!(m.lassignment(l2_id), Some(l1));
         assert_eq!(m.mvars[mv_id as usize].user_name, n1);
-        assert_eq!(m.mvars[mv_id as usize].num_scope_args, 2);
+        assert_eq!((m.mvars[mv_id as usize].num_scope_args, m.mvars[mv_id as usize].index), (2, 2));
 
         // Path compression alone (`LReassign`) also preserves `state_id` across snapshot replay.
         let base2 = m.save();
