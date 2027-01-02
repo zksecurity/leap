@@ -1,9 +1,7 @@
-//! Native Rust implementations of the LCNF dataflow worklists:
+//! Native Rust implementations of the LCNF dataflow worklists and IR checker:
 //! - `Lean.Compiler.LCNF.Decl.elimDeadBranches` (replaces `UnreachableBranches.inferMain` + `elimDead`)
 //! - `_private.Lean.Compiler.LCNF.InferBorrow.0.Lean.Compiler.LCNF.infer`
-//!
-//! Reads `LcnfDecl` / `LcnfCode` directly via zero-copy `Ref` field accessors without running a
-//! recursive `Shape` verification walk over `LetDecl.type_` `Expr` trees.
+//! - `Lean.IR.checkDecls` / `Lean.IR.checkDecl`
 #![forbid(unsafe_code)]
 
 use super::env;
@@ -16,9 +14,16 @@ use crate::env::Kind as ConstKind;
 use hashbrown::HashTable;
 use lean_rt::interp::{Own, R, Trap};
 use lean_rt::obj::{Any, Obj, Ref};
-use lean_rt::typed::Value;
-use lean_rt::view::Nat;
-use lean_rt::views::{FVarId, Name, NameView, Options};
+use lean_rt::typed::{Give, Value};
+use lean_rt::view::{Array, List, Nat, Opt};
+use lean_rt::views::{
+    AssocList, AssocListView, CompilerMState, CoreContext, CoreState, EstOut, EstOutView, Expr,
+    ExprView, FVarId, HashMapRaw, IrAltView, IrArg, IrArgView, IrDecl, IrDeclView, IrExpr,
+    IrExprView, IrFnBody, IrFnBodyView, IrLitValView, IrParam, IrType, IrTypeView, LcnfAlt,
+    LcnfAltView, LcnfArg, LcnfArgView, LcnfCode, LcnfCodeView, LcnfCompilerContext, LcnfCtorInfo,
+    LcnfDecl, LcnfDeclValueView, LcnfFunDecl, LcnfLetValue, LcnfLetValueView, LcnfLitValue,
+    LcnfLitValueView, LcnfParam, Name, NameView,
+};
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 use std::collections::BTreeSet;
@@ -91,94 +96,63 @@ fn as_name(r: Ref<'_>) -> R<Ref<'_, Name>> {
 }
 
 #[inline]
-fn raw_nat_u64(r: Ref<'_>) -> Option<u64> {
-    if r.is_scalar() {
-        Some(r.unbox() as u64)
-    } else {
-        r.downcast::<Nat>().ok().and_then(|n| n.to_machine::<u64>())
-    }
+fn nat_u64(n: Ref<'_, Nat>) -> Option<u64> {
+    n.to_machine::<u64>()
 }
 
 #[inline]
-fn raw_sig_safe(sig: Ref<'_>) -> bool {
-    sig.scalar_field(4, 0)
+fn core_ctx_has_trace(core_ctx: Ref<'_>) -> Option<bool> {
+    let ctx = core_ctx.downcast::<CoreContext>().ok()?;
+    Some(ctx.to_cold().options().has_trace())
 }
 
 #[inline]
-fn raw_param_borrow(p: Ref<'_>) -> bool {
-    p.scalar_field(3, 0)
-}
-
-/// Read `core_ctx.to_cold().options().has_trace()` without walking `CoreContext.ref: Syntax` or `FileMap`.
-#[inline]
-fn raw_core_ctx_has_trace(core_ctx: Ref<'_>) -> Option<bool> {
-    if core_ctx.is_scalar() || core_ctx.tag() != 0 {
-        return None;
-    }
-    let cold = core_ctx.field(0);
-    if cold.is_scalar() || cold.tag() != 0 {
-        return None;
-    }
-    let opts = cold.field(2).downcast::<Options>().ok()?;
-    Some(opts.has_trace())
+fn c_ctx_phase(c_ctx: Ref<'_>) -> Option<u8> {
+    Some(c_ctx.downcast::<LcnfCompilerContext>().ok()?.phase())
 }
 
 #[inline]
-fn raw_c_ctx_phase(c_ctx: Ref<'_>) -> Option<u8> {
-    if c_ctx.is_scalar() || c_ctx.tag() != 0 {
-        return None;
-    }
-    Some(c_ctx.scalar_field(1, 0))
-}
-
-#[inline]
-fn raw_alt_code(alt: Ref<'_>) -> Ref<'_> {
-    match alt.tag() {
-        0 => alt.field(2), // Alt(ctor, params, code)
-        1 => alt.field(1), // CtorAlt(info, code)
-        _ => alt.field(0), // Default(code)
+fn alt_code(alt: Ref<'_, LcnfAlt>) -> Ref<'_, LcnfCode> {
+    match alt.view() {
+        LcnfAltView::Alt(a) => a.code(),
+        LcnfAltView::CtorAlt(a) => a.code(),
+        LcnfAltView::Default(a) => a.code(),
     }
 }
 
-/// O(1) lookup in a `Std.HashMap FVarId V` without running a full `Shape` walk on the map.
-fn raw_fvar_hashmap_find<'a>(map: Ref<'a>, fv: Ref<'_, FVarId>) -> Option<Ref<'a>> {
-    if map.is_scalar() {
-        return None;
-    }
-    let buckets = map.field(1);
-    let cap = buckets.array_size();
+/// O(1) lookup in a `Std.HashMap FVarId V`.
+fn fvar_hashmap_find<'a, V>(map: Ref<'a, HashMapRaw<FVarId, V>>, fv: Ref<'_, FVarId>) -> Option<Ref<'a, V>> {
+    let buckets = map.buckets();
+    let cap = buckets.len();
     if cap == 0 {
         return None;
     }
     let idx = fvar_hash_index(fv) & (cap - 1);
-    let mut list = buckets.array_get(idx);
-    while !list.is_scalar() {
-        let k = list.field(0);
-        if k.same(fv.erase()) {
-            return Some(list.field(1));
+    let mut list = buckets.get(idx)?;
+    while let AssocListView::Cons(c) = list.view() {
+        let k = c.key();
+        if k.same(fv) || lean_rt::name::eq(k, fv) {
+            return Some(c.value());
         }
-        if let Ok(kn) = k.downcast::<Name>() {
-            if lean_rt::name::eq(kn, fv) {
-                return Some(list.field(1));
-            }
-        }
-        list = list.field(2);
+        list = c.tail();
     }
     None
 }
 
 #[inline]
-fn raw_st_ref_field0_owned(cell: Ref<'_>) -> Obj {
-    cell.read_ref_cell(false).borrow().field(0).to_owned()
+fn st_ref_core_env_owned(cell: Ref<'_>) -> R<Obj> {
+    let val = cell.read_ref_cell(false);
+    let st = val.borrow().downcast::<CoreState>().map_err(Trap)?;
+    Ok(st.env().to_owned())
 }
 
-fn raw_st_ref_set_field0<C: Core>(rt: &mut Rt<H<C>>, cell: Ref<'_>, new_field0: Obj) -> R<()> {
-    let mut st = lean_rt::prims::sys::swap_ref(rt, cell, Obj::scalar(0))?;
-    if st.borrow().is_shared() {
-        st = st.borrow().copy_ctor();
-    }
-    st.set(0, new_field0);
-    lean_rt::prims::sys::ref_set(rt, cell, st)
+fn st_ref_set_core_env<C: Core>(rt: &mut Rt<H<C>>, cell: Ref<'_>, new_env: Obj) -> R<()> {
+    let mut st = lean_rt::prims::sys::swap_ref(rt, cell, Obj::scalar(0))?
+        .downcast::<CoreState>()
+        .map_err(Trap)?
+        .into_mut();
+    st.set_env(new_env);
+    lean_rt::prims::sys::ref_set(rt, cell, st.into_obj().erase())
 }
 
 // ===========================================================================
@@ -466,15 +440,13 @@ impl RsVal {
         cur
     }
 
-    fn of_raw_lcnf_lit(ctors: &CtorTable, lit: Ref<'_>) -> RsVal {
-        if !lit.is_scalar() && lit.tag() == 0 {
-            // LcnfLitValue::Nat(val)
-            match raw_nat_u64(lit.field(0)) {
+    fn of_lcnf_lit(ctors: &CtorTable, lit: Ref<'_, LcnfLitValue>) -> RsVal {
+        match lit.view() {
+            LcnfLitValueView::Nat(n) => match nat_u64(n.val()) {
                 Some(k) => RsVal::of_nat(ctors, k),
                 None => RsVal::Top,
-            }
-        } else {
-            RsVal::Top
+            },
+            _ => RsVal::Top,
         }
     }
 
@@ -501,11 +473,11 @@ impl RsVal {
                 Ok(RsVal::Ctor(cid, vs))
             }
             3 => {
-                let mut list = o.field(0);
+                let mut list = o.field(0).downcast::<List<Any>>().map_err(Trap)?;
                 let mut vs = Vec::new();
-                while !list.is_scalar() {
-                    vs.push(RsVal::from_lean(rt, ctors, list.field(0))?);
-                    list = list.field(1);
+                while let Some((head, tail)) = list.uncons() {
+                    vs.push(RsVal::from_lean(rt, ctors, head)?);
+                    list = tail;
                 }
                 Ok(RsVal::Choice(vs))
             }
@@ -523,55 +495,52 @@ impl RsVal {
                 Obj::ctor(2, [nm, arr], 0)
             }
             RsVal::Choice(vs) => {
-                let mut list = Obj::scalar(0);
-                for v in vs.iter().rev() {
-                    list = Obj::ctor(1, [v.to_lean(ctors), list], 0);
-                }
+                let list = Obj::<List<Any>>::list_of(vs.iter().map(|v| v.to_lean(ctors))).erase();
                 Obj::ctor(3, [list], 0)
             }
         }
     }
 }
 
-fn raw_code_size(mut c: Ref<'_>, mut acc: usize) -> usize {
+fn code_size(mut c: Ref<'_, LcnfCode>, mut acc: usize) -> usize {
     loop {
-        match c.tag() {
-            0 => {
-                // Let(decl, k)
+        match c.view() {
+            LcnfCodeView::Let(x) => {
                 acc += 1;
-                c = c.field(1);
+                c = x.k();
             }
-            1 | 2 => {
-                // Fun / Jp(fdecl, k)
-                acc = raw_code_size(c.field(0).field(4), acc);
-                c = c.field(1);
+            LcnfCodeView::Fun(x) => {
+                acc = code_size(x.decl().value(), acc);
+                c = x.k();
             }
-            3 => return acc + 1, // Jmp
-            4 => {
-                // Cases(cs)
+            LcnfCodeView::Jp(x) => {
+                acc = code_size(x.decl().value(), acc);
+                c = x.k();
+            }
+            LcnfCodeView::Jmp(_) => return acc + 1,
+            LcnfCodeView::Cases(x) => {
                 acc += 1;
-                let alts = c.field(0).field(3);
-                for i in 0..alts.array_size() {
-                    acc = raw_code_size(raw_alt_code(alts.array_get(i)), acc + 1);
+                for alt in x.cases().alts().iter() {
+                    acc = code_size(alt_code(alt), acc + 1);
                 }
                 return acc;
             }
-            5 | 6 => return acc, // Return / Unreach
-            7 | 8 | 12 => { acc += 1; c = c.field(3); } // Oset / Uset / Dec
-            9 => { acc += 1; c = c.field(5); } // Sset
-            10 | 11 => { acc += 1; c = c.field(2); } // SetTag / Inc
-            13 => { acc += 1; c = c.field(1); } // Del
-            _ => return acc,
+            LcnfCodeView::Return(_) | LcnfCodeView::Unreach(_) => return acc,
+            LcnfCodeView::Oset(x) => { acc += 1; c = x.k(); }
+            LcnfCodeView::Uset(x) => { acc += 1; c = x.k(); }
+            LcnfCodeView::Sset(x) => { acc += 1; c = x.k(); }
+            LcnfCodeView::SetTag(x) => { acc += 1; c = x.k(); }
+            LcnfCodeView::Inc(x) => { acc += 1; c = x.k(); }
+            LcnfCodeView::Dec(x) => { acc += 1; c = x.k(); }
+            LcnfCodeView::Del(x) => { acc += 1; c = x.k(); }
         }
     }
 }
 
-fn raw_decl_size(d: Ref<'_>) -> usize {
-    let val = d.field(1);
-    if !val.is_scalar() && val.tag() == 0 {
-        raw_code_size(val.field(0), 0)
-    } else {
-        0
+fn decl_size(d: Ref<'_, LcnfDecl>) -> usize {
+    match d.value().view() {
+        LcnfDeclValueView::Code(c) => code_size(c.code(), 0),
+        LcnfDeclValueView::Extern(_) => 0,
     }
 }
 
@@ -637,7 +606,7 @@ impl Prog {
 struct DeclCompileEnv<'a> {
     phase: u8,
     env_obj: Ref<'a>,
-    fun_decls: Ref<'a>,
+    fun_decls: Ref<'a, HashMapRaw<FVarId, LcnfFunDecl>>,
     block_names: &'a [Obj<Name>],
     block_indices: &'a HashTable<(u64, usize)>,
     get_summary_fn: u32,
@@ -683,10 +652,9 @@ impl<'a> DeclCompileEnv<'a> {
             self.get_summary_fn,
             vec![Value::Obj(self.env_obj.to_owned()), Value::Obj(name.to_owned().erase())],
         )?;
-        let val = if out.borrow().is_scalar() {
-            None
-        } else {
-            Some(RsVal::from_lean(rt, self.ctors, out.borrow().field(0))?)
+        let val = match out.borrow().downcast::<Opt<Any>>().map_err(Trap)?.get() {
+            None => None,
+            Some(v) => Some(RsVal::from_lean(rt, self.ctors, v)?),
         };
         self.summary_cache.entry(h).or_default().push((name.to_owned(), val.clone()));
         Ok(val)
@@ -747,7 +715,7 @@ impl ProgBuilder {
         self.var_fun.push(0);
         self.is_fun.push(false);
         self.var_table.insert_unique(h, (h, id), |&(eh, _)| eh);
-        if raw_fvar_hashmap_find(env.fun_decls, fv).is_some() {
+        if fvar_hashmap_find(env.fun_decls, fv).is_some() {
             self.is_fun[id as usize] = true;
             let Some(fn_idx) = self.fun_of(rt, env, fv)? else {
                 return Err(CompileErr::Bail);
@@ -773,18 +741,17 @@ impl ProgBuilder {
             }
             return Ok(Some((slot - 1) as usize));
         }
-        let Some(decl_raw) = raw_fvar_hashmap_find(env.fun_decls, fv) else {
+        let Some(decl_ref) = fvar_hashmap_find(env.fun_decls, fv) else {
             return Ok(None);
         };
-        let decl_owned = decl_raw.to_owned();
+        let decl_owned = decl_ref.to_owned();
         self.fun_of.insert_unique(h, (h, fv.to_owned(), 0), |&(eh, _, _)| eh);
-        let ps = decl_owned.borrow().field(2);
-        let mut params = SmallVec::with_capacity(ps.array_size());
-        for i in 0..ps.array_size() {
-            let pfv = as_name(ps.array_get(i).field(0))?;
-            params.push(self.var(rt, env, pfv)?);
+        let ps = decl_owned.borrow().params();
+        let mut params = SmallVec::with_capacity(ps.len());
+        for p in ps.iter() {
+            params.push(self.var(rt, env, p.fvar_id())?);
         }
-        let body = self.code(rt, env, decl_owned.borrow().field(4))?;
+        let body = self.code(rt, env, decl_owned.borrow().value())?;
         let fn_idx = self.funs.len();
         self.funs.push(ProgFn { params, body });
         if let Some(entry) = self
@@ -800,17 +767,13 @@ impl ProgBuilder {
         &mut self,
         rt: &mut Rt<H<C>>,
         env: &mut DeclCompileEnv<'_>,
-        as_: Ref<'_>,
+        as_: Ref<'_, Array<LcnfArg>>,
     ) -> Result<SmallVec<[u32; 4]>, CompileErr> {
-        let n = as_.array_size();
-        let mut ids = SmallVec::with_capacity(n);
-        for i in 0..n {
-            let arg = as_.array_get(i);
-            if !arg.is_scalar() && arg.tag() == 1 {
-                let fv = as_name(arg.field(0))?;
-                ids.push(self.var(rt, env, fv)?);
-            } else {
-                ids.push(0);
+        let mut ids = SmallVec::with_capacity(as_.len());
+        for arg in as_.iter() {
+            match arg.view() {
+                LcnfArgView::Fvar(fv) => ids.push(self.var(rt, env, fv.fvar_id())?),
+                LcnfArgView::Erased | LcnfArgView::Type(_) => ids.push(0),
             }
         }
         Ok(ids)
@@ -831,35 +794,31 @@ impl ProgBuilder {
         &mut self,
         rt: &mut Rt<H<C>>,
         env: &mut DeclCompileEnv<'_>,
-        val: Ref<'_>,
+        val: Ref<'_, LcnfLetValue>,
     ) -> Result<LetV, CompileErr> {
-        if val.is_scalar() {
-            // tag 1 = Erased
-            return Ok(LetV::Value(RsVal::Top));
-        }
-        match val.tag() {
-            0 => Ok(LetV::Value(RsVal::of_raw_lcnf_lit(env.ctors, val.field(0)))),
-            1 => Ok(LetV::Value(RsVal::Top)),
-            2 => {
-                let Some(idx) = raw_nat_u64(val.field(1)) else {
+        match val.view() {
+            LcnfLetValueView::Lit(l) => Ok(LetV::Value(RsVal::of_lcnf_lit(env.ctors, l.value()))),
+            LcnfLetValueView::Erased => Ok(LetV::Value(RsVal::Top)),
+            LcnfLetValueView::Proj(p) => {
+                let Some(idx) = nat_u64(p.idx()) else {
                     return Err(CompileErr::Bail);
                 };
-                let s = self.var(rt, env, as_name(val.field(2))?)?;
+                let s = self.var(rt, env, p.struct_())?;
                 Ok(LetV::Proj(idx as usize, s))
             }
-            4 => {
-                let ids = self.args(rt, env, val.field(1))?;
+            LcnfLetValueView::Fvar(f) => {
+                let ids = self.args(rt, env, f.args())?;
                 let fs = self.filter_fun_args(&ids);
-                let fv = self.var(rt, env, as_name(val.field(0))?)?;
+                let fv = self.var(rt, env, f.fvar_id())?;
                 Ok(LetV::Fvar(ids, fs, fv))
             }
-            3 => {
-                let decl_name = as_name(val.field(0))?;
-                let as_ = val.field(2);
+            LcnfLetValueView::Const(c) => {
+                let decl_name = c.decl_name();
+                let as_ = c.args();
                 let ids = self.args(rt, env, as_)?;
                 let fs = self.filter_fun_args(&ids);
                 if let Some(arity) = env.get_decl_arity(rt, decl_name)? {
-                    if arity == as_.array_size() {
+                    if arity == as_.len() {
                         if let Some(v) = env.get_summary(rt, decl_name)? {
                             Ok(LetV::Const(fs, v))
                         } else if let Some(idx) = env.block_index(decl_name) {
@@ -877,7 +836,7 @@ impl ProgBuilder {
                         _ => None,
                     };
                     if let Some((num_params, num_fields)) = ctor_info {
-                        if as_.array_size() >= num_params && num_fields == as_.array_size() - num_params {
+                        if as_.len() >= num_params && num_fields == as_.len() - num_params {
                             let cid = env.ctors.intern(rt, decl_name);
                             let fields: SmallVec<[u32; 4]> = ids[num_params..].iter().copied().collect();
                             return Ok(LetV::Ctor(cid, fs, fields));
@@ -894,26 +853,25 @@ impl ProgBuilder {
         &mut self,
         rt: &mut Rt<H<C>>,
         env: &mut DeclCompileEnv<'_>,
-        mut c: Ref<'_>,
+        mut c: Ref<'_, LcnfCode>,
     ) -> Result<u32, CompileErr> {
         let mut local_lets: Vec<LetI> = Vec::new();
-        while !c.is_scalar() && c.tag() == 0 {
-            let ld = c.field(0);
-            let v = self.let_value(rt, env, ld.field(3))?;
-            let x = self.var(rt, env, as_name(ld.field(0))?)?;
+        while let LcnfCodeView::Let(l) = c.view() {
+            let ld = l.decl();
+            let v = self.let_value(rt, env, ld.value())?;
+            let x = self.var(rt, env, ld.fvar_id())?;
             local_lets.push(LetI { x, v });
-            c = c.field(1);
+            c = l.k();
         }
-        let k_node = match c.tag() {
-            1 | 2 => {
-                // Fun / Jp(fdecl, k)
-                let d = c.field(0);
-                let dfv = as_name(d.field(0))?;
+        let k_node = match c.view() {
+            LcnfCodeView::Fun(x) => {
+                let d = x.decl();
+                let dfv = d.fvar_id();
                 let i = self.var(rt, env, dfv)?;
                 let fn_slot = self.var_fun[i as usize];
-                let dval = d.field(4);
-                let (fdecl_idx, val_node) = if let Some(fd_raw) = raw_fvar_hashmap_find(env.fun_decls, dfv) {
-                    if fn_slot != 0 && !fd_raw.is_scalar() && fd_raw.field(4).same(dval) {
+                let dval = d.value();
+                let (fdecl_idx, val_node) = if let Some(fd) = fvar_hashmap_find(env.fun_decls, dfv) {
+                    if fn_slot != 0 && fd.value().same(dval) {
                         let idx = (fn_slot - 1) as usize;
                         (Some(idx), self.funs[idx].body)
                     } else {
@@ -922,61 +880,77 @@ impl ProgBuilder {
                 } else {
                     (None, self.code(rt, env, dval)?)
                 };
-                let next = self.code(rt, env, c.field(1))?;
+                let next = self.code(rt, env, x.k())?;
                 let id = self.nodes.len() as u32;
                 self.nodes.push(Node::Fdecl { fn_idx: fdecl_idx, value: val_node, k: next });
                 id
             }
-            3 => {
-                // Jmp(fv, args)
-                let Some(fn_idx) = self.fun_of(rt, env, as_name(c.field(0))?)? else {
+            LcnfCodeView::Jp(x) => {
+                let d = x.decl();
+                let dfv = d.fvar_id();
+                let i = self.var(rt, env, dfv)?;
+                let fn_slot = self.var_fun[i as usize];
+                let dval = d.value();
+                let (fdecl_idx, val_node) = if let Some(fd) = fvar_hashmap_find(env.fun_decls, dfv) {
+                    if fn_slot != 0 && fd.value().same(dval) {
+                        let idx = (fn_slot - 1) as usize;
+                        (Some(idx), self.funs[idx].body)
+                    } else {
+                        (None, self.code(rt, env, dval)?)
+                    }
+                } else {
+                    (None, self.code(rt, env, dval)?)
+                };
+                let next = self.code(rt, env, x.k())?;
+                let id = self.nodes.len() as u32;
+                self.nodes.push(Node::Fdecl { fn_idx: fdecl_idx, value: val_node, k: next });
+                id
+            }
+            LcnfCodeView::Jmp(x) => {
+                let Some(fn_idx) = self.fun_of(rt, env, x.fvar_id())? else {
                     return Err(CompileErr::Bail);
                 };
-                let ids = self.args(rt, env, c.field(1))?;
+                let ids = self.args(rt, env, x.args())?;
                 let fs = self.filter_fun_args(&ids);
                 let id = self.nodes.len() as u32;
                 self.nodes.push(Node::Jmp { fn_idx, args: ids, fun_args: fs });
                 id
             }
-            4 => {
-                // Cases(cs)
-                let cs = c.field(0);
-                let discr = self.var(rt, env, as_name(cs.field(2))?)?;
-                let alts_ref = cs.field(3);
-                let mut alts = SmallVec::with_capacity(alts_ref.array_size());
-                for i in 0..alts_ref.array_size() {
-                    let alt = alts_ref.array_get(i);
-                    match alt.tag() {
-                        0 => {
-                            let ctor = env.ctors.intern(rt, as_name(alt.field(0))?);
-                            let ps = alt.field(1);
-                            let mut p_ids = SmallVec::with_capacity(ps.array_size());
-                            for j in 0..ps.array_size() {
-                                p_ids.push(self.var(rt, env, as_name(ps.array_get(j).field(0))?)?);
+            LcnfCodeView::Cases(x) => {
+                let cs = x.cases();
+                let discr = self.var(rt, env, cs.discr())?;
+                let alts_ref = cs.alts();
+                let mut alts = SmallVec::with_capacity(alts_ref.len());
+                for alt in alts_ref.iter() {
+                    match alt.view() {
+                        LcnfAltView::Alt(a) => {
+                            let ctor = env.ctors.intern(rt, a.ctor_name());
+                            let ps = a.params();
+                            let mut p_ids = SmallVec::with_capacity(ps.len());
+                            for p in ps.iter() {
+                                p_ids.push(self.var(rt, env, p.fvar_id())?);
                             }
-                            let body = self.code(rt, env, alt.field(2))?;
+                            let body = self.code(rt, env, a.code())?;
                             alts.push(Branch::Alt { ctor, params: p_ids, body });
                         }
-                        2 => {
-                            let body = self.code(rt, env, alt.field(0))?;
+                        LcnfAltView::Default(a) => {
+                            let body = self.code(rt, env, a.code())?;
                             alts.push(Branch::Default { body });
                         }
-                        _ => return Err(CompileErr::Bail),
+                        LcnfAltView::CtorAlt(_) => return Err(CompileErr::Bail),
                     }
                 }
                 let id = self.nodes.len() as u32;
                 self.nodes.push(Node::Cases { discr, alts });
                 id
             }
-            5 => {
-                // Return(fv)
-                let x = self.var(rt, env, as_name(c.field(0))?)?;
+            LcnfCodeView::Return(x) => {
+                let v = self.var(rt, env, x.fvar_id())?;
                 let id = self.nodes.len() as u32;
-                self.nodes.push(Node::Ret(x));
+                self.nodes.push(Node::Ret(v));
                 id
             }
-            6 => {
-                // Unreach
+            LcnfCodeView::Unreach(_) => {
                 let id = self.nodes.len() as u32;
                 self.nodes.push(Node::Unreach);
                 id
@@ -998,19 +972,17 @@ impl ProgBuilder {
     fn compile<C: Core>(
         rt: &mut Rt<H<C>>,
         env: &mut DeclCompileEnv<'_>,
-        decl: Ref<'_>,
+        decl: Ref<'_, LcnfDecl>,
     ) -> Result<Prog, CompileErr> {
         let mut b = Self::new();
-        let ps = decl.field(0).field(3);
-        let mut params = SmallVec::with_capacity(ps.array_size());
-        for i in 0..ps.array_size() {
-            params.push(b.var(rt, env, as_name(ps.array_get(i).field(0))?)?);
+        let ps = decl.to_signature().params();
+        let mut params = SmallVec::with_capacity(ps.len());
+        for p in ps.iter() {
+            params.push(b.var(rt, env, p.fvar_id())?);
         }
-        let val = decl.field(1);
-        let body = if !val.is_scalar() && val.tag() == 0 {
-            Some(b.code(rt, env, val.field(0))?)
-        } else {
-            None
+        let body = match decl.value().view() {
+            LcnfDeclValueView::Code(c) => Some(b.code(rt, env, c.code())?),
+            LcnfDeclValueView::Extern(_) => None,
         };
         Ok(Prog {
             params,
@@ -1026,33 +998,35 @@ impl ProgBuilder {
 }
 
 fn collect_used_block_decls(
-    mut c: Ref<'_>,
+    mut c: Ref<'_, LcnfCode>,
     env: &DeclCompileEnv<'_>,
     caller: usize,
     callers: &mut [Vec<usize>],
     seen: &mut FxHashSet<usize>,
 ) -> R<()> {
     loop {
-        match c.tag() {
-            0 => {
-                let lv = c.field(0).field(3);
-                if !lv.is_scalar() && lv.tag() == 3 {
-                    if let Some(callee) = env.block_index(as_name(lv.field(0))?) {
+        match c.view() {
+            LcnfCodeView::Let(x) => {
+                if let LcnfLetValueView::Const(cv) = x.decl().value().view() {
+                    if let Some(callee) = env.block_index(cv.decl_name()) {
                         if seen.insert(callee) {
                             callers[callee].push(caller);
                         }
                     }
                 }
-                c = c.field(1);
+                c = x.k();
             }
-            1 | 2 => {
-                collect_used_block_decls(c.field(0).field(4), env, caller, callers, seen)?;
-                c = c.field(1);
+            LcnfCodeView::Fun(x) => {
+                collect_used_block_decls(x.decl().value(), env, caller, callers, seen)?;
+                c = x.k();
             }
-            4 => {
-                let alts = c.field(0).field(3);
-                for i in 0..alts.array_size() {
-                    collect_used_block_decls(raw_alt_code(alts.array_get(i)), env, caller, callers, seen)?;
+            LcnfCodeView::Jp(x) => {
+                collect_used_block_decls(x.decl().value(), env, caller, callers, seen)?;
+                c = x.k();
+            }
+            LcnfCodeView::Cases(x) => {
+                for alt in x.cases().alts().iter() {
+                    collect_used_block_decls(alt_code(alt), env, caller, callers, seen)?;
                 }
                 return Ok(());
             }
@@ -1313,13 +1287,14 @@ fn build_lean_assignment(prog: &Prog, vals: &[RsVal], ctors: &CtorTable) -> Obj 
         cap *= 2;
     }
     let mask = cap - 1;
-    let mut buckets: Vec<Obj> = (0..cap).map(|_| Obj::scalar(0)).collect();
+    let mut buckets: Vec<Obj<AssocList<FVarId, Any>>> =
+        (0..cap).map(|_| Obj::<AssocList<FVarId, Any>>::nil()).collect();
     for (ih, k, v) in entries {
         let idx = ih & mask;
-        let tail = std::mem::replace(&mut buckets[idx], Obj::scalar(0));
-        buckets[idx] = Obj::ctor(1, [k.erase(), v, tail], 0);
+        let tail = std::mem::replace(&mut buckets[idx], Obj::<AssocList<FVarId, Any>>::nil());
+        buckets[idx] = Obj::<AssocList<FVarId, Any>>::cons(k, v, tail);
     }
-    Obj::ctor(0, [Obj::small(size).erase(), Obj::array_of(buckets.into_iter()).erase()], 0)
+    Obj::<HashMapRaw<FVarId, Any>>::new(Obj::<Nat>::small(size), Obj::array_of(buckets.into_iter())).erase()
 }
 
 /// Fast read-only check: returns `true` if `elimDead` on this `code` is a complete no-op
@@ -1329,55 +1304,58 @@ fn elim_dead_is_noop<C: Core>(
     ctors: &mut CtorTable,
     prog: &Prog,
     vals: &[RsVal],
-    mut code: Ref<'_>,
+    mut code: Ref<'_, LcnfCode>,
 ) -> R<bool> {
     loop {
-        match code.tag() {
-            0 => code = code.field(1),
-            1 | 2 => {
-                if !elim_dead_is_noop(rt, ctors, prog, vals, code.field(0).field(4))? {
+        match code.view() {
+            LcnfCodeView::Let(x) => code = x.k(),
+            LcnfCodeView::Fun(x) => {
+                if !elim_dead_is_noop(rt, ctors, prog, vals, x.decl().value())? {
                     return Ok(false);
                 }
-                code = code.field(1);
+                code = x.k();
             }
-            4 => {
-                let cs = code.field(0);
+            LcnfCodeView::Jp(x) => {
+                if !elim_dead_is_noop(rt, ctors, prog, vals, x.decl().value())? {
+                    return Ok(false);
+                }
+                code = x.k();
+            }
+            LcnfCodeView::Cases(x) => {
+                let cs = x.cases();
                 let discr_val = prog
-                    .lookup_var(as_name(cs.field(2))?)
+                    .lookup_var(cs.discr())
                     .map(|id| &vals[id as usize])
                     .unwrap_or(&RsVal::Bot);
-                let alts = cs.field(3);
-                for i in 0..alts.array_size() {
-                    let alt = alts.array_get(i);
-                    match alt.tag() {
-                        0 => {
-                            let cid = ctors.intern(rt, as_name(alt.field(0))?);
+                for alt in cs.alts().iter() {
+                    match alt.view() {
+                        LcnfAltView::Alt(a) => {
+                            let cid = ctors.intern(rt, a.ctor_name());
                             if !discr_val.contains_ctor(cid) {
                                 return Ok(false);
                             }
-                            let ps = alt.field(1);
-                            for j in 0..ps.array_size() {
-                                if let Some(pid) = prog.lookup_var(as_name(ps.array_get(j).field(0))?) {
+                            for p in a.params().iter() {
+                                if let Some(pid) = prog.lookup_var(p.fvar_id()) {
                                     if vals[pid as usize].is_literal() {
                                         return Ok(false);
                                     }
                                 }
                             }
-                            if !elim_dead_is_noop(rt, ctors, prog, vals, alt.field(2))? {
+                            if !elim_dead_is_noop(rt, ctors, prog, vals, a.code())? {
                                 return Ok(false);
                             }
                         }
-                        2 => {
-                            if !elim_dead_is_noop(rt, ctors, prog, vals, alt.field(0))? {
+                        LcnfAltView::Default(a) => {
+                            if !elim_dead_is_noop(rt, ctors, prog, vals, a.code())? {
                                 return Ok(false);
                             }
                         }
-                        _ => return Ok(false),
+                        LcnfAltView::CtorAlt(_) => return Ok(false),
                     }
                 }
                 return Ok(true);
             }
-            3 | 5 | 6 => return Ok(true),
+            LcnfCodeView::Jmp(_) | LcnfCodeView::Return(_) | LcnfCodeView::Unreach(_) => return Ok(true),
             _ => return Ok(false),
         }
     }
@@ -1393,13 +1371,13 @@ fn lcnf_decl_elim_dead_branches<C: Core>(rt: &mut Rt<H<C>>, args: &[u64]) -> R<u
     let Some(core_ctx_raw) = rt.object_arg(args, 3) else { return rt.fallback(args); };
     let Some(core_st_raw) = rt.object_arg(args, 4) else { return rt.fallback(args); };
 
-    let Some(phase) = raw_c_ctx_phase(c_ctx_raw) else { return rt.fallback(args); };
-    let Some(has_trace) = raw_core_ctx_has_trace(core_ctx_raw) else { return rt.fallback(args); };
+    let Some(phase) = c_ctx_phase(c_ctx_raw) else { return rt.fallback(args); };
+    let Some(has_trace) = core_ctx_has_trace(core_ctx_raw) else { return rt.fallback(args); };
 
     if has_trace || phase > 1 {
         return rt.fallback(args);
     }
-    let env_obj = raw_st_ref_field0_owned(core_st_raw);
+    let env_obj = st_ref_core_env_owned(core_st_raw)?;
     let Ok(checked_env) = env::Env::of(env_obj.borrow()) else {
         return rt.fallback(args);
     };
@@ -1418,13 +1396,14 @@ fn lcnf_decl_elim_dead_branches<C: Core>(rt: &mut Rt<H<C>>, args: &[u64]) -> R<u
     };
 
     // 1. Sort declarations by `(decl.size, decl.name.toString)`.
-    let n = decls_raw.array_size();
-    let mut sorted: Vec<Obj> = (0..n).map(|i| decls_raw.array_get(i).to_owned()).collect();
+    let decls_arr = decls_raw.downcast::<Array<LcnfDecl>>().map_err(Trap)?;
+    let n = decls_arr.len();
+    let mut sorted: Vec<Obj<LcnfDecl>> = decls_arr.iter().map(|d| d.to_owned()).collect();
     if n > 1 {
         let mut keys: Vec<(usize, String, usize)> = Vec::with_capacity(n);
         for (i, d) in sorted.iter().enumerate() {
-            let nm = as_name(d.borrow().field(0).field(0))?;
-            keys.push((raw_decl_size(d.borrow()), lean_name_to_string(nm), i));
+            let nm = d.borrow().to_signature().name();
+            keys.push((decl_size(d.borrow()), lean_name_to_string(nm), i));
         }
         keys.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
         let orig = sorted;
@@ -1434,7 +1413,7 @@ fn lcnf_decl_elim_dead_branches<C: Core>(rt: &mut Rt<H<C>>, args: &[u64]) -> R<u
     let mut block_names: Vec<Obj<Name>> = Vec::with_capacity(n);
     let mut block_indices: HashTable<(u64, usize)> = HashTable::with_capacity(n);
     for (i, d) in sorted.iter().enumerate() {
-        let nm = as_name(d.borrow().field(0).field(0))?;
+        let nm = d.borrow().to_signature().name();
         let h = lean_rt::name::hash(nm);
         if block_indices
             .find(h, |&(eh, idx)| eh == h && lean_rt::name::eq(block_names[idx].borrow(), nm))
@@ -1453,7 +1432,14 @@ fn lcnf_decl_elim_dead_branches<C: Core>(rt: &mut Rt<H<C>>, args: &[u64]) -> R<u
 
     // 2. Compile each safe decl while borrowing `fun_decls_pure`, then drop it before any mutation.
     let compiled_ok = {
-        let fun_decls_obj = c_st_raw.read_ref_cell(false).borrow().field(0).field(4).to_owned();
+        let fun_decls_obj = c_st_raw
+            .read_ref_cell(false)
+            .borrow()
+            .downcast::<CompilerMState>()
+            .map_err(Trap)?
+            .lctx()
+            .fun_decls_pure()
+            .to_owned();
         let mut cenv = DeclCompileEnv {
             phase,
             env_obj: env_obj.borrow(),
@@ -1468,7 +1454,7 @@ fn lcnf_decl_elim_dead_branches<C: Core>(rt: &mut Rt<H<C>>, args: &[u64]) -> R<u
         let mut ok = true;
         let mut seen = FxHashSet::default();
         for (i, d) in sorted.iter().enumerate() {
-            if !raw_sig_safe(d.borrow().field(0)) {
+            if !d.borrow().to_signature().safe() {
                 progs.push(None);
                 continue;
             }
@@ -1476,10 +1462,9 @@ fn lcnf_decl_elim_dead_branches<C: Core>(rt: &mut Rt<H<C>>, args: &[u64]) -> R<u
                 Ok(prog) => {
                     progs.push(Some(prog));
                     dirty.insert(i);
-                    let val = d.borrow().field(1);
-                    if !val.is_scalar() && val.tag() == 0 {
+                    if let LcnfDeclValueView::Code(code) = d.borrow().value().view() {
                         seen.clear();
-                        if let Err(t) = collect_used_block_decls(val.field(0), &cenv, i, &mut callers, &mut seen) {
+                        if let Err(t) = collect_used_block_decls(code.code(), &cenv, i, &mut callers, &mut seen) {
                             rt.elab().m.leave_view(saved_view);
                             return Err(t);
                         }
@@ -1505,7 +1490,7 @@ fn lcnf_decl_elim_dead_branches<C: Core>(rt: &mut Rt<H<C>>, args: &[u64]) -> R<u
     // 3. Worklist fixpoint in exact smallest-index widening order.
     let init_fun_vals: Vec<RsVal> = sorted
         .iter()
-        .map(|d| if raw_sig_safe(d.borrow().field(0)) { RsVal::Bot } else { RsVal::Top })
+        .map(|d| if d.borrow().to_signature().safe() { RsVal::Bot } else { RsVal::Top })
         .collect();
     let mut interp = BranchInterp { ctors: &ctors, vals: Vec::new(), fun_vals: init_fun_vals, dirty_funs: Vec::new() };
     let mut last: Vec<Option<Vec<RsVal>>> = vec![None; n];
@@ -1528,30 +1513,29 @@ fn lcnf_decl_elim_dead_branches<C: Core>(rt: &mut Rt<H<C>>, args: &[u64]) -> R<u
 
     // 4. Add function summaries to `core_st.env`.
     drop(env_obj);
-    let mut new_env = raw_st_ref_field0_owned(core_st_raw);
+    let mut new_env = st_ref_core_env_owned(core_st_raw)?;
     for i in 0..n {
         let nm = block_names[i].clone().erase();
         let val = fun_vals[i].to_lean(&ctors);
         new_env = rt.call_values(add_summary_fn, vec![Value::Obj(new_env), Value::Obj(nm), Value::Obj(val)])?;
     }
-    raw_st_ref_set_field0(rt, core_st_raw, new_env)?;
+    st_ref_set_core_env(rt, core_st_raw, new_env)?;
 
     // 5. Fast-path check: only invoke Lean's `elimDead` on decls that actually have a dead branch or literal param!
-    let mut out_decls: Vec<Obj> = sorted;
+    let mut out_decls: Vec<Obj<LcnfDecl>> = sorted;
     let saved_view2 = rt.elab().m.enter_view(env_exporting);
     let mut need_lean: SmallVec<[usize; 4]> = SmallVec::new();
     for i in 0..n {
-        if !raw_sig_safe(out_decls[i].borrow().field(0)) {
+        if !out_decls[i].borrow().to_signature().safe() {
             continue;
         }
-        let val = out_decls[i].borrow().field(1);
-        if val.is_scalar() || val.tag() != 0 {
+        let LcnfDeclValueView::Code(code) = out_decls[i].borrow().value().view() else {
             continue;
-        }
+        };
         let (Some(p), Some(vals)) = (progs[i].as_ref(), last[i].as_deref()) else {
             continue;
         };
-        match elim_dead_is_noop(rt, &mut ctors, p, vals, val.field(0)) {
+        match elim_dead_is_noop(rt, &mut ctors, p, vals, code.code()) {
             Ok(true) => {}
             Ok(false) => need_lean.push(i),
             Err(t) => {
@@ -1566,7 +1550,7 @@ fn lcnf_decl_elim_dead_branches<C: Core>(rt: &mut Rt<H<C>>, args: &[u64]) -> R<u
         let p = progs[pos].as_ref().unwrap();
         let vals = last[pos].as_deref().unwrap();
         let assign_obj = build_lean_assignment(p, vals, &ctors);
-        let d = std::mem::replace(&mut out_decls[pos], Obj::scalar(0));
+        let d = out_decls[pos].clone().erase();
         let res = rt.call_values(
             elim_dead_fn,
             vec![
@@ -1579,14 +1563,15 @@ fn lcnf_decl_elim_dead_branches<C: Core>(rt: &mut Rt<H<C>>, args: &[u64]) -> R<u
                 Value::Scalar(0),
             ],
         )?;
-        if res.borrow().tag() != 0 {
-            return Ok(res.into_raw() as u64);
+        let typed = res.borrow().downcast::<EstOut<Any, Any, LcnfDecl>>().map_err(Trap)?;
+        match typed.view() {
+            EstOutView::Error(_) => return Ok(res.into_raw() as u64),
+            EstOutView::Ok(ok) => out_decls[pos] = ok.field0().to_owned(),
         }
-        out_decls[pos] = res.borrow().field(0).to_owned();
     }
 
-    let out_arr = Obj::array_of(out_decls.into_iter()).erase();
-    Ok(Obj::ctor(0, [out_arr], 0).into_raw() as u64)
+    let out_arr = Obj::array_of(out_decls.into_iter());
+    Ok(Give::give(Obj::<EstOut<Any, Any, Array<LcnfDecl>>>::ok(out_arr)))
 }
 
 // ===========================================================================
@@ -1594,36 +1579,36 @@ fn lcnf_decl_elim_dead_branches<C: Core>(rt: &mut Rt<H<C>>, args: &[u64]) -> R<u
 // ===========================================================================
 
 #[inline]
-fn raw_impure_type_name(ty: Ref<'_>) -> Option<&[u8]> {
-    // Lean.Expr.const (tag 4, field 0 = Name)
-    if !ty.is_scalar() && ty.tag() == 4 {
-        let nm = ty.field(0);
-        // Name.str (tag 1, field 0 = pre, field 1 = str) with pre == anonymous (scalar 0)
-        if !nm.is_scalar() && nm.tag() == 1 && nm.field(0).is_scalar() {
-            return Some(nm.field(1).bytes());
+fn impure_type_name<'a, C: Core>(rt: &mut Rt<H<C>>, ty: Ref<'a, Expr>) -> R<Option<&'a [u8]>> {
+    if let ExprView::Const(c) = ty.view(rt)? {
+        let nm = c.decl_name(rt)?;
+        if let NameView::Str(s) = nm.view() {
+            if matches!(s.pre().view(), NameView::Anonymous) {
+                return Ok(Some(s.str().bytes()));
+            }
         }
     }
-    None
+    Ok(None)
 }
 
 #[inline]
-fn raw_impure_type_is_scalar(ty: Ref<'_>) -> bool {
-    matches!(
-        raw_impure_type_name(ty),
+fn impure_type_is_scalar<C: Core>(rt: &mut Rt<H<C>>, ty: Ref<'_, Expr>) -> R<bool> {
+    Ok(matches!(
+        impure_type_name(rt, ty)?,
         Some(b"Float" | b"Float32" | b"UInt8" | b"UInt16" | b"UInt32" | b"UInt64" | b"USize")
-    )
+    ))
 }
 
 #[inline]
-fn raw_impure_type_is_possible_ref(ty: Ref<'_>) -> bool {
-    matches!(raw_impure_type_name(ty), Some(b"obj" | b"tobj"))
+fn impure_type_is_possible_ref<C: Core>(rt: &mut Rt<H<C>>, ty: Ref<'_, Expr>) -> R<bool> {
+    Ok(matches!(impure_type_name(rt, ty)?, Some(b"obj" | b"tobj")))
 }
 
 #[inline]
-fn raw_ctor_info_is_scalar(info: Ref<'_>) -> bool {
-    raw_nat_u64(info.field(2)) == Some(0)
-        && raw_nat_u64(info.field(3)) == Some(0)
-        && raw_nat_u64(info.field(4)) == Some(0)
+fn ctor_info_is_scalar(info: Ref<'_, LcnfCtorInfo>) -> bool {
+    nat_u64(info.size()) == Some(0)
+        && nat_u64(info.usize()) == Some(0)
+        && nat_u64(info.ssize()) == Some(0)
 }
 
 struct BorrowFVars {
@@ -1689,7 +1674,7 @@ struct ParamEntry {
     borrow: bool,
     is_scalar: bool,
     is_possible_ref: bool,
-    raw: Obj,
+    raw: Obj<LcnfParam>,
 }
 
 enum BorrowKey {
@@ -1742,18 +1727,21 @@ impl<'a> BorrowCtx<'a> {
             .map(|&(_, idx)| idx)
     }
 
-    fn init_params(&mut self, ps: Ref<'_>, exported: bool) -> R<SmallVec<[ParamEntry; 8]>> {
-        let n = ps.array_size();
-        let mut out = SmallVec::with_capacity(n);
-        for i in 0..n {
-            let p = ps.array_get(i);
-            let id = self.fvs.intern(as_name(p.field(0))?);
-            if raw_param_borrow(p) {
+    fn init_params<C: Core>(
+        &mut self,
+        rt: &mut Rt<H<C>>,
+        ps: Ref<'_, Array<LcnfParam>>,
+        exported: bool,
+    ) -> R<SmallVec<[ParamEntry; 8]>> {
+        let mut out = SmallVec::with_capacity(ps.len());
+        for p in ps.iter() {
+            let id = self.fvs.intern(p.fvar_id());
+            if p.borrow() {
                 self.fvs.annotated_borrow[id as usize] = true;
             }
-            let ty = p.field(2);
-            let is_scalar = raw_impure_type_is_scalar(ty);
-            let is_possible_ref = raw_impure_type_is_possible_ref(ty);
+            let ty = p.type_();
+            let is_scalar = impure_type_is_scalar(rt, ty)?;
+            let is_possible_ref = impure_type_is_possible_ref(rt, ty)?;
             let init_borrow = if exported { false } else { is_possible_ref };
             out.push(ParamEntry {
                 fvar_id: id,
@@ -1766,14 +1754,18 @@ impl<'a> BorrowCtx<'a> {
         Ok(out)
     }
 
-    fn collect_init_code(&mut self, decl_name: Ref<'_, Name>, mut code: Ref<'_>) -> R<bool> {
+    fn collect_init_code<C: Core>(
+        &mut self,
+        rt: &mut Rt<H<C>>,
+        decl_name: Ref<'_, Name>,
+        mut code: Ref<'_, LcnfCode>,
+    ) -> R<bool> {
         loop {
-            match code.tag() {
-                2 => {
-                    // Jp(fdecl, k)
-                    let jp = code.field(0);
-                    let jp_fv = as_name(jp.field(0))?;
-                    let params = self.init_params(jp.field(2), false)?;
+            match code.view() {
+                LcnfCodeView::Jp(x) => {
+                    let jp = x.decl();
+                    let jp_fv = jp.fvar_id();
+                    let params = self.init_params(rt, jp.params(), false)?;
                     let idx = self.groups.len();
                     let h = lean_rt::name::mix_hash(lean_rt::name::hash(decl_name), lean_rt::name::hash(jp_fv));
                     self.groups.push(BorrowGroup {
@@ -1793,64 +1785,57 @@ impl<'a> BorrowCtx<'a> {
                     } else {
                         self.jp_map.insert_unique(h, (h, idx), |&(eh, _)| eh);
                     }
-                    if !self.collect_init_code(decl_name, jp.field(4))? {
+                    if !self.collect_init_code(rt, decl_name, jp.value())? {
                         return Ok(false);
                     }
-                    code = code.field(1);
+                    code = x.k();
                 }
-                4 => {
-                    let alts = code.field(0).field(3);
-                    for i in 0..alts.array_size() {
-                        if !self.collect_init_code(decl_name, raw_alt_code(alts.array_get(i)))? {
+                LcnfCodeView::Cases(x) => {
+                    for alt in x.cases().alts().iter() {
+                        if !self.collect_init_code(rt, decl_name, alt_code(alt))? {
                             return Ok(false);
                         }
                     }
                     return Ok(true);
                 }
-                0 => code = code.field(1), // Let
-                8 => code = code.field(3), // Uset
-                9 => code = code.field(5), // Sset
-                3 | 5 | 6 => return Ok(true),
+                LcnfCodeView::Let(x) => code = x.k(),
+                LcnfCodeView::Uset(x) => code = x.k(),
+                LcnfCodeView::Sset(x) => code = x.k(),
+                LcnfCodeView::Jmp(_) | LcnfCodeView::Return(_) | LcnfCodeView::Unreach(_) => return Ok(true),
                 _ => return Ok(false),
             }
         }
     }
 
-    fn mark_args(&mut self, args: Ref<'_>, forced: bool) -> R<()> {
-        for i in 0..args.array_size() {
-            let a = args.array_get(i);
-            if !a.is_scalar() && a.tag() == 1 {
-                let x = self.fvs.intern(as_name(a.field(0))?);
+    fn mark_args(&mut self, args: Ref<'_, Array<LcnfArg>>, forced: bool) {
+        for a in args.iter() {
+            if let LcnfArgView::Fvar(fv) = a.view() {
+                let x = self.fvs.intern(fv.fvar_id());
                 self.fvs.seed(x, forced);
             }
         }
-        Ok(())
     }
 
-    fn mark_packed_args(&mut self, args: Ref<'_>) -> R<()> {
-        for i in 0..args.array_size() {
-            let a = args.array_get(i);
-            if !a.is_scalar() && a.tag() == 1 {
-                let x = self.fvs.intern(as_name(a.field(0))?);
+    fn mark_packed_args(&mut self, args: Ref<'_, Array<LcnfArg>>) {
+        for a in args.iter() {
+            if let LcnfArgView::Fvar(fv) = a.view() {
+                let x = self.fvs.intern(fv.fvar_id());
                 if self.in_scope.contains(&x) {
                     self.fvs.seed(x, false);
                 }
             }
         }
-        Ok(())
     }
 
-    fn pass_local_args(&mut self, args: Ref<'_>, group_idx: usize, forced: bool) -> R<()> {
-        let n = args.array_size();
-        for i in 0..n {
+    fn pass_local_args(&mut self, args: Ref<'_, Array<LcnfArg>>, group_idx: usize, forced: bool) {
+        for (i, a) in args.iter().enumerate() {
             let (is_scalar, p_borrow, p_fv) = {
                 let p = &self.groups[group_idx].params[i];
                 (p.is_scalar, p.borrow, p.fvar_id)
             };
             if !is_scalar {
-                let a = args.array_get(i);
-                if !a.is_scalar() && a.tag() == 1 {
-                    let x = self.fvs.intern(as_name(a.field(0))?);
+                if let LcnfArgView::Fvar(fv) = a.view() {
+                    let x = self.fvs.intern(fv.fvar_id());
                     if !p_borrow {
                         self.fvs.seed(x, forced);
                     } else {
@@ -1859,20 +1844,16 @@ impl<'a> BorrowCtx<'a> {
                 }
             }
         }
-        Ok(())
     }
 
-    fn own_local_params(&mut self, args: Ref<'_>, group_idx: usize, forced: bool) -> R<()> {
-        let n = args.array_size();
-        for i in 0..n {
+    fn own_local_params(&mut self, args: Ref<'_, Array<LcnfArg>>, group_idx: usize, forced: bool) {
+        for (i, a) in args.iter().enumerate() {
             let p_fv = self.groups[group_idx].params[i].fvar_id;
-            let a = args.array_get(i);
-            if !a.is_scalar() && a.tag() == 1 {
-                let x = self.fvs.intern(as_name(a.field(0))?);
+            if let LcnfArgView::Fvar(fv) = a.view() {
+                let x = self.fvs.intern(fv.fvar_id());
                 self.fvs.edge(x, p_fv, forced);
             }
         }
-        Ok(())
     }
 
     fn ext_sig<C: Core>(
@@ -1888,89 +1869,77 @@ impl<'a> BorrowCtx<'a> {
                 }
             }
         }
-        let Some(opt) = env::compiler::lookup_impure_sig_raw_in_env(rt, self.env_obj, fn_name)? else {
+        let Some(opt) = env::compiler::lookup_impure_sig_in_env(rt, self.env_obj, fn_name)? else {
             return Ok(None);
         };
-        let opt_ref = opt.borrow();
-        if opt_ref.is_scalar() {
+        let Some(sig) = opt.borrow().get() else {
             return Ok(None);
-        }
-        let ps = opt_ref.field(0).field(3);
-        let mut info = SmallVec::with_capacity(ps.array_size());
-        for i in 0..ps.array_size() {
-            let p = ps.array_get(i);
-            info.push((raw_impure_type_is_scalar(p.field(2)), raw_param_borrow(p)));
+        };
+        let ps = sig.params();
+        let mut info = SmallVec::with_capacity(ps.len());
+        for p in ps.iter() {
+            info.push((impure_type_is_scalar(rt, p.type_())?, p.borrow()));
         }
         self.ext_sig_cache.entry(h).or_default().push((fn_name.to_owned(), info.clone()));
         Ok(Some(info))
     }
 
-    fn collect_let_value<C: Core>(&mut self, rt: &mut Rt<H<C>>, result: u32, val: Ref<'_>) -> R<bool> {
-        if val.is_scalar() {
-            return Ok(true);
-        }
-        match val.tag() {
-            11 => {
-                // Reset(n, var)
-                let x = self.fvs.intern(as_name(val.field(1))?);
+    fn collect_let_value<C: Core>(&mut self, rt: &mut Rt<H<C>>, result: u32, val: Ref<'_, LcnfLetValue>) -> R<bool> {
+        match val.view() {
+            LcnfLetValueView::Reset(r) => {
+                let x = self.fvs.intern(r.var());
                 self.fvs.seed(result, true);
                 self.fvs.seed(x, true);
             }
-            12 => {
-                // Reuse(var, i, args)
-                let x = self.fvs.intern(as_name(val.field(0))?);
+            LcnfLetValueView::Reuse(r) => {
+                let x = self.fvs.intern(r.var());
                 self.fvs.seed(result, true);
                 self.fvs.seed(x, true);
-                self.mark_packed_args(val.field(2))?;
+                self.mark_packed_args(r.args());
             }
-            6 => {
-                // Oproj(i, var)
-                let x = self.fvs.intern(as_name(val.field(1))?);
+            LcnfLetValueView::Oproj(p) => {
+                let x = self.fvs.intern(p.var());
                 self.fvs.edge(x, result, false);
                 self.fvs.edge(result, x, false);
             }
-            9 => {
-                // Fap(fn, args)
-                let fn_name = as_name(val.field(0))?;
-                let args = val.field(1);
+            LcnfLetValueView::Fap(fap) => {
+                let fn_name = fap.fn_();
+                let args = fap.args();
                 if is_name_2(fn_name, "Array", "getInternal") || is_name_2(fn_name, "Array", "uget") {
-                    if args.array_size() > 1 {
-                        let a = args.array_get(1);
-                        if !a.is_scalar() && a.tag() == 1 {
-                            let x = self.fvs.intern(as_name(a.field(0))?);
+                    if let Some(a) = args.get(1) {
+                        if let LcnfArgView::Fvar(fv) = a.view() {
+                            let x = self.fvs.intern(fv.fvar_id());
                             self.fvs.edge(x, result, false);
                         }
                     }
                 } else if is_name_2(fn_name, "Array", "get!Internal") {
                     for idx in [1usize, 2usize] {
-                        if args.array_size() > idx {
-                            let a = args.array_get(idx);
-                            if !a.is_scalar() && a.tag() == 1 {
-                                let x = self.fvs.intern(as_name(a.field(0))?);
+                        if let Some(a) = args.get(idx) {
+                            if let LcnfArgView::Fvar(fv) = a.view() {
+                                let x = self.fvs.intern(fv.fvar_id());
                                 self.fvs.edge(x, result, false);
                             }
                         }
                     }
-                } else if args.array_size() > 0 {
+                } else if args.len() > 0 {
                     self.fvs.seed(result, true);
                     if let Some(gi) = self.find_decl_group(fn_name) {
-                        if args.array_size() > self.groups[gi].params.len() {
+                        if args.len() > self.groups[gi].params.len() {
                             return Ok(false);
                         }
-                        self.pass_local_args(args, gi, false)?;
+                        self.pass_local_args(args, gi, false);
                     } else {
                         let Some(sig) = self.ext_sig(rt, fn_name)? else {
                             return Ok(false);
                         };
-                        if args.array_size() > sig.len() {
+                        if args.len() > sig.len() {
                             return Ok(false);
                         }
-                        for i in 0..args.array_size() {
+                        for (i, a) in args.iter().enumerate() {
                             let (is_scalar, p_borrow) = sig[i];
                             if !is_scalar && !p_borrow {
-                                let a = args.array_get(i);
-                                if !a.is_scalar() && a.tag() == 1 {
-                                    let x = self.fvs.intern(as_name(a.field(0))?);
+                                if let LcnfArgView::Fvar(fv) = a.view() {
+                                    let x = self.fvs.intern(fv.fvar_id());
                                     self.fvs.seed(x, false);
                                 }
                             }
@@ -1978,37 +1947,31 @@ impl<'a> BorrowCtx<'a> {
                     }
                 }
             }
-            5 => {
-                // Ctor(i, args)
-                if !raw_ctor_info_is_scalar(val.field(0)) {
+            LcnfLetValueView::Ctor(c) => {
+                if !ctor_info_is_scalar(c.i()) {
                     self.fvs.seed(result, true);
-                    self.mark_packed_args(val.field(1))?;
+                    self.mark_packed_args(c.args());
                 }
             }
-            4 => {
-                // Fvar(fv, args)
-                let x = self.fvs.intern(as_name(val.field(0))?);
+            LcnfLetValueView::Fvar(f) => {
+                let x = self.fvs.intern(f.fvar_id());
                 self.fvs.seed(result, true);
                 self.fvs.seed(x, false);
-                self.mark_args(val.field(1), false)?;
+                self.mark_args(f.args(), false);
             }
-            10 => {
-                // Pap(fn, args)
+            LcnfLetValueView::Pap(p) => {
                 self.fvs.seed(result, true);
-                self.mark_args(val.field(1), false)?;
+                self.mark_args(p.args(), false);
             }
-            0 => {
-                // Lit(val): Lean 4.37 `LitValue.isPossibleRef` (`.str` or `.nat n` with `n > 2^31 - 1`).
-                let lit = val.field(0);
-                if !lit.is_scalar() {
-                    let is_ref = match lit.tag() {
-                        1 => true, // Str
-                        0 => raw_nat_u64(lit.field(0)).map_or(true, |v| v > (1u64 << 31) - 1),
-                        _ => false,
-                    };
-                    if is_ref {
-                        self.fvs.seed(result, true);
-                    }
+            LcnfLetValueView::Lit(l) => {
+                // Lean 4.37 `LitValue.isPossibleRef` (`.str` or `.nat n` with `n > 2^31 - 1`).
+                let is_ref = match l.value().view() {
+                    LcnfLitValueView::Str(_) => true,
+                    LcnfLitValueView::Nat(n) => nat_u64(n.val()).map_or(true, |v| v > (1u64 << 31) - 1),
+                    _ => false,
+                };
+                if is_ref {
+                    self.fvs.seed(result, true);
                 }
             }
             _ => {}
@@ -2020,74 +1983,71 @@ impl<'a> BorrowCtx<'a> {
         &mut self,
         rt: &mut Rt<H<C>>,
         decl_name: Ref<'_, Name>,
-        code: Ref<'_>,
+        code: Ref<'_, LcnfCode>,
     ) -> R<bool> {
-        let mut lets: Vec<(u32, Ref<'_>, Option<(Ref<'_, Name>, Ref<'_>, Ref<'_, FVarId>, Ref<'_, FVarId>)>)> = Vec::new();
+        let mut lets: Vec<(u32, Ref<'_, LcnfLetValue>, Option<(Ref<'_, Name>, Ref<'_, Array<LcnfArg>>, Ref<'_, FVarId>, Ref<'_, FVarId>)>)> = Vec::new();
         let mut cur = code;
         let ok = loop {
-            match cur.tag() {
-                0 => {
-                    // Let(decl, k)
-                    let ld = cur.field(0);
-                    let next = cur.field(1);
-                    let ld_fv = as_name(ld.field(0))?;
+            match cur.view() {
+                LcnfCodeView::Let(l) => {
+                    let ld = l.decl();
+                    let next = l.k();
+                    let ld_fv = ld.fvar_id();
                     let res_id = self.fvs.intern(ld_fv);
-                    let lv = ld.field(3);
-                    let tail = if !lv.is_scalar() && lv.tag() == 9 && !next.is_scalar() && next.tag() == 5 {
-                        Some((as_name(lv.field(0))?, lv.field(1), ld_fv, as_name(next.field(0))?))
-                    } else {
-                        None
+                    let lv = ld.value();
+                    let tail = match (lv.view(), next.view()) {
+                        (LcnfLetValueView::Fap(fap), LcnfCodeView::Return(ret)) => {
+                            Some((fap.fn_(), fap.args(), ld_fv, ret.fvar_id()))
+                        }
+                        _ => None,
                     };
                     lets.push((res_id, lv, tail));
                     cur = next;
                 }
-                2 => {
-                    // Jp(fdecl, k)
-                    let jp = cur.field(0);
-                    let ps = jp.field(2);
-                    let mut added: SmallVec<[u32; 8]> = SmallVec::with_capacity(ps.array_size());
-                    for i in 0..ps.array_size() {
-                        let id = self.fvs.intern(as_name(ps.array_get(i).field(0))?);
+                LcnfCodeView::Jp(x) => {
+                    let jp = x.decl();
+                    let ps = jp.params();
+                    let mut added: SmallVec<[u32; 8]> = SmallVec::with_capacity(ps.len());
+                    for p in ps.iter() {
+                        let id = self.fvs.intern(p.fvar_id());
                         if self.in_scope.insert(id) {
                             added.push(id);
                         }
                     }
-                    let ok_val = self.collect_code(rt, decl_name, jp.field(4))?;
+                    let ok_val = self.collect_code(rt, decl_name, jp.value())?;
                     for id in added {
                         self.in_scope.remove(&id);
                     }
                     if !ok_val {
                         break false;
                     }
-                    cur = cur.field(1);
+                    cur = x.k();
                 }
-                3 => {
-                    // Jmp(jp, args)
-                    let Some(gi) = self.find_jp_group(decl_name, as_name(cur.field(0))?) else {
+                LcnfCodeView::Jmp(x) => {
+                    let Some(gi) = self.find_jp_group(decl_name, x.fvar_id()) else {
                         break false;
                     };
-                    let args = cur.field(1);
-                    if args.array_size() > self.groups[gi].params.len() {
+                    let args = x.args();
+                    if args.len() > self.groups[gi].params.len() {
                         break false;
                     }
-                    self.pass_local_args(args, gi, false)?;
-                    self.own_local_params(args, gi, true)?;
+                    self.pass_local_args(args, gi, false);
+                    self.own_local_params(args, gi, true);
                     break true;
                 }
-                4 => {
-                    let alts = cur.field(0).field(3);
+                LcnfCodeView::Cases(x) => {
                     let mut all_ok = true;
-                    for i in 0..alts.array_size() {
-                        if !self.collect_code(rt, decl_name, raw_alt_code(alts.array_get(i)))? {
+                    for alt in x.cases().alts().iter() {
+                        if !self.collect_code(rt, decl_name, alt_code(alt))? {
                             all_ok = false;
                             break;
                         }
                     }
                     break all_ok;
                 }
-                8 => cur = cur.field(3), // Uset
-                9 => cur = cur.field(5), // Sset
-                5 | 6 => break true,     // Return / Unreach
+                LcnfCodeView::Uset(x) => cur = x.k(),
+                LcnfCodeView::Sset(x) => cur = x.k(),
+                LcnfCodeView::Return(_) | LcnfCodeView::Unreach(_) => break true,
                 _ => break false,
             }
         };
@@ -2103,10 +2063,10 @@ impl<'a> BorrowCtx<'a> {
                     let Some(gi) = self.find_decl_group(f) else {
                         return Ok(false);
                     };
-                    if args.array_size() > self.groups[gi].params.len() {
+                    if args.len() > self.groups[gi].params.len() {
                         return Ok(false);
                     }
-                    self.own_local_params(args, gi, true)?;
+                    self.own_local_params(args, gi, true);
                 }
             }
         }
@@ -2122,11 +2082,11 @@ fn lcnf_infer_borrow<C: Core>(rt: &mut Rt<H<C>>, args: &[u64]) -> R<u64> {
     let Some(core_ctx_raw) = rt.object_arg(args, 3) else { return rt.fallback(args); };
     let Some(core_st_raw) = rt.object_arg(args, 4) else { return rt.fallback(args); };
 
-    let Some(has_trace) = raw_core_ctx_has_trace(core_ctx_raw) else { return rt.fallback(args); };
+    let Some(has_trace) = core_ctx_has_trace(core_ctx_raw) else { return rt.fallback(args); };
     if has_trace {
         return rt.fallback(args);
     }
-    let env_obj = raw_st_ref_field0_owned(core_st_raw);
+    let env_obj = st_ref_core_env_owned(core_st_raw)?;
     let Ok(checked_env) = env::Env::of(env_obj.borrow()) else {
         return rt.fallback(args);
     };
@@ -2137,8 +2097,8 @@ fn lcnf_infer_borrow<C: Core>(rt: &mut Rt<H<C>>, args: &[u64]) -> R<u64> {
         return rt.fallback(args);
     };
 
-    let n = decls_raw.array_size();
-    let decls: Vec<Obj> = (0..n).map(|i| decls_raw.array_get(i).to_owned()).collect();
+    let decls_arr = decls_raw.downcast::<Array<LcnfDecl>>().map_err(Trap)?;
+    let decls: Vec<Obj<LcnfDecl>> = decls_arr.iter().map(|d| d.to_owned()).collect();
 
     let mut ctx = BorrowCtx {
         env_obj: env_obj.borrow(),
@@ -2152,16 +2112,15 @@ fn lcnf_infer_borrow<C: Core>(rt: &mut Rt<H<C>>, args: &[u64]) -> R<u64> {
 
     // 1. Initialize ParamMap entries (`mkInitParamMap`).
     for d in &decls {
-        let val = d.borrow().field(1);
-        if !val.is_scalar() && val.tag() == 0 {
-            let sig = d.borrow().field(0);
-            let dname = as_name(sig.field(0))?;
+        if let LcnfDeclValueView::Code(code) = d.borrow().value().view() {
+            let sig = d.borrow().to_signature();
+            let dname = sig.name();
             let exported_val = rt.call_values_scalar(
                 is_export_fn,
                 vec![Value::Obj(env_obj.clone()), Value::Obj(dname.to_owned().erase())],
             )?;
             let exported = exported_val != 0;
-            let params = ctx.init_params(sig.field(3), exported)?;
+            let params = ctx.init_params(rt, sig.params(), exported)?;
             let idx = ctx.groups.len();
             let h = lean_rt::name::hash(dname);
             ctx.groups.push(BorrowGroup { key: BorrowKey::Decl(dname.to_owned()), params });
@@ -2176,7 +2135,7 @@ fn lcnf_infer_borrow<C: Core>(rt: &mut Rt<H<C>>, args: &[u64]) -> R<u64> {
             } else {
                 ctx.decl_map.insert_unique(h, (h, idx), |&(eh, _)| eh);
             }
-            if !ctx.collect_init_code(dname, val.field(0))? {
+            if !ctx.collect_init_code(rt, dname, code.code())? {
                 drop(ctx);
                 drop(env_obj);
                 return rt.fallback(args);
@@ -2199,17 +2158,15 @@ fn lcnf_infer_borrow<C: Core>(rt: &mut Rt<H<C>>, args: &[u64]) -> R<u64> {
 
     // 3. Build ownership constraints across all decls.
     for d in &decls {
-        let val = d.borrow().field(1);
-        if !val.is_scalar() && val.tag() == 0 {
-            let sig = d.borrow().field(0);
-            let dname = as_name(sig.field(0))?;
-            let ps = sig.field(3);
+        if let LcnfDeclValueView::Code(code) = d.borrow().value().view() {
+            let sig = d.borrow().to_signature();
+            let dname = sig.name();
             ctx.in_scope.clear();
-            for i in 0..ps.array_size() {
-                let id = ctx.fvs.intern(as_name(ps.array_get(i).field(0))?);
+            for p in sig.params().iter() {
+                let id = ctx.fvs.intern(p.fvar_id());
                 ctx.in_scope.insert(id);
             }
-            if !ctx.collect_code(rt, dname, val.field(0))? {
+            if !ctx.collect_code(rt, dname, code.code())? {
                 drop(ctx);
                 drop(env_obj);
                 return rt.fallback(args);
@@ -2239,7 +2196,8 @@ fn lcnf_infer_borrow<C: Core>(rt: &mut Rt<H<C>>, args: &[u64]) -> R<u64> {
         cap *= 2;
     }
     let mask = cap - 1;
-    let mut buckets: Vec<Obj> = (0..cap).map(|_| Obj::scalar(0)).collect();
+    let mut buckets: Vec<Obj<AssocList<Any, Array<LcnfParam>>>> =
+        (0..cap).map(|_| Obj::<AssocList<Any, Array<LcnfParam>>>::nil()).collect();
     let mut map_size = 0usize;
     let mut active = vec![false; n_groups];
     for &(_, idx) in ctx.decl_map.iter() {
@@ -2267,21 +2225,24 @@ fn lcnf_infer_borrow<C: Core>(rt: &mut Rt<H<C>>, args: &[u64]) -> R<u64> {
         };
         let ps_arr = Obj::array_of(g.params.into_iter().map(|p| {
             let final_borrow = p.borrow && !ctx.fvs.owners[p.fvar_id as usize];
-            if raw_param_borrow(p.raw.borrow()) == final_borrow {
+            if p.raw.borrow().borrow() == final_borrow {
                 p.raw
             } else {
-                let mut o = p.raw.borrow().copy_ctor();
-                o.set_scalar_field(3, 0, final_borrow);
-                o
+                let mut m = p.raw.into_mut();
+                m.set_borrow(final_borrow);
+                m.into_obj()
             }
-        }))
-        .erase();
+        }));
         let bidx = scramble_hash(key_hash) & mask;
-        let tail = std::mem::replace(&mut buckets[bidx], Obj::scalar(0));
-        buckets[bidx] = Obj::ctor(1, [key_obj, ps_arr, tail], 0);
+        let tail = std::mem::replace(&mut buckets[bidx], Obj::<AssocList<Any, Array<LcnfParam>>>::nil());
+        buckets[bidx] = Obj::<AssocList<Any, Array<LcnfParam>>>::cons(key_obj, ps_arr, tail);
         map_size += 1;
     }
-    let map_obj = Obj::ctor(0, [Obj::small(map_size).erase(), Obj::array_of(buckets.into_iter()).erase()], 0);
+    let map_obj = Obj::<HashMapRaw<Any, Array<LcnfParam>>>::new(
+        Obj::<Nat>::small(map_size),
+        Obj::array_of(buckets.into_iter()),
+    )
+    .erase();
 
     let ann_fvs: Vec<Obj<FVarId>> = ctx
         .fvs
@@ -2297,20 +2258,21 @@ fn lcnf_infer_borrow<C: Core>(rt: &mut Rt<H<C>>, args: &[u64]) -> R<u64> {
         ann_cap *= 2;
     }
     let ann_mask = ann_cap - 1;
-    let mut ann_buckets: Vec<Obj> = (0..ann_cap).map(|_| Obj::scalar(0)).collect();
+    let mut ann_buckets: Vec<Obj<AssocList<FVarId, Any>>> =
+        (0..ann_cap).map(|_| Obj::<AssocList<FVarId, Any>>::nil()).collect();
     for fv in ann_fvs {
         let bidx = fvar_hash_index(fv.borrow()) & ann_mask;
-        let tail = std::mem::replace(&mut ann_buckets[bidx], Obj::scalar(0));
-        ann_buckets[bidx] = Obj::ctor(1, [fv.erase(), Obj::scalar(0), tail], 0);
+        let tail = std::mem::replace(&mut ann_buckets[bidx], Obj::<AssocList<FVarId, Any>>::nil());
+        ann_buckets[bidx] = Obj::<AssocList<FVarId, Any>>::cons(fv, Obj::scalar(0), tail);
     }
-    let ann_obj = Obj::ctor(
-        0,
-        [Obj::small(ann_size).erase(), Obj::array_of(ann_buckets.into_iter()).erase()],
-        0,
-    );
+    let ann_obj = Obj::<HashMapRaw<FVarId, Any>>::new(
+        Obj::<Nat>::small(ann_size),
+        Obj::array_of(ann_buckets.into_iter()),
+    )
+    .erase();
 
     let param_map = Obj::ctor(0, [map_obj, ann_obj], 0);
-    Ok(Obj::ctor(0, [param_map], 0).into_raw() as u64)
+    Ok(Give::give(Obj::<EstOut<Any, Any, Any>>::ok(param_map)))
 }
 
 // ===========================================================================
@@ -2323,75 +2285,63 @@ const IR_MAX_CTOR_SCALARS_SIZE: u64 = 1023;
 const IR_FAST_IDX_LIMIT: usize = 65_536;
 
 #[inline]
-fn ir_type_tag(ty: Ref<'_>) -> usize {
-    if ty.is_scalar() {
-        ty.unbox()
-    } else {
-        ty.tag() as usize
-    }
+fn ir_type_is_obj(ty: Ref<'_, IrType>) -> bool {
+    matches!(
+        ty.view(),
+        IrTypeView::Object | IrTypeView::Tobject | IrTypeView::Tagged | IrTypeView::Void
+    )
 }
 
 #[inline]
-fn ir_type_is_obj(ty: Ref<'_>) -> bool {
-    matches!(ir_type_tag(ty), 7 | 8 | 12 | 13)
+fn ir_type_is_scalar(ty: Ref<'_, IrType>) -> bool {
+    matches!(
+        ty.view(),
+        IrTypeView::Float
+            | IrTypeView::Uint8
+            | IrTypeView::Uint16
+            | IrTypeView::Uint32
+            | IrTypeView::Uint64
+            | IrTypeView::Usize
+            | IrTypeView::Float32
+    )
 }
 
-#[inline]
-fn ir_type_is_scalar(ty: Ref<'_>) -> bool {
-    matches!(ir_type_tag(ty), 0..=5 | 9)
-}
-
-fn ir_type_eq(a: Ref<'_>, b: Ref<'_>) -> bool {
+fn ir_type_eq(a: Ref<'_, IrType>, b: Ref<'_, IrType>) -> bool {
     if a.same(b) {
         return true;
     }
-    if a.is_scalar() || b.is_scalar() {
-        return a.is_scalar() && b.is_scalar() && a.unbox() == b.unbox();
-    }
-    let ta = a.tag();
-    if ta != b.tag() {
-        return false;
-    }
-    match ta {
-        10 => {
-            let na = a.field(0);
-            let nb = b.field(0);
-            let names_eq = if na.is_scalar() && nb.is_scalar() {
-                true
-            } else if !na.is_scalar() && !nb.is_scalar() {
-                match (na.field(0).downcast::<Name>(), nb.field(0).downcast::<Name>()) {
-                    (Ok(x), Ok(y)) => x.same(y) || lean_rt::name::eq(x, y),
-                    _ => false,
-                }
-            } else {
-                false
-            };
-            if !names_eq {
-                return false;
-            }
-            let tsa = a.field(1);
-            let tsb = b.field(1);
-            let len = tsa.array_size();
-            if len != tsb.array_size() {
-                return false;
-            }
-            (0..len).all(|i| ir_type_eq(tsa.array_get(i), tsb.array_get(i)))
-        }
-        11 => {
-            let names_eq = match (a.field(0).downcast::<Name>(), b.field(0).downcast::<Name>()) {
-                (Ok(x), Ok(y)) => x.same(y) || lean_rt::name::eq(x, y),
+    match (a.view(), b.view()) {
+        (IrTypeView::Float, IrTypeView::Float)
+        | (IrTypeView::Uint8, IrTypeView::Uint8)
+        | (IrTypeView::Uint16, IrTypeView::Uint16)
+        | (IrTypeView::Uint32, IrTypeView::Uint32)
+        | (IrTypeView::Uint64, IrTypeView::Uint64)
+        | (IrTypeView::Usize, IrTypeView::Usize)
+        | (IrTypeView::Erased, IrTypeView::Erased)
+        | (IrTypeView::Object, IrTypeView::Object)
+        | (IrTypeView::Tobject, IrTypeView::Tobject)
+        | (IrTypeView::Float32, IrTypeView::Float32)
+        | (IrTypeView::Tagged, IrTypeView::Tagged)
+        | (IrTypeView::Void, IrTypeView::Void) => true,
+        (IrTypeView::Struct(sa), IrTypeView::Struct(sb)) => {
+            let names_eq = match (sa.lean_type_name().get(), sb.lean_type_name().get()) {
+                (None, None) => true,
+                (Some(x), Some(y)) => x.same(y) || lean_rt::name::eq(x, y),
                 _ => false,
             };
             if !names_eq {
                 return false;
             }
-            let tsa = a.field(1);
-            let tsb = b.field(1);
-            let len = tsa.array_size();
-            if len != tsb.array_size() {
+            let (tsa, tsb) = (sa.types(), sb.types());
+            tsa.len() == tsb.len() && tsa.iter().zip(tsb.iter()).all(|(x, y)| ir_type_eq(x, y))
+        }
+        (IrTypeView::Union(ua), IrTypeView::Union(ub)) => {
+            let (na, nb) = (ua.lean_type_name(), ub.lean_type_name());
+            if !(na.same(nb) || lean_rt::name::eq(na, nb)) {
                 return false;
             }
-            (0..len).all(|i| ir_type_eq(tsa.array_get(i), tsb.array_get(i)))
+            let (tsa, tsb) = (ua.types(), ub.types());
+            tsa.len() == tsb.len() && tsa.iter().zip(tsb.iter()).all(|(x, y)| ir_type_eq(x, y))
         }
         _ => false,
     }
@@ -2408,29 +2358,29 @@ struct IrChecker<'a> {
     found_vars_slow: FxHashSet<u64>,
     found_jps_fast: Vec<bool>,
     found_jps_slow: FxHashSet<u64>,
-    local_vars_fast: Vec<Option<Ref<'a>>>,
-    local_vars_slow: FxHashMap<u64, Ref<'a>>,
+    local_vars_fast: Vec<Option<Ref<'a, IrType>>>,
+    local_vars_slow: FxHashMap<u64, Ref<'a, IrType>>,
     local_jps_fast: Vec<bool>,
     local_jps_slow: FxHashSet<u64>,
-    var_trail: Vec<(u64, Option<Ref<'a>>)>,
+    var_trail: Vec<(u64, Option<Ref<'a, IrType>>)>,
     jp_trail: Vec<(u64, bool)>,
 }
 
 impl<'a> IrChecker<'a> {
-    fn new(decls: Ref<'a>) -> R<Self> {
-        let n = decls.array_size();
+    fn new(decls: Ref<'a, Array<IrDecl>>) -> Self {
         let mut local_decls: FxHashMap<u64, SmallVec<[(Ref<'a, Name>, usize); 1]>> = FxHashMap::default();
-        for i in 0..n {
-            let d = decls.array_get(i);
-            let nm = as_name(d.field(0))?;
-            let arity = d.field(1).array_size();
+        for d in decls.iter() {
+            let (nm, arity) = match d.view() {
+                IrDeclView::Fdecl(f) => (f.f(), f.xs().len()),
+                IrDeclView::Extern(e) => (e.f(), e.xs().len()),
+            };
             let h = lean_rt::name::hash(nm);
             let bucket = local_decls.entry(h).or_default();
             if !bucket.iter().any(|(k, _)| k.same(nm) || lean_rt::name::eq(*k, nm)) {
                 bucket.push((nm, arity));
             }
         }
-        Ok(Self {
+        Self {
             local_decls,
             env_arity_cache: FxHashMap::default(),
             found_vars_fast: Vec::new(),
@@ -2443,7 +2393,7 @@ impl<'a> IrChecker<'a> {
             local_jps_slow: FxHashSet::default(),
             var_trail: Vec::new(),
             jp_trail: Vec::new(),
-        })
+        }
     }
 
     fn reset_for_decl(&mut self) {
@@ -2494,7 +2444,7 @@ impl<'a> IrChecker<'a> {
     }
 
     #[inline]
-    fn add_local_var(&mut self, id: u64, ty: Ref<'a>) {
+    fn add_local_var(&mut self, id: u64, ty: Ref<'a, IrType>) {
         let idx = id as usize;
         if idx < IR_FAST_IDX_LIMIT {
             if idx >= self.local_vars_fast.len() {
@@ -2551,7 +2501,7 @@ impl<'a> IrChecker<'a> {
     }
 
     #[inline]
-    fn get_var_type(&self, id: u64) -> Option<Ref<'a>> {
+    fn get_var_type(&self, id: u64) -> Option<Ref<'a, IrType>> {
         let idx = id as usize;
         if idx < IR_FAST_IDX_LIMIT {
             self.local_vars_fast.get(idx).copied().flatten()
@@ -2571,34 +2521,26 @@ impl<'a> IrChecker<'a> {
     }
 
     #[inline]
-    fn check_var(&self, x: Ref<'_>) -> bool {
-        raw_nat_u64(x).is_some_and(|id| self.get_var_type(id).is_some())
+    fn check_var(&self, x: Ref<'_, Nat>) -> bool {
+        nat_u64(x).is_some_and(|id| self.get_var_type(id).is_some())
     }
 
     #[inline]
-    fn check_obj_var(&self, x: Ref<'_>) -> bool {
-        raw_nat_u64(x).and_then(|id| self.get_var_type(id)).is_some_and(ir_type_is_obj)
+    fn check_obj_var(&self, x: Ref<'_, Nat>) -> bool {
+        nat_u64(x).and_then(|id| self.get_var_type(id)).is_some_and(ir_type_is_obj)
     }
 
     #[inline]
-    fn check_arg(&self, a: Ref<'_>) -> bool {
-        if a.is_scalar() {
-            true
-        } else if a.tag() == 0 {
-            self.check_var(a.field(0))
-        } else {
-            false
+    fn check_arg(&self, a: Ref<'_, IrArg>) -> bool {
+        match a.view() {
+            IrArgView::Erased => true,
+            IrArgView::Var(v) => self.check_var(v.id_()),
         }
     }
 
     #[inline]
-    fn check_args(&self, ys: Ref<'_>) -> bool {
-        for i in 0..ys.array_size() {
-            if !self.check_arg(ys.array_get(i)) {
-                return false;
-            }
-        }
-        true
+    fn check_args(&self, ys: Ref<'_, Array<IrArg>>) -> bool {
+        ys.iter().all(|a| self.check_arg(a))
     }
 
     fn get_decl_arity(&mut self, env_arity: &mut EnvArity<'_>, name: Ref<'_, Name>) -> R<Option<usize>> {
@@ -2624,19 +2566,15 @@ impl<'a> IrChecker<'a> {
         Ok(opt_arity)
     }
 
-    fn check_expr(&mut self, env_arity: &mut EnvArity<'_>, ty: Ref<'a>, e: Ref<'a>) -> R<bool> {
-        if e.is_scalar() {
-            return Ok(false);
-        }
-        match e.tag() {
-            0 => {
-                let c = e.field(0);
-                let ys = e.field(1);
+    fn check_expr(&mut self, env_arity: &mut EnvArity<'_>, ty: Ref<'a, IrType>, e: Ref<'a, IrExpr>) -> R<bool> {
+        match e.view() {
+            IrExprView::Ctor(ct) => {
+                let c = ct.i();
                 let (Some(cidx), Some(size), Some(usize_), Some(ssize)) = (
-                    raw_nat_u64(c.field(1)),
-                    raw_nat_u64(c.field(2)),
-                    raw_nat_u64(c.field(3)),
-                    raw_nat_u64(c.field(4)),
+                    nat_u64(c.cidx()),
+                    nat_u64(c.size()),
+                    nat_u64(c.usize()),
+                    nat_u64(c.ssize()),
                 ) else {
                     return Ok(false);
                 };
@@ -2653,157 +2591,150 @@ impl<'a> IrChecker<'a> {
                     return Ok(false);
                 }
                 if is_ref {
-                    return Ok(ir_type_is_obj(ty) && self.check_args(ys));
+                    return Ok(ir_type_is_obj(ty) && self.check_args(ct.ys()));
                 }
                 Ok(true)
             }
-            1 => Ok(self.check_obj_var(e.field(1)) && ir_type_is_obj(ty)),
-            2 => Ok(self.check_obj_var(e.field(0)) && self.check_args(e.field(2)) && ir_type_is_obj(ty)),
-            3 => {
-                let Some(idx) = raw_nat_u64(e.field(0)) else { return Ok(false); };
-                let Some(x_id) = raw_nat_u64(e.field(1)) else { return Ok(false); };
+            IrExprView::Reset(r) => Ok(self.check_obj_var(r.x()) && ir_type_is_obj(ty)),
+            IrExprView::Reuse(r) => Ok(self.check_obj_var(r.x()) && self.check_args(r.ys()) && ir_type_is_obj(ty)),
+            IrExprView::Proj(p) => {
+                let Some(idx) = nat_u64(p.i()) else { return Ok(false); };
+                let Some(x_id) = nat_u64(p.x()) else { return Ok(false); };
                 let Some(x_ty) = self.get_var_type(x_id) else { return Ok(false); };
-                match ir_type_tag(x_ty) {
-                    7 | 8 => Ok(ir_type_is_obj(ty)),
-                    10 | 11 => {
-                        let tys = x_ty.field(1);
-                        let i = idx as usize;
-                        Ok(i < tys.array_size() && ir_type_eq(tys.array_get(i), ty))
-                    }
-                    12 => Ok(true),
+                match x_ty.view() {
+                    IrTypeView::Object | IrTypeView::Tobject => Ok(ir_type_is_obj(ty)),
+                    IrTypeView::Struct(s) => Ok(s.types().get(idx as usize).is_some_and(|t| ir_type_eq(t, ty))),
+                    IrTypeView::Union(u) => Ok(u.types().get(idx as usize).is_some_and(|t| ir_type_eq(t, ty))),
+                    IrTypeView::Tagged => Ok(true),
                     _ => Ok(false),
                 }
             }
-            4 => Ok(self.check_obj_var(e.field(1)) && ir_type_tag(ty) == 5),
-            5 => Ok(self.check_obj_var(e.field(2)) && ir_type_is_scalar(ty)),
-            6 => {
-                let f = as_name(e.field(0))?;
-                let ys = e.field(1);
-                let Some(arity) = self.get_decl_arity(env_arity, f)? else { return Ok(false); };
-                Ok(ys.array_size() == arity && self.check_args(ys))
+            IrExprView::Uproj(p) => Ok(self.check_obj_var(p.x()) && matches!(ty.view(), IrTypeView::Usize)),
+            IrExprView::Sproj(p) => Ok(self.check_obj_var(p.x()) && ir_type_is_scalar(ty)),
+            IrExprView::Fap(fap) => {
+                let ys = fap.ys();
+                let Some(arity) = self.get_decl_arity(env_arity, fap.c())? else { return Ok(false); };
+                Ok(ys.len() == arity && self.check_args(ys))
             }
-            7 => {
-                let f = as_name(e.field(0))?;
-                let ys = e.field(1);
-                let Some(arity) = self.get_decl_arity(env_arity, f)? else { return Ok(false); };
-                Ok(ys.array_size() < arity && self.check_args(ys) && ir_type_is_obj(ty))
+            IrExprView::Pap(pap) => {
+                let ys = pap.ys();
+                let Some(arity) = self.get_decl_arity(env_arity, pap.c())? else { return Ok(false); };
+                Ok(ys.len() < arity && self.check_args(ys) && ir_type_is_obj(ty))
             }
-            8 => Ok(self.check_obj_var(e.field(0)) && self.check_args(e.field(1)) && ir_type_is_obj(ty)),
-            9 => {
+            IrExprView::Ap(ap) => Ok(self.check_obj_var(ap.x()) && self.check_args(ap.ys()) && ir_type_is_obj(ty)),
+            IrExprView::Box(b) => {
                 if !ir_type_is_obj(ty) {
                     return Ok(false);
                 }
-                let Some(x_id) = raw_nat_u64(e.field(1)) else { return Ok(false); };
+                let Some(x_id) = nat_u64(b.x()) else { return Ok(false); };
                 let Some(x_ty) = self.get_var_type(x_id) else { return Ok(false); };
-                Ok(ir_type_is_scalar(x_ty) && ir_type_eq(x_ty, e.field(0)))
+                Ok(ir_type_is_scalar(x_ty) && ir_type_eq(x_ty, b.ty()))
             }
-            10 => Ok(ir_type_is_scalar(ty) && self.check_obj_var(e.field(0))),
-            11 => {
-                let v = e.field(0);
-                if !v.is_scalar() && v.tag() == 1 {
-                    Ok(ir_type_is_obj(ty))
-                } else {
-                    Ok(true)
-                }
-            }
-            12 => Ok(self.check_obj_var(e.field(0)) && ir_type_tag(ty) == 1),
-            _ => Ok(false),
+            IrExprView::Unbox(u) => Ok(ir_type_is_scalar(ty) && self.check_obj_var(u.x())),
+            IrExprView::Lit(l) => match l.v().view() {
+                IrLitValView::Str(_) => Ok(ir_type_is_obj(ty)),
+                IrLitValView::Num(_) => Ok(true),
+            },
+            IrExprView::IsShared(s) => Ok(self.check_obj_var(s.x()) && matches!(ty.view(), IrTypeView::Uint8)),
         }
     }
 
-    fn bind_params(&mut self, ps: Ref<'a>) -> bool {
-        for i in 0..ps.array_size() {
-            let p = ps.array_get(i);
-            let Some(id) = raw_nat_u64(p.field(0)) else { return false; };
+    fn bind_params(&mut self, ps: Ref<'a, Array<IrParam>>) -> bool {
+        for p in ps.iter() {
+            let Some(id) = nat_u64(p.x()) else { return false; };
             if !self.mark_var(id) {
                 return false;
             }
-            self.add_local_var(id, p.field(1));
+            self.add_local_var(id, p.ty());
         }
         true
     }
 
-    fn check_fn_body(&mut self, env_arity: &mut EnvArity<'_>, mut body: Ref<'a>) -> R<bool> {
+    fn check_fn_body(&mut self, env_arity: &mut EnvArity<'_>, mut body: Ref<'a, IrFnBody>) -> R<bool> {
         let var_mark = self.var_trail.len();
         let jp_mark = self.jp_trail.len();
         let ok = loop {
-            if body.is_scalar() {
-                break body.unbox() == 12;
-            }
-            match body.tag() {
-                0 => {
-                    let Some(x_id) = raw_nat_u64(body.field(0)) else { break false; };
-                    let t = body.field(1);
-                    let v = body.field(2);
-                    if !self.check_expr(env_arity, t, v)? {
+            match body.view() {
+                IrFnBodyView::Unreachable => break true,
+                IrFnBodyView::Vdecl(v) => {
+                    let Some(x_id) = nat_u64(v.x()) else { break false; };
+                    let t = v.ty();
+                    if !self.check_expr(env_arity, t, v.e())? {
                         break false;
                     }
                     if !self.mark_var(x_id) {
                         break false;
                     }
                     self.add_local_var(x_id, t);
-                    body = body.field(3);
+                    body = v.b();
                 }
-                1 => {
-                    let Some(j_id) = raw_nat_u64(body.field(0)) else { break false; };
+                IrFnBodyView::Jdecl(j) => {
+                    let Some(j_id) = nat_u64(j.j()) else { break false; };
                     if !self.mark_jp(j_id) {
                         break false;
                     }
                     let v_var_mark = self.var_trail.len();
                     let v_jp_mark = self.jp_trail.len();
-                    let v_ok = self.bind_params(body.field(1)) && self.check_fn_body(env_arity, body.field(2))?;
+                    let v_ok = self.bind_params(j.xs()) && self.check_fn_body(env_arity, j.v())?;
                     self.unwind(v_var_mark, v_jp_mark);
                     if !v_ok {
                         break false;
                     }
                     self.add_local_jp(j_id);
-                    body = body.field(3);
+                    body = j.b();
                 }
-                2 => {
-                    if !self.check_var(body.field(0)) || !self.check_arg(body.field(2)) {
+                IrFnBodyView::Set(s) => {
+                    if !self.check_var(s.x()) || !self.check_arg(s.y()) {
                         break false;
                     }
-                    body = body.field(3);
+                    body = s.b();
                 }
-                3 => {
-                    if !self.check_var(body.field(0)) {
+                IrFnBodyView::SetTag(s) => {
+                    if !self.check_var(s.x()) {
                         break false;
                     }
-                    body = body.field(2);
+                    body = s.b();
                 }
-                4 => {
-                    if !self.check_var(body.field(0)) || !self.check_var(body.field(2)) {
+                IrFnBodyView::Uset(u) => {
+                    if !self.check_var(u.x()) || !self.check_var(u.y()) {
                         break false;
                     }
-                    body = body.field(3);
+                    body = u.b();
                 }
-                5 => {
-                    if !self.check_var(body.field(0)) || !self.check_var(body.field(3)) {
+                IrFnBodyView::Sset(s) => {
+                    if !self.check_var(s.x()) || !self.check_var(s.y()) {
                         break false;
                     }
-                    body = body.field(5);
+                    body = s.b();
                 }
-                6 | 7 => {
-                    if !self.check_var(body.field(0)) {
+                IrFnBodyView::Inc(x) => {
+                    if !self.check_var(x.x()) {
                         break false;
                     }
-                    body = body.field(2);
+                    body = x.b();
                 }
-                8 => {
-                    if !self.check_var(body.field(0)) {
+                IrFnBodyView::Dec(x) => {
+                    if !self.check_var(x.x()) {
                         break false;
                     }
-                    body = body.field(1);
+                    body = x.b();
                 }
-                9 => {
-                    if !self.check_var(body.field(1)) {
+                IrFnBodyView::Del(x) => {
+                    if !self.check_var(x.x()) {
                         break false;
                     }
-                    let alts = body.field(3);
+                    body = x.b();
+                }
+                IrFnBodyView::Case(c) => {
+                    if !self.check_var(c.x()) {
+                        break false;
+                    }
                     let mut all_ok = true;
-                    for i in 0..alts.array_size() {
-                        let alt = alts.array_get(i);
-                        let alt_body = if alt.tag() == 0 { alt.field(1) } else { alt.field(0) };
+                    for alt in c.cs().iter() {
+                        let alt_body = match alt.view() {
+                            IrAltView::Ctor(a) => a.b(),
+                            IrAltView::Default(a) => a.b(),
+                        };
                         if !self.check_fn_body(env_arity, alt_body)? {
                             all_ok = false;
                             break;
@@ -2811,28 +2742,24 @@ impl<'a> IrChecker<'a> {
                     }
                     break all_ok;
                 }
-                10 => break self.check_arg(body.field(0)),
-                11 => {
-                    let Some(j_id) = raw_nat_u64(body.field(0)) else { break false; };
-                    break self.has_jp(j_id) && self.check_args(body.field(1));
+                IrFnBodyView::Ret(r) => break self.check_arg(r.x()),
+                IrFnBodyView::Jmp(j) => {
+                    let Some(j_id) = nat_u64(j.j()) else { break false; };
+                    break self.has_jp(j_id) && self.check_args(j.ys());
                 }
-                _ => break false,
             }
         };
         self.unwind(var_mark, jp_mark);
         Ok(ok)
     }
 
-    fn check_decl(&mut self, env_arity: &mut EnvArity<'_>, decl: Ref<'a>) -> R<bool> {
+    fn check_decl(&mut self, env_arity: &mut EnvArity<'_>, decl: Ref<'a, IrDecl>) -> R<bool> {
         self.reset_for_decl();
         let var_mark = self.var_trail.len();
         let jp_mark = self.jp_trail.len();
-        let ok = if !self.bind_params(decl.field(1)) {
-            false
-        } else if decl.tag() == 0 {
-            self.check_fn_body(env_arity, decl.field(3))?
-        } else {
-            true
+        let ok = match decl.view() {
+            IrDeclView::Fdecl(f) => self.bind_params(f.xs()) && self.check_fn_body(env_arity, f.body())?,
+            IrDeclView::Extern(e) => self.bind_params(e.xs()),
         };
         self.unwind(var_mark, jp_mark);
         Ok(ok)
@@ -2846,19 +2773,21 @@ fn ir_check_decl<C: Core>(rt: &mut Rt<H<C>>, args: &[u64]) -> R<u64> {
     let Some(decls_raw) = rt.object_arg(args, 0) else { return rt.fallback(args); };
     let Some(decl_raw) = rt.object_arg(args, 1) else { return rt.fallback(args); };
     let Some(core_st_raw) = rt.object_arg(args, 3) else { return rt.fallback(args); };
-    let env_obj = raw_st_ref_field0_owned(core_st_raw);
+    let env_obj = st_ref_core_env_owned(core_st_raw)?;
     let Ok(checked_env) = env::Env::of(env_obj.borrow()) else {
         return rt.fallback(args);
     };
     if !env::elaborates_natively(rt, checked_env) {
         return rt.fallback(args);
     }
-    let mut checker = IrChecker::new(decls_raw)?;
+    let decls = decls_raw.downcast::<Array<IrDecl>>().map_err(Trap)?;
+    let decl = decl_raw.downcast::<IrDecl>().map_err(Trap)?;
+    let mut checker = IrChecker::new(decls);
     let env = env_obj.borrow();
-    if !checker.check_decl(&mut |name| env::compiler::lookup_ir_decl_arity_in_env(rt, env, name), decl_raw)? {
+    if !checker.check_decl(&mut |name| env::compiler::lookup_ir_decl_arity_in_env(rt, env, name), decl)? {
         return rt.fallback(args);
     }
-    Ok(Obj::ctor(0, [Obj::scalar(0)], 0).into_raw() as u64)
+    Ok(Give::give(Obj::<EstOut<Any, Any, Any>>::ok(Obj::scalar(0))))
 }
 
 fn ir_check_decls<C: Core>(rt: &mut Rt<H<C>>, args: &[u64]) -> R<u64> {
@@ -2867,19 +2796,20 @@ fn ir_check_decls<C: Core>(rt: &mut Rt<H<C>>, args: &[u64]) -> R<u64> {
     }
     let Some(decls_raw) = rt.object_arg(args, 0) else { return rt.fallback(args); };
     let Some(core_st_raw) = rt.object_arg(args, 2) else { return rt.fallback(args); };
-    let env_obj = raw_st_ref_field0_owned(core_st_raw);
+    let env_obj = st_ref_core_env_owned(core_st_raw)?;
     let Ok(checked_env) = env::Env::of(env_obj.borrow()) else {
         return rt.fallback(args);
     };
     if !env::elaborates_natively(rt, checked_env) {
         return rt.fallback(args);
     }
-    let mut checker = IrChecker::new(decls_raw)?;
+    let decls = decls_raw.downcast::<Array<IrDecl>>().map_err(Trap)?;
+    let mut checker = IrChecker::new(decls);
     let env = env_obj.borrow();
     let mut env_arity = |name: Ref<'_, Name>| env::compiler::lookup_ir_decl_arity_in_env(rt, env, name);
     let mut checked = true;
-    for i in 0..decls_raw.array_size() {
-        if !checker.check_decl(&mut env_arity, decls_raw.array_get(i))? {
+    for d in decls.iter() {
+        if !checker.check_decl(&mut env_arity, d)? {
             checked = false;
             break;
         }
@@ -2887,7 +2817,7 @@ fn ir_check_decls<C: Core>(rt: &mut Rt<H<C>>, args: &[u64]) -> R<u64> {
     if !checked {
         return rt.fallback(args);
     }
-    Ok(Obj::ctor(0, [Obj::scalar(0)], 0).into_raw() as u64)
+    Ok(Give::give(Obj::<EstOut<Any, Any, Any>>::ok(Obj::scalar(0))))
 }
 
 pub(super) fn register<C: Core>(rt: &mut Rt<H<C>>) {
@@ -2900,52 +2830,52 @@ pub(super) fn register<C: Core>(rt: &mut Rt<H<C>>) {
 #[cfg(test)]
 mod ir_checker_tests {
     use super::*;
+    use lean_rt::views::{IrAlt, IrDeclInfo, IrLitVal};
 
-    // `Lean.IR` values as the runtime lays them out: an index (`VarId`, `JoinPointId`) is its `Nat`, `IRType`'s
-    // constructors without fields are scalars, and every declaration here is named `[anonymous]`.
-    const U8: usize = 1;
-    const ERASED_ARG: usize = 1;
-
-    fn index(i: usize) -> Obj {
-        Obj::scalar(i)
+    fn index(i: usize) -> Obj<Nat> {
+        Obj::<Nat>::small(i)
     }
-    fn array(items: Vec<Obj>) -> Obj {
-        Obj::array(items.into_iter())
+    fn param(x: usize) -> Obj<IrParam> {
+        Obj::<IrParam>::new(index(x), false, Obj::<IrType>::uint8())
     }
-    fn param(x: usize) -> Obj {
-        Obj::ctor(0, [index(x), Obj::scalar(U8)], 1)
-    }
-    fn var(x: usize) -> Obj {
-        Obj::ctor(0, [index(x)], 0)
+    fn var(x: usize) -> Obj<IrArg> {
+        Obj::<IrArg>::var(index(x))
     }
     /// `let x : u8 := n; b`
-    fn vdecl(x: usize, n: usize, b: Obj) -> Obj {
-        let lit = Obj::ctor(11, [Obj::ctor(0, [Obj::scalar(n)], 0)], 0);
-        Obj::ctor(0, [index(x), Obj::scalar(U8), lit, b], 0)
+    fn vdecl(x: usize, n: usize, b: Obj<IrFnBody>) -> Obj<IrFnBody> {
+        let lit = Obj::<IrExpr>::lit(Obj::<IrLitVal>::num_(index(n)));
+        Obj::<IrFnBody>::vdecl(index(x), Obj::<IrType>::uint8(), lit, b)
     }
     /// `block_j (ps : u8) := v; b`
-    fn jdecl(j: usize, ps: &[usize], v: Obj, b: Obj) -> Obj {
-        Obj::ctor(1, [index(j), array(ps.iter().map(|&p| param(p)).collect()), v, b], 0)
+    fn jdecl(j: usize, ps: &[usize], v: Obj<IrFnBody>, b: Obj<IrFnBody>) -> Obj<IrFnBody> {
+        Obj::<IrFnBody>::jdecl(index(j), Obj::array_of(ps.iter().map(|&p| param(p))), v, b)
     }
-    fn ret(arg: Obj) -> Obj {
-        Obj::ctor(10, [arg], 0)
+    fn ret(arg: Obj<IrArg>) -> Obj<IrFnBody> {
+        Obj::<IrFnBody>::ret(arg)
     }
-    fn jmp(j: usize, args: Vec<Obj>) -> Obj {
-        Obj::ctor(11, [index(j), array(args)], 0)
+    fn jmp(j: usize, args: Vec<Obj<IrArg>>) -> Obj<IrFnBody> {
+        Obj::<IrFnBody>::jmp(index(j), Obj::array_of(args.into_iter()))
     }
     /// `case x of` with a default alternative per body.
-    fn case(x: usize, bodies: Vec<Obj>) -> Obj {
-        let alts = bodies.into_iter().map(|b| Obj::ctor(1, [b], 0)).collect();
-        Obj::ctor(9, [Obj::scalar(0), index(x), Obj::scalar(U8), array(alts)], 0)
+    fn case(x: usize, bodies: Vec<Obj<IrFnBody>>) -> Obj<IrFnBody> {
+        let alts = Obj::array_of(bodies.into_iter().map(Obj::<IrAlt>::default));
+        Obj::<IrFnBody>::case(Obj::<Name>::anonymous_impl(), index(x), Obj::<IrType>::uint8(), alts)
     }
-    fn fdecl(ps: &[usize], body: Obj) -> Obj {
-        Obj::ctor(0, [Obj::scalar(0), array(ps.iter().map(|&p| param(p)).collect()), Obj::scalar(U8), body, Obj::scalar(0)], 0)
+    fn fdecl(ps: &[usize], body: Obj<IrFnBody>) -> Obj<IrDecl> {
+        let info = Obj::<IrDeclInfo>::new(Obj::<Opt<Name>>::none(), index(0), index(0));
+        Obj::<IrDecl>::fdecl(
+            Obj::<Name>::anonymous_impl(),
+            Obj::array_of(ps.iter().map(|&p| param(p))),
+            Obj::<IrType>::uint8(),
+            body,
+            info,
+        )
     }
 
     /// Whether the native check accepts `decl` without falling back to Lean's `checkDecl`.
-    fn accepts(decl: Obj) -> bool {
-        let decls = array(vec![decl.clone()]);
-        let mut checker = IrChecker::new(decls.borrow()).unwrap();
+    fn accepts(decl: Obj<IrDecl>) -> bool {
+        let decls = Obj::array_of(std::iter::once(decl.clone()));
+        let mut checker = IrChecker::new(decls.borrow());
         checker.check_decl(&mut |_| Ok(None), decl.borrow()).unwrap()
     }
 
@@ -2964,13 +2894,13 @@ mod ir_checker_tests {
     fn a_variable_is_no_join_point_and_a_join_point_no_variable() {
         // `x_1` declares no `block_1`, and `block_1` no `x_1`.
         assert!(!accepts(fdecl(&[], vdecl(1, 0, jmp(1, vec![])))));
-        assert!(!accepts(fdecl(&[], jdecl(1, &[], ret(Obj::scalar(ERASED_ARG)), ret(var(1))))));
+        assert!(!accepts(fdecl(&[], jdecl(1, &[], ret(Obj::<IrArg>::erased()), ret(var(1))))));
     }
 
     #[test]
     fn indices_are_used_once_per_declaration_across_alternatives() {
         // `markVar`/`markJP` record every index of the declaration, across `case` alternatives.
-        let twice = |b: fn(usize) -> Obj| fdecl(&[1], case(1, vec![b(0), b(1)]));
+        let twice = |b: fn(usize) -> Obj<IrFnBody>| fdecl(&[1], case(1, vec![b(0), b(1)]));
         assert!(!accepts(twice(|n| vdecl(2, n, ret(var(2))))));
         assert!(!accepts(twice(|_| jdecl(2, &[], ret(var(1)), jmp(2, vec![])))));
         assert!(accepts(fdecl(&[1], case(1, vec![vdecl(2, 0, ret(var(2))), vdecl(3, 1, ret(var(3)))]))));
