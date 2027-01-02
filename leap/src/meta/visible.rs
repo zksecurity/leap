@@ -4,7 +4,7 @@ use super::Meta;
 use crate::info::ALWAYS;
 use crate::env::{Const, Kind, LazyExpr, NestedRecursors, RecRule};
 use crate::expr::Expr;
-use crate::modules::{Exported, ModuleSet, Modules};
+use crate::modules::{Exported, ModuleSet, Modules, TermOrigin};
 use crate::name::Name;
 
 impl crate::info::SeesEntry for Meta {
@@ -515,54 +515,24 @@ impl Meta {
     /// Separates duplicate realization identity (`Def`/`Opaque`/`Thm`), stock `subsumesInfo` (`(Axiom, Thm)` and
     /// `isPropCheap`-guarded `(Axiom, Axiom)`), and private/public view safety so an unchecked incoming proof/body is
     /// never serialized or installed and a private body is never exposed through a weaker export.
-    /// Whether `a` (from `a_owner`) and `b` (from `b_owner`) agree by Lean's `Expr` equality (`subsumesInfo`:
-    /// counting metadata and `let`'s `nonDep`, ignoring binder names and infos), falling back to `alpha_eq`
-    /// (modulo metadata and `nonDep`) only when either side comes from a lossy binary reference export
-    /// (`LeapExport/Basic.lean`'s `removeMData`).
-    fn const_expr_eq(
-        &self,
-        a: Expr,
-        a_owner: Option<u32>,
-        b: Expr,
-        b_owner: Option<u32>,
-        lossy_extra: bool,
-    ) -> bool {
-        let lossy = lossy_extra
-            || self.modules.as_ref().is_some_and(|ms| {
-                a_owner.is_some_and(|m| ms.is_lossy(m)) || b_owner.is_some_and(|m| ms.is_lossy(m))
-            });
-        if lossy {
-            alpha_eq(&self.st, a, b, &mut Default::default())
-        } else {
-            self.st.expr_eqv(a, b)
-        }
+    /// Whether `a`, of the origin `a_origin`, and `b`, of `b_origin`, are the same: by Lean's `Expr` equality (`subsumesInfo`: counting
+    /// metadata and `let`'s `nonDep`, ignoring binder names and infos), or up to metadata and `nonDep` ([`TermOrigin`]).
+    fn same_term(&self, a: Expr, a_origin: TermOrigin, b: Expr, b_origin: TermOrigin) -> bool {
+        if a_origin.compares_exactly_with(b_origin) { self.st.expr_eqv(a, b) } else { alpha_eq(&self.st, a, b, &mut Default::default()) }
     }
 
-    /// Whether incoming type `a` (from `a_owner`, lossy if `lossy_extra` or `modules.is_lossy(a_owner)`) matches
-    /// installed slot `i` (`k_ty`, owned by `of_const(i)`), comparing by Lean's `Expr` equality when both sides are
-    /// lossless and also against every loaded lossless adopter's recorded exact type when `of_const(i)` is lossy.
-    fn matches_slot_ty(
-        &self,
-        loaded: Option<&ModuleSet>,
-        i: usize,
-        k_ty: Expr,
-        a: Expr,
-        a_owner: Option<u32>,
-        lossy_extra: bool,
-    ) -> bool {
+    /// The origin of module `m`'s terms, and of a module's that is none of the build's.
+    fn origin_of(&self, m: Option<u32>) -> TermOrigin {
+        self.modules.as_ref().zip(m).map_or(TermOrigin::Leap, |(modules, m)| modules.term_origin(m))
+    }
+
+    /// Whether the incoming type `a`, of `origin`, is that of the installed slot `i` (`k_ty`, of module `of_const(i)`), and the own type of
+    /// each loaded module of the same origin that adopted the slot from one of another.
+    fn matches_slot_ty(&self, loaded: Option<&ModuleSet>, i: usize, k_ty: Expr, a: Expr, origin: TermOrigin) -> bool {
         let modules = self.modules.as_ref();
-        let a_lossy = lossy_extra || modules.is_some_and(|ms| a_owner.is_some_and(|m| ms.is_lossy(m)));
-        let owner_lossy = modules.is_some_and(|ms| ms.is_lossy(ms.of_const(i)));
-        if a_lossy {
-            return alpha_eq(&self.st, a, k_ty, &mut Default::default());
-        }
-        if !owner_lossy {
-            return self.st.expr_eqv(a, k_ty);
-        }
-        if !alpha_eq(&self.st, a, k_ty, &mut Default::default()) {
-            return false;
-        }
-        modules.is_none_or(|ms| ms.exact_adopter_tys(loaded, i).into_iter().all(|ety| self.st.expr_eqv(a, ety)))
+        let owner = self.origin_of(modules.map(|ms| ms.of_const(i)));
+        self.same_term(a, origin, k_ty, owner) && (origin == owner || origin == TermOrigin::Stripped
+            || modules.is_none_or(|ms| ms.exact_adopter_tys(loaded, i, origin).into_iter().all(|own| self.st.expr_eqv(a, own))))
     }
 
     pub(crate) fn check_stand_in_adoption(
@@ -573,7 +543,7 @@ impl Meta {
         c: &Const,
         export: Exported,
         replay: bool,
-        lossy_incoming: bool,
+        origin: TermOrigin,
     ) -> Result<Option<StandInAdoption>, String> {
         let Some(i) = self.loaded_copy_in(m, loaded, visible, c.name) else {
             return Ok(None);
@@ -585,9 +555,10 @@ impl Meta {
             return Err(format!("stand-in declares duplicate constant '{name}'"));
         }
         let k = self.env.at(&self.st, i);
-        if c.name != k.name || c.lparams != k.lparams || !self.matches_slot_ty(Some(loaded), i, k.ty, c.ty, Some(m), lossy_incoming) {
+        if c.name != k.name || c.lparams != k.lparams || !self.matches_slot_ty(Some(loaded), i, k.ty, c.ty, origin) {
             return Err(format!("stand-in adoption mismatch for '{name}': signature differs from imported declaration"));
         }
+        let owner_origin = modules.term_origin(owner);
         let is_module = modules.is_module(m);
         let seen_in_m = modules.seen_as(visible, i, || matches!(k.kind, Kind::Axiom));
         let effective = match (&c.kind, &k.kind) {
@@ -595,13 +566,13 @@ impl Meta {
                 Kind::Def { value: a, hints: h, all: x, partial: p },
                 Kind::Def { value: b, hints: g, all: y, partial: q },
             ) => {
-                if c.unsafe_ != k.unsafe_ || h != g || x != y || p != q || !self.const_expr_eq(*a, Some(m), *b, Some(owner), lossy_incoming) {
+                if c.unsafe_ != k.unsafe_ || h != g || x != y || p != q || !self.same_term(*a, origin, *b, owner_origin) {
                     return Err(format!("stand-in adoption mismatch for '{name}': definition differs from imported declaration"));
                 }
                 export
             }
             (Kind::Opaque { value: a, all: x }, Kind::Opaque { value: b, all: y }) => {
-                if c.unsafe_ != k.unsafe_ || x != y || !self.const_expr_eq(*a, Some(m), *b, Some(owner), lossy_incoming) {
+                if c.unsafe_ != k.unsafe_ || x != y || !self.same_term(*a, origin, *b, owner_origin) {
                     return Err(format!("stand-in adoption mismatch for '{name}': opaque definition differs from imported declaration"));
                 }
                 export
@@ -615,7 +586,7 @@ impl Meta {
                 if needs_same_proof {
                     let c_val = self.env.thm_value(&self.st, a).ok_or("unfinished theorem during stand-in adoption")?;
                     let k_val = self.env.thm_value(&self.st, b).ok_or("unfinished theorem during stand-in adoption")?;
-                    if !self.const_expr_eq(c_val, Some(m), k_val, Some(owner), lossy_incoming) {
+                    if !self.same_term(c_val, origin, k_val, owner_origin) {
                         return Err(format!(
                             "stand-in adoption mismatch for '{name}': cannot {} unverified theorem proof",
                             if replay { "replay" } else { "expose" }
@@ -663,12 +634,11 @@ impl Meta {
         let m = modules.current.expect("adopt_stand_in_const outside a module");
         let loaded = self.loaded.clone().unwrap_or_else(|| modules.loaded(m));
         let visible = self.visible.clone().unwrap_or_else(|| modules.visible(m));
-        let Some(mut adoption) = self.check_stand_in_adoption(m, &loaded, &visible, c, export, replay, false)? else {
+        let Some(mut adoption) = self.check_stand_in_adoption(m, &loaded, &visible, c, export, replay, modules.term_origin(m))? else {
             return Ok(None);
         };
-        let record_exact = self.modules.as_ref().is_some_and(|ms| ms.is_lossy(ms.of_const(adoption.index)) && !ms.is_lossy(m));
-        if record_exact {
-            // Preserve the lossless adopter's exact signature on both the in-memory witness and the serialized
+        if self.modules.as_ref().is_some_and(|ms| ms.keeps_own_type(m, adoption.index)) {
+            // Preserve the adopter's own signature on both the in-memory witness and the serialized
             // output while keeping the already-checked installed body.
             adoption.installed.ty = self.st.persist(c.ty).expect("the persistent segment is full");
         }
@@ -685,14 +655,14 @@ impl Meta {
     pub fn can_adopt_const_at(&mut self, i: usize, c: &Const) -> bool {
         let cur = self.modules.as_ref().and_then(|ms| ms.current);
         let (same_value, ty, k) = self.prepare_adopt_check(i, c);
-        same_value && c.lparams == k.lparams && c.unsafe_ == k.unsafe_ && self.matches_slot_ty(self.loaded.as_ref(), i, k.ty, ty, cur, false)
+        same_value && c.lparams == k.lparams && c.unsafe_ == k.unsafe_ && self.matches_slot_ty(self.loaded.as_ref(), i, k.ty, ty, self.origin_of(cur))
     }
 
     /// Like [`Meta::can_adopt_const_at`], evaluated for explicit target module `m` and its import closure `loaded`
     /// (independent of whichever module `self` last entered).
     pub fn can_adopt_const_at_in(&mut self, m: Option<u32>, loaded: Option<&ModuleSet>, i: usize, c: &Const) -> bool {
         let (same_value, ty, k) = self.prepare_adopt_check(i, c);
-        same_value && c.lparams == k.lparams && c.unsafe_ == k.unsafe_ && self.matches_slot_ty(loaded, i, k.ty, ty, m, false)
+        same_value && c.lparams == k.lparams && c.unsafe_ == k.unsafe_ && self.matches_slot_ty(loaded, i, k.ty, ty, self.origin_of(m))
     }
 
     fn prepare_adopt_check(&mut self, i: usize, c: &Const) -> (bool, Expr, Const) {
@@ -722,7 +692,7 @@ impl Meta {
         true
     }
 
-    /// Exact lossless type recorded when the current lossless module adopted a lossy owner's constant `n`.
+    /// The own type recorded when the current module adopted constant `n` from a module of another origin.
     pub fn current_adopted_exact_ty(&self, n: Name) -> Option<Expr> {
         let i = self.loaded_copy(n)?;
         let modules = self.modules.as_ref()?;
@@ -740,7 +710,7 @@ impl Meta {
         }
         let mut k = self.env.at(&self.st, i).clone();
         let record_exact = self.modules.as_ref().is_some_and(|ms| {
-            ms.current.is_some_and(|m| ms.is_lossy(ms.of_const(i)) && !ms.is_lossy(m))
+            ms.current.is_some_and(|m| ms.keeps_own_type(m, i))
         });
         if record_exact {
             k.ty = self.st.persist(c.ty).expect("the persistent segment is full");
@@ -765,7 +735,7 @@ impl Meta {
             return false;
         }
         let ty = self.st.persist(c.ty).expect("the persistent segment is full");
-        if !self.matches_slot_ty(self.loaded.as_ref(), i, k.ty, ty, cur, false) {
+        if !self.matches_slot_ty(self.loaded.as_ref(), i, k.ty, ty, self.origin_of(cur)) {
             return false;
         }
         let same = match (&c.kind, &k.kind) {
@@ -773,7 +743,7 @@ impl Meta {
             (Kind::Axiom, Kind::Axiom) => true,
             (Kind::Def { value: a, hints: h, all: x, partial: p }, Kind::Def { value: b, hints: g, all: y, partial: q }) => {
                 let a = self.st.persist(*a).expect("the persistent segment is full");
-                h == g && x == y && p == q && self.const_expr_eq(a, cur, *b, Some(owner), false)
+                h == g && x == y && p == q && self.same_term(a, self.origin_of(cur), *b, self.origin_of(Some(owner)))
             }
             _ => false,
         };
@@ -1029,14 +999,14 @@ impl Meta {
 
     /// Whether `c`, listed by module `m`, can stand for the constant of its name that `m`'s imports have, as [`Meta::adopt_const`] and
     /// [`Meta::adopt_stand_in_const`] compare them: its type and its value, but for a theorem's proof. The import's theorem
-    /// can be `c`'s axiom here.
-    pub(crate) fn is_imported_constant(&mut self, m: u32, c: &Const, lossy: bool) -> bool {
+    /// can be `c`'s axiom here. `origin` is that of `c`.
+    pub(crate) fn is_imported_constant(&mut self, m: u32, c: &Const, origin: TermOrigin) -> bool {
         let modules = self.modules.as_ref().expect("the build's modules");
         let (loaded, visible) = (modules.loaded(m), modules.visible(m));
         let Some(i) = self.loaded_copy_in(m, &loaded, &visible, c.name) else { return false };
         if self.modules.as_ref().is_some_and(|modules| modules.is_same_module(modules.of_const(i), m)) { return false; }
         self.can_adopt_const_at_in(Some(m), Some(&loaded), i, c)
-            || matches!(self.check_stand_in_adoption(m, &loaded, &visible, c, Exported::Absent, false, lossy), Ok(Some(_)))
+            || matches!(self.check_stand_in_adoption(m, &loaded, &visible, c, Exported::Absent, false, origin), Ok(Some(_)))
     }
 
     /// The constants named `n` that module `m`'s imports installed.
@@ -1442,21 +1412,21 @@ impl Meta {
                     let idx = i as usize;
                     idx < self.env.imported_len()
                         && !modules.has_adopted(idx)
-                        && !modules.is_lossy(modules.of_const(idx))
+                        && modules.term_origin(modules.of_const(idx)) != TermOrigin::Stripped
                         && matches!(modules.form(idx), Exported::AsIs | Exported::Absent)
                 })
             {
                 return;
             }
-            let mut copies: Vec<(u32, u32, &Const, bool, Expr, u32)> = Vec::new();
+            let mut copies: Vec<(u32, u32, &Const, TermOrigin, Expr, u32)> = Vec::new();
             for &i in is {
                 if modules.ranked_visible_holders(visible, rank, m, i as usize).next().is_none() {
                     continue;
                 }
-                for (holder, c, lossy, ty) in modules.seen_holders(visible, i as usize, self.env.at(&self.st, i as usize)) {
+                for (holder, c, origin, ty) in modules.seen_holders(visible, i as usize, self.env.at(&self.st, i as usize)) {
                     let Some(&r) = rank.get(holder as usize) else { continue };
                     if holder == m || r == u32::MAX { continue; }
-                    copies.push((r, holder, c, lossy, ty, i));
+                    copies.push((r, holder, c, origin, ty, i));
                 }
             }
             // One copy per module, its last: a module that declares a name again after the kernel refused it (or
@@ -1465,26 +1435,23 @@ impl Meta {
             copies.dedup_by(|later, earlier| {
                 if later.1 == earlier.1 { std::mem::swap(later, earlier); true } else { false }
             });
-            let Some(&(_, first, mut kept, mut kept_lossy, mut kept_ty, _)) = copies.first() else { return };
-            // Retain the first lossless signature across intermediate lossy copies so a lossy copy in the middle
-            // cannot mask an exact `Expr` mismatch between two lossless imports.
-            let mut exact_ty = (!kept_lossy).then_some(kept_ty);
-            for &(r, owner, c, lossy, ty, _) in &copies[1..] {
-                if !lossy {
-                    if let Some(ety) = exact_ty {
-                        if !self.st.expr_eqv(ty, ety) {
-                            conflicts.push((r, owner, name, first));
-                            break;
-                        }
-                    } else {
-                        exact_ty = Some(ty);
-                    }
+            let Some(&(_, first, mut kept, mut kept_origin, mut kept_ty, _)) = copies.first() else { return };
+            // The first type of each origin, across copies of the others, so that none of these in the middle masks a mismatch between two
+            // that compare exactly.
+            let mut exact = vec![(kept_origin, kept_ty)];
+            for &(r, owner, c, origin, ty, _) in &copies[1..] {
+                match exact.iter().find(|(o, _)| *o == origin) {
+                    Some(&(o, other)) => if !self.same_term(ty, origin, other, o) {
+                        conflicts.push((r, owner, name, first));
+                        break;
+                    },
+                    None => exact.push((origin, ty)),
                 }
-                if self.subsumes_typed(c, lossy, ty, kept, kept_lossy, kept_ty, is_prop) {
+                if self.subsumes_typed(c, origin, ty, kept, kept_origin, kept_ty, is_prop) {
                     kept = c;
-                    kept_lossy = lossy;
+                    kept_origin = origin;
                     kept_ty = ty;
-                } else if !self.subsumes_typed(kept, kept_lossy, kept_ty, c, lossy, ty, is_prop) {
+                } else if !self.subsumes_typed(kept, kept_origin, kept_ty, c, origin, ty, is_prop) {
                     conflicts.push((r, owner, name, first));
                     break;
                 }
@@ -1509,23 +1476,16 @@ impl Meta {
     }
 
     /// Lean's `subsumesInfo`: whether importing `a` over `b`, of one name, keeps `a` without a conflict. The types
-    /// compare by Lean's `Expr` equality when both sides are lossless (counting metadata and `let`'s `nonDep`, ignoring
-    /// binder names and infos), and modulo metadata and `nonDep` when either side came from a lossy binary reference.
+    /// compare by Lean's `Expr` equality or up to metadata, as their origins have it ([`TermOrigin`]).
     #[cfg(test)]
     fn subsumes(&self, a: &Const, a_owner: Option<u32>, b: &Const, b_owner: Option<u32>) -> bool {
-        let a_lossy = self.modules.as_ref().is_some_and(|ms| a_owner.is_some_and(|m| ms.is_lossy(m)));
-        let b_lossy = self.modules.as_ref().is_some_and(|ms| b_owner.is_some_and(|m| ms.is_lossy(m)));
-        self.subsumes_typed(a, a_lossy, a.ty, b, b_lossy, b.ty, |_| panic!("the tests compare theorems"))
+        self.subsumes_typed(a, self.origin_of(a_owner), a.ty, b, self.origin_of(b_owner), b.ty, |_| panic!("the tests compare theorems"))
     }
 
     /// With `is_prop`, `isPropCheap` in the environment of the import.
     #[allow(clippy::too_many_arguments)]
-    fn subsumes_typed(&self, a: &Const, a_lossy: bool, a_ty: Expr, b: &Const, b_lossy: bool, b_ty: Expr, is_prop: impl Fn(Expr) -> bool) -> bool {
-        crate::env::subsumes(a, b, || if a_lossy || b_lossy {
-            alpha_eq(&self.st, a_ty, b_ty, &mut Default::default())
-        } else {
-            self.st.expr_eqv(a_ty, b_ty)
-        }, || is_prop(a_ty))
+    fn subsumes_typed(&self, a: &Const, a_origin: TermOrigin, a_ty: Expr, b: &Const, b_origin: TermOrigin, b_ty: Expr, is_prop: impl Fn(Expr) -> bool) -> bool {
+        crate::env::subsumes(a, b, || self.same_term(a_ty, a_origin, b_ty, b_origin), || is_prop(a_ty))
     }
 
     /// Lean's `isPropCheap`: whether `ty` is `∀ ..., p xs...` where `p`'s type is `∀ args..., Prop` with as many `args`
@@ -2254,6 +2214,12 @@ mod tests {
         meta.enter_module(imp_mod);
         let conflict = meta.import_conflict().expect("lossless nonDep/mdata mismatch must conflict");
         assert!(conflict.contains("import ModB failed, environment already contains"), "{conflict}");
+
+        // A conversion of stock's compares with leap's module up to both, and with another conversion exactly.
+        meta.modules.as_mut().unwrap().mark_converted(a_id);
+        assert!(meta.import_conflict().is_none(), "stock's metadata is not leap's");
+        meta.modules.as_mut().unwrap().mark_converted(b_id);
+        assert!(meta.import_conflict().is_some(), "two modules of stock's compare as in Lean");
 
         // Marking either side as coming from a lossy binary reference allows `subsumes` and adoption modulo
         // `nonDep` and metadata.

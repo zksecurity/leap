@@ -1,0 +1,1 @@
+- First builds use the release builds that packages publish, as stock Lean does: leap downloads the archive of a dependency with `preferReleaseBuild` instead of compiling the package, and converts its `.olean` files, each checked by leap's own kernel. lean-auto, cvc5, Duper, Aeneas and others have them ([#1951](https://github.com/zksecurity/leap/issues/1951)).

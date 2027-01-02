@@ -20,6 +20,9 @@ pub const BUILTIN_PARSER: &str = "builtin-parser.jsonl";
 /// `let`'s `nonDep` and strips metadata). Absent when every module in the set is lossless.
 pub const LOSSY_MODULES: &str = "lossy-modules.txt";
 
+/// The file of a snapshot with the names of its modules that are converted from stock's `.olean` files, a line each, if it has any.
+pub const CONVERTED_MODULES: &str = "converted-modules.txt";
+
 /// Sidecar file keyed by the BLAKE3 hash of `modules.txt` (line 1), followed by `<module> <hash>` lines for
 /// every module in the set with [`crate::artifact::Origin::StandIn`]. Lets mixed builds discover a workspace's
 /// prior stand-in choices without deserializing `set-index.bin` or opening `.oleap` headers.
@@ -932,6 +935,12 @@ impl DependencySet {
     /// The sorted names of modules in this set whose constants came from a lossy binary reference stand-in.
     pub fn lossy_modules(&self) -> &[String] {
         &self.lossy_modules
+    }
+
+    /// The names of the modules converted from stock's `.olean` files, but for those of a lossy reference.
+    pub(crate) fn converted_modules(&self) -> Vec<String> {
+        self.modules.iter().filter(|m| m.header.origin == crate::artifact::Origin::StandIn && self.lossy_modules.binary_search(&m.header.module).is_err())
+            .map(|m| m.header.module.clone()).collect()
     }
 
     /// The set's identity: its modules' artifact hashes in build order.

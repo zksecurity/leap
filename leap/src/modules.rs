@@ -101,7 +101,7 @@ mod tests {
                 random >> 32
             };
             let mut modules = Modules { current: None, closures: Default::default(), headers: Default::default(), server: Default::default(), by_module: Default::default(), names: vec![].into(), by_name: FxHashMap::default().into(), imports: vec![].into(),
-                is_module: vec![].into(), of_const: vec![].into(), form: vec![].into(), axioms: FxHashMap::default().into(), adopted: FxHashMap::default().into(), adopted_bits: Vec::new().into(), base_lossy_until: 0, lossy_stand_ins: Default::default(), adopted_exact_ty: Default::default(), state_gen: next_module_id(), graph_gen: next_module_id() };
+                is_module: vec![].into(), of_const: vec![].into(), form: vec![].into(), axioms: FxHashMap::default().into(), adopted: FxHashMap::default().into(), adopted_bits: Vec::new().into(), base_lossy_until: 0, lossy_stand_ins: Default::default(), converted: Default::default(), adopted_exact_ty: Default::default(), state_gen: next_module_id(), graph_gen: next_module_id() };
             for m in 0..16u32 {
                 let mut imports = Vec::new();
                 for dep in 0..m {
@@ -174,7 +174,7 @@ mod tests {
         let graph = Modules::from_import_graph(&edges, &is_mod);
         let mut st = Store::empty();
         let mut manual = Modules { current: None, closures: Default::default(), headers: Default::default(), server: Default::default(), by_module: Default::default(), names: vec![].into(), by_name: FxHashMap::default().into(), imports: vec![].into(),
-            is_module: vec![].into(), of_const: vec![].into(), form: vec![].into(), axioms: FxHashMap::default().into(), adopted: FxHashMap::default().into(), adopted_bits: Vec::new().into(), base_lossy_until: 0, lossy_stand_ins: Default::default(), adopted_exact_ty: Default::default(), state_gen: next_module_id(), graph_gen: next_module_id() };
+            is_module: vec![].into(), of_const: vec![].into(), form: vec![].into(), axioms: FxHashMap::default().into(), adopted: FxHashMap::default().into(), adopted_bits: Vec::new().into(), base_lossy_until: 0, lossy_stand_ins: Default::default(), converted: Default::default(), adopted_exact_ty: Default::default(), state_gen: next_module_id(), graph_gen: next_module_id() };
         for (k, (imps, &m)) in edges.iter().zip(&is_mod).enumerate() {
             manual.add_module(st.names.of(&format!("M{k}")), imps, m);
         }
@@ -216,7 +216,7 @@ mod tests {
             m.env.push(Const { name, lparams: vec![], ty, kind: Kind::Axiom, unsafe_: false });
         }
         let mut modules = Modules { current: None, closures: Default::default(), headers: Default::default(), server: Default::default(), by_module: Default::default(), names: vec![].into(), by_name: FxHashMap::default().into(), imports: vec![].into(),
-            is_module: vec![].into(), of_const: vec![].into(), form: vec![].into(), axioms: FxHashMap::default().into(), adopted: FxHashMap::default().into(), adopted_bits: Vec::new().into(), base_lossy_until: 0, lossy_stand_ins: Default::default(), adopted_exact_ty: Default::default(), state_gen: next_module_id(), graph_gen: next_module_id() };
+            is_module: vec![].into(), of_const: vec![].into(), form: vec![].into(), axioms: FxHashMap::default().into(), adopted: FxHashMap::default().into(), adopted_bits: Vec::new().into(), base_lossy_until: 0, lossy_stand_ins: Default::default(), converted: Default::default(), adopted_exact_ty: Default::default(), state_gen: next_module_id(), graph_gen: next_module_id() };
         let dependency = modules.add_module(m.st.names.of("Dependency"), &[], true);
         let current = m.st.names.of("Current");
         modules.add_module(current, &[(dependency, true, false, false)], true);
@@ -362,7 +362,7 @@ mod tests {
     fn stand_in_retains_unaffected_closures_across_bitset_growth() {
         let mut st = Store::empty();
         let mut modules = Modules { current: None, closures: Default::default(), headers: Default::default(), server: Default::default(), by_module: Default::default(), names: vec![].into(), by_name: FxHashMap::default().into(), imports: vec![].into(),
-            is_module: vec![].into(), of_const: vec![].into(), form: vec![].into(), axioms: FxHashMap::default().into(), adopted: FxHashMap::default().into(), adopted_bits: Vec::new().into(), base_lossy_until: 0, lossy_stand_ins: Default::default(), adopted_exact_ty: Default::default(), state_gen: next_module_id(), graph_gen: next_module_id() };
+            is_module: vec![].into(), of_const: vec![].into(), form: vec![].into(), axioms: FxHashMap::default().into(), adopted: FxHashMap::default().into(), adopted_bits: Vec::new().into(), base_lossy_until: 0, lossy_stand_ins: Default::default(), converted: Default::default(), adopted_exact_ty: Default::default(), state_gen: next_module_id(), graph_gen: next_module_id() };
         let dependency = modules.add_module(st.names.of("Dependency"), &[], true);
         let source = modules.add_module(st.names.of("Source"), &[(dependency, true, true, false)], true);
         let importer = modules.add_module(st.names.of("Importer"), &[(source, true, false, false)], true);
@@ -408,7 +408,7 @@ mod tests {
     fn rollback_stand_in_restores_owner_imports_and_adoptions() {
         let mut st = Store::empty();
         let mut modules = Modules { current: None, closures: Default::default(), headers: Default::default(), server: Default::default(), by_module: Default::default(), names: vec![].into(), by_name: FxHashMap::default().into(), imports: vec![].into(),
-            is_module: vec![].into(), of_const: vec![].into(), form: vec![].into(), axioms: FxHashMap::default().into(), adopted: FxHashMap::default().into(), adopted_bits: Vec::new().into(), base_lossy_until: 0, lossy_stand_ins: Default::default(), adopted_exact_ty: Default::default(), state_gen: next_module_id(), graph_gen: next_module_id() };
+            is_module: vec![].into(), of_const: vec![].into(), form: vec![].into(), axioms: FxHashMap::default().into(), adopted: FxHashMap::default().into(), adopted_bits: Vec::new().into(), base_lossy_until: 0, lossy_stand_ins: Default::default(), converted: Default::default(), adopted_exact_ty: Default::default(), state_gen: next_module_id(), graph_gen: next_module_id() };
         let dep = modules.add_module(st.names.of("Dep"), &[], true);
         let src_name = st.names.of("Src");
         let src = modules.add_module(src_name, &[(dep, true, true, false)], true);
@@ -428,7 +428,9 @@ mod tests {
         modules.adopt(stand_in, 0, &dummy, Exported::Axiom);
         assert!(modules.adopted.contains_key(&0));
 
+        modules.mark_converted(stand_in);
         modules.rollback_stand_in(stand_in, src, start);
+        assert_eq!(modules.term_origin(stand_in), TermOrigin::Leap);
         assert_eq!(modules.index(src_name), Some(src));
         assert!(!modules.is_stand_in(src));
         assert!(modules.visible(imp).contains(src));
@@ -442,7 +444,7 @@ mod tests {
     fn rollback_module_consts_clears_entries_and_adoptions() {
         let mut st = Store::empty();
         let mut modules = Modules { current: None, closures: Default::default(), headers: Default::default(), server: Default::default(), by_module: Default::default(), names: vec![].into(), by_name: FxHashMap::default().into(), imports: vec![].into(),
-            is_module: vec![].into(), of_const: vec![].into(), form: vec![].into(), axioms: FxHashMap::default().into(), adopted: FxHashMap::default().into(), adopted_bits: Vec::new().into(), base_lossy_until: 0, lossy_stand_ins: Default::default(), adopted_exact_ty: Default::default(), state_gen: next_module_id(), graph_gen: next_module_id() };
+            is_module: vec![].into(), of_const: vec![].into(), form: vec![].into(), axioms: FxHashMap::default().into(), adopted: FxHashMap::default().into(), adopted_bits: Vec::new().into(), base_lossy_until: 0, lossy_stand_ins: Default::default(), converted: Default::default(), adopted_exact_ty: Default::default(), state_gen: next_module_id(), graph_gen: next_module_id() };
         let dep = modules.add_module(st.names.of("Dep"), &[], true);
         let target = modules.add_module(st.names.of("Target"), &[(dep, true, true, false)], true);
         let dummy = Const { name: st.names.of("c0"), lparams: vec![], ty: st.prop(), kind: Kind::Axiom, unsafe_: false };
@@ -450,8 +452,11 @@ mod tests {
         let start = modules.of_const.len();
         modules.push_const(target, start, &dummy, Exported::AsIs);
         modules.adopt(target, 0, &dummy, Exported::Axiom);
+        modules.mark_converted(target);
+        assert_eq!(modules.term_origin(target), TermOrigin::Stock);
 
         modules.rollback_module_consts(target, start);
+        assert_eq!(modules.term_origin(target), TermOrigin::Leap, "the module built from source after the refused conversion");
         assert!(!modules.by_module.contains_key(&target));
         assert!(!modules.adopted.contains_key(&0));
         assert_eq!(modules.of_const[start], crate::info::ALWAYS);
@@ -463,7 +468,7 @@ mod tests {
     fn effective_imports_follow_lean_import_rules() {
         let mut st = Store::empty();
         let mut modules = Modules { current: None, closures: Default::default(), headers: Default::default(), server: Default::default(), by_module: Default::default(), names: vec![].into(), by_name: FxHashMap::default().into(), imports: vec![].into(),
-            is_module: vec![].into(), of_const: vec![].into(), form: vec![].into(), axioms: FxHashMap::default().into(), adopted: FxHashMap::default().into(), adopted_bits: Vec::new().into(), base_lossy_until: 0, lossy_stand_ins: Default::default(), adopted_exact_ty: Default::default(), state_gen: next_module_id(), graph_gen: next_module_id() };
+            is_module: vec![].into(), of_const: vec![].into(), form: vec![].into(), axioms: FxHashMap::default().into(), adopted: FxHashMap::default().into(), adopted_bits: Vec::new().into(), base_lossy_until: 0, lossy_stand_ins: Default::default(), converted: Default::default(), adopted_exact_ty: Default::default(), state_gen: next_module_id(), graph_gen: next_module_id() };
         let dep = modules.add_module(st.names.of("Dep"), &[], true);
         let lib = modules.add_module(st.names.of("Lib"), &[(dep, false, false, false)], true);
         let tac = modules.add_module(st.names.of("Tac"), &[(dep, true, false, false)], true);
@@ -491,7 +496,7 @@ mod tests {
     fn a_module_reached_again_passes_on_its_own_import_flags() {
         let mut st = Store::empty();
         let mut modules = Modules { current: None, closures: Default::default(), headers: Default::default(), server: Default::default(), by_module: Default::default(), names: vec![].into(), by_name: FxHashMap::default().into(), imports: vec![].into(),
-            is_module: vec![].into(), of_const: vec![].into(), form: vec![].into(), axioms: FxHashMap::default().into(), adopted: FxHashMap::default().into(), adopted_bits: Vec::new().into(), base_lossy_until: 0, lossy_stand_ins: Default::default(), adopted_exact_ty: Default::default(), state_gen: next_module_id(), graph_gen: next_module_id() };
+            is_module: vec![].into(), of_const: vec![].into(), form: vec![].into(), axioms: FxHashMap::default().into(), adopted: FxHashMap::default().into(), adopted_bits: Vec::new().into(), base_lossy_until: 0, lossy_stand_ins: Default::default(), converted: Default::default(), adopted_exact_ty: Default::default(), state_gen: next_module_id(), graph_gen: next_module_id() };
         let dep = modules.add_module(st.names.of("Dep"), &[], true);
         let mid = modules.add_module(st.names.of("Mid"), &[(dep, true, false, false)], true);
         // `public meta import Mid`, then `public import Mid`: `Dep` is needed at run time too.
@@ -504,7 +509,7 @@ mod tests {
     fn dep_visibility_and_prefix_match_visible_and_import_order() {
         let mut st = Store::empty();
         let mut modules = Modules { current: None, closures: Default::default(), headers: Default::default(), server: Default::default(), by_module: Default::default(), names: vec![].into(), by_name: FxHashMap::default().into(), imports: vec![].into(),
-            is_module: vec![].into(), of_const: vec![].into(), form: vec![].into(), axioms: FxHashMap::default().into(), adopted: FxHashMap::default().into(), adopted_bits: Vec::new().into(), base_lossy_until: 0, lossy_stand_ins: Default::default(), adopted_exact_ty: Default::default(), state_gen: next_module_id(), graph_gen: next_module_id() };
+            is_module: vec![].into(), of_const: vec![].into(), form: vec![].into(), axioms: FxHashMap::default().into(), adopted: FxHashMap::default().into(), adopted_bits: Vec::new().into(), base_lossy_until: 0, lossy_stand_ins: Default::default(), converted: Default::default(), adopted_exact_ty: Default::default(), state_gen: next_module_id(), graph_gen: next_module_id() };
         let core_a = modules.add_module(st.names.of("CoreA"), &[], true);
         let core_b = modules.add_module(st.names.of("CoreB"), &[(core_a, true, false, false)], true);
         let core_c = modules.add_module(st.names.of("CoreC"), &[(core_a, false, false, false), (core_b, true, false, false)], true);
@@ -556,7 +561,7 @@ mod tests {
     fn target_axiom_visibility_matches_visible_randomized_multiword() {
         let mut st = Store::empty();
         let mut modules = Modules { current: None, closures: Default::default(), headers: Default::default(), server: Default::default(), by_module: Default::default(), names: vec![].into(), by_name: FxHashMap::default().into(), imports: vec![].into(),
-            is_module: vec![].into(), of_const: vec![].into(), form: vec![].into(), axioms: FxHashMap::default().into(), adopted: FxHashMap::default().into(), adopted_bits: Vec::new().into(), base_lossy_until: 0, lossy_stand_ins: Default::default(), adopted_exact_ty: Default::default(), state_gen: next_module_id(), graph_gen: next_module_id() };
+            is_module: vec![].into(), of_const: vec![].into(), form: vec![].into(), axioms: FxHashMap::default().into(), adopted: FxHashMap::default().into(), adopted_bits: Vec::new().into(), base_lossy_until: 0, lossy_stand_ins: Default::default(), converted: Default::default(), adopted_exact_ty: Default::default(), state_gen: next_module_id(), graph_gen: next_module_id() };
         let mut seed: u64 = 0x517cc1b727220a95;
         let mut next = || -> u64 {
             seed ^= seed << 13;
@@ -601,7 +606,7 @@ mod tests {
     fn import_order_and_rank_follow_the_modules_import_loads() {
         let mut st = Store::empty();
         let mut modules = Modules { current: None, closures: Default::default(), headers: Default::default(), server: Default::default(), by_module: Default::default(), names: vec![].into(), by_name: FxHashMap::default().into(), imports: vec![].into(),
-            is_module: vec![].into(), of_const: vec![].into(), form: vec![].into(), axioms: FxHashMap::default().into(), adopted: FxHashMap::default().into(), adopted_bits: Vec::new().into(), base_lossy_until: 0, lossy_stand_ins: Default::default(), adopted_exact_ty: Default::default(), state_gen: next_module_id(), graph_gen: next_module_id() };
+            is_module: vec![].into(), of_const: vec![].into(), form: vec![].into(), axioms: FxHashMap::default().into(), adopted: FxHashMap::default().into(), adopted_bits: Vec::new().into(), base_lossy_until: 0, lossy_stand_ins: Default::default(), converted: Default::default(), adopted_exact_ty: Default::default(), state_gen: next_module_id(), graph_gen: next_module_id() };
         let dep = modules.add_module(st.names.of("Dep"), &[], true);
         let lib = modules.add_module(st.names.of("Lib"), &[(dep, false, false, false)], true);
         let other = modules.add_module(st.names.of("Other"), &[(dep, true, false, false)], true);
@@ -617,7 +622,7 @@ mod tests {
     fn access_levels_survive_word_boundaries_and_removal_of_the_root() {
         let mut modules = Modules { current: None, closures: Default::default(), headers: Default::default(), server: Default::default(), by_module: Default::default(),
             names: vec![].into(), by_name: Default::default(), imports: vec![].into(), is_module: vec![].into(),
-            of_const: vec![].into(), form: vec![].into(), axioms: Default::default(), adopted: Default::default(), adopted_bits: Default::default(), base_lossy_until: 0, lossy_stand_ins: Default::default(), adopted_exact_ty: Default::default(), state_gen: next_module_id(), graph_gen: next_module_id() };
+            of_const: vec![].into(), form: vec![].into(), axioms: Default::default(), adopted: Default::default(), adopted_bits: Default::default(), base_lossy_until: 0, lossy_stand_ins: Default::default(), converted: Default::default(), adopted_exact_ty: Default::default(), state_gen: next_module_id(), graph_gen: next_module_id() };
         for m in 0..96 { modules.add_module(Name(m + 1), &[], true); }
         let imports = [(31, true, false, false), (32, false, true, false), (64, true, true, false)];
         let root = modules.add_module(Name(97), &imports, true);
@@ -639,7 +644,7 @@ mod tests {
         use crate::info::{Info, ALWAYS};
         let mut st = Store::empty();
         let mut modules = Modules { current: None, closures: Default::default(), headers: Default::default(), server: Default::default(), by_module: Default::default(), names: vec![].into(), by_name: FxHashMap::default().into(), imports: vec![].into(),
-            is_module: vec![].into(), of_const: vec![].into(), form: vec![].into(), axioms: FxHashMap::default().into(), adopted: FxHashMap::default().into(), adopted_bits: Vec::new().into(), base_lossy_until: 0, lossy_stand_ins: Default::default(), adopted_exact_ty: Default::default(), state_gen: next_module_id(), graph_gen: next_module_id() };
+            is_module: vec![].into(), of_const: vec![].into(), form: vec![].into(), axioms: FxHashMap::default().into(), adopted: FxHashMap::default().into(), adopted_bits: Vec::new().into(), base_lossy_until: 0, lossy_stand_ins: Default::default(), converted: Default::default(), adopted_exact_ty: Default::default(), state_gen: next_module_id(), graph_gen: next_module_id() };
         let a = modules.add_module(st.names.of("A"), &[], true);
         let mut chain = a;
         let mut pads = Vec::new();
@@ -759,7 +764,7 @@ mod tests {
         let c = Const { name: st.names.of("Origin.realized"), lparams: vec![], ty: st.prop(),
             kind: Kind::Thm { value: st.prop().into(), all: crate::env::Block::Alone }, unsafe_: false };
         let mut modules = Modules { current: None, closures: Default::default(), headers: Default::default(), server: Default::default(), by_module: Default::default(), names: vec![].into(), by_name: FxHashMap::default().into(), imports: vec![].into(),
-            is_module: vec![].into(), of_const: vec![].into(), form: vec![].into(), axioms: FxHashMap::default().into(), adopted: FxHashMap::default().into(), adopted_bits: Vec::new().into(), base_lossy_until: 0, lossy_stand_ins: Default::default(), adopted_exact_ty: Default::default(), state_gen: next_module_id(), graph_gen: next_module_id() };
+            is_module: vec![].into(), of_const: vec![].into(), form: vec![].into(), axioms: FxHashMap::default().into(), adopted: FxHashMap::default().into(), adopted_bits: Vec::new().into(), base_lossy_until: 0, lossy_stand_ins: Default::default(), converted: Default::default(), adopted_exact_ty: Default::default(), state_gen: next_module_id(), graph_gen: next_module_id() };
         let a = modules.add_module(origin, &[], true);
         let b = modules.add_module(realizing, &[(a, true, false, false)], true);
         let d = modules.add_module(importer, &[(a, true, false, false), (b, true, false, false)], true);
@@ -793,7 +798,7 @@ mod tests {
         let mut modules = Modules { current: None, closures: Default::default(), headers: Default::default(), server: Default::default(), by_module: Default::default(),
             names: vec![].into(), by_name: FxHashMap::default().into(), imports: vec![].into(),
             is_module: vec![].into(), of_const: vec![].into(), form: vec![].into(),
-            axioms: FxHashMap::default().into(), adopted: FxHashMap::default().into(), adopted_bits: Vec::new().into(), base_lossy_until: 0, lossy_stand_ins: Default::default(), adopted_exact_ty: Default::default(), state_gen: next_module_id(), graph_gen: next_module_id() };
+            axioms: FxHashMap::default().into(), adopted: FxHashMap::default().into(), adopted_bits: Vec::new().into(), base_lossy_until: 0, lossy_stand_ins: Default::default(), converted: Default::default(), adopted_exact_ty: Default::default(), state_gen: next_module_id(), graph_gen: next_module_id() };
         let dependency = modules.add_module(dependency_name, &[], true);
         let current = modules.add_module(current_name, &[(dependency, false, false, false)], true);
         modules.add_module(legacy_name, &[(current, true, true, false)], false);
@@ -840,7 +845,7 @@ mod tests {
         let c = Const { name: st.names.of("Origin.realized"), lparams: vec![], ty: st.prop(),
             kind: Kind::Thm { value: st.prop().into(), all: crate::env::Block::Alone }, unsafe_: false };
         let mut modules = Modules { current: None, closures: Default::default(), headers: Default::default(), server: Default::default(), by_module: Default::default(), names: vec![].into(), by_name: FxHashMap::default().into(), imports: vec![].into(),
-            is_module: vec![].into(), of_const: vec![].into(), form: vec![].into(), axioms: FxHashMap::default().into(), adopted: FxHashMap::default().into(), adopted_bits: Vec::new().into(), base_lossy_until: 0, lossy_stand_ins: Default::default(), adopted_exact_ty: Default::default(), state_gen: next_module_id(), graph_gen: next_module_id() };
+            is_module: vec![].into(), of_const: vec![].into(), form: vec![].into(), axioms: FxHashMap::default().into(), adopted: FxHashMap::default().into(), adopted_bits: Vec::new().into(), base_lossy_until: 0, lossy_stand_ins: Default::default(), converted: Default::default(), adopted_exact_ty: Default::default(), state_gen: next_module_id(), graph_gen: next_module_id() };
         let origin = modules.add_module(st.names.of("Origin"), &[], true);
         let realizing = modules.add_module(st.names.of("Realizing"), &[], true);
         let only_origin = modules.add_module(st.names.of("OnlyOrigin"), &[(origin, true, false, false)], true);
@@ -868,7 +873,7 @@ mod tests {
         let current = meta.st.names.of("Current");
         let mut modules = Modules { current: None, closures: Default::default(), headers: Default::default(), server: Default::default(), by_module: Default::default(), names: vec![].into(),
             by_name: FxHashMap::default().into(), imports: vec![].into(), is_module: vec![].into(), of_const: vec![].into(),
-            form: vec![].into(), axioms: FxHashMap::default().into(), adopted: FxHashMap::default().into(), adopted_bits: Vec::new().into(), base_lossy_until: 0, lossy_stand_ins: Default::default(), adopted_exact_ty: Default::default(), state_gen: next_module_id(), graph_gen: next_module_id() };
+            form: vec![].into(), axioms: FxHashMap::default().into(), adopted: FxHashMap::default().into(), adopted_bits: Vec::new().into(), base_lossy_until: 0, lossy_stand_ins: Default::default(), converted: Default::default(), adopted_exact_ty: Default::default(), state_gen: next_module_id(), graph_gen: next_module_id() };
         let origin_index = modules.add_module(origin, &[], true);
         modules.add_module(current, &[(origin_index, true, false, false)], true);
         meta.modules = Some(modules);
@@ -911,7 +916,7 @@ mod tests {
         let second = meta.st.names.of("Second");
         let mut modules = Modules { current: None, closures: Default::default(), headers: Default::default(), server: Default::default(), by_module: Default::default(), names: vec![].into(),
             by_name: FxHashMap::default().into(), imports: vec![].into(), is_module: vec![].into(),
-            of_const: vec![].into(), form: vec![].into(), axioms: FxHashMap::default().into(), adopted: FxHashMap::default().into(), adopted_bits: Vec::new().into(), base_lossy_until: 0, lossy_stand_ins: Default::default(), adopted_exact_ty: Default::default(), state_gen: next_module_id(), graph_gen: next_module_id() };
+            of_const: vec![].into(), form: vec![].into(), axioms: FxHashMap::default().into(), adopted: FxHashMap::default().into(), adopted_bits: Vec::new().into(), base_lossy_until: 0, lossy_stand_ins: Default::default(), converted: Default::default(), adopted_exact_ty: Default::default(), state_gen: next_module_id(), graph_gen: next_module_id() };
         modules.add_module(first, &[], true);
         modules.add_module(second, &[], true);
         meta.modules = Some(modules);
@@ -942,7 +947,7 @@ mod tests {
         let current = meta.st.names.of("Current");
         let mut modules = Modules { current: None, closures: Default::default(), headers: Default::default(), server: Default::default(), by_module: Default::default(), names: vec![].into(),
             by_name: FxHashMap::default().into(), imports: vec![].into(), is_module: vec![].into(),
-            of_const: vec![].into(), form: vec![].into(), axioms: FxHashMap::default().into(), adopted: FxHashMap::default().into(), adopted_bits: Vec::new().into(), base_lossy_until: 0, lossy_stand_ins: Default::default(), adopted_exact_ty: Default::default(), state_gen: next_module_id(), graph_gen: next_module_id() };
+            of_const: vec![].into(), form: vec![].into(), axioms: FxHashMap::default().into(), adopted: FxHashMap::default().into(), adopted_bits: Vec::new().into(), base_lossy_until: 0, lossy_stand_ins: Default::default(), converted: Default::default(), adopted_exact_ty: Default::default(), state_gen: next_module_id(), graph_gen: next_module_id() };
         let f = modules.add_module(first, &[], true);
         let m = modules.add_module(middle, &[(f, false, false, false)], true);
         modules.add_module(current, &[(m, true, false, false)], true);
@@ -972,7 +977,7 @@ mod tests {
         let importer = meta.st.names.of("Importer");
         let mut modules = Modules { current: None, closures: Default::default(), headers: Default::default(), server: Default::default(), by_module: Default::default(), names: vec![].into(),
             by_name: FxHashMap::default().into(), imports: vec![].into(), is_module: vec![].into(),
-            of_const: vec![].into(), form: vec![].into(), axioms: FxHashMap::default().into(), adopted: FxHashMap::default().into(), adopted_bits: Vec::new().into(), base_lossy_until: 0, lossy_stand_ins: Default::default(), adopted_exact_ty: Default::default(), state_gen: next_module_id(), graph_gen: next_module_id() };
+            of_const: vec![].into(), form: vec![].into(), axioms: FxHashMap::default().into(), adopted: FxHashMap::default().into(), adopted_bits: Vec::new().into(), base_lossy_until: 0, lossy_stand_ins: Default::default(), converted: Default::default(), adopted_exact_ty: Default::default(), state_gen: next_module_id(), graph_gen: next_module_id() };
         modules.add_module(origin, &[], true);
         let a = modules.add_module(adopter, &[], true);
         modules.add_module(importer, &[(a, true, false, false)], true);
@@ -1030,7 +1035,7 @@ mod tests {
         let direct = meta.st.names.of("Direct");
         let mut modules = Modules { current: None, closures: Default::default(), headers: Default::default(), server: Default::default(), by_module: Default::default(), names: vec![].into(),
             by_name: FxHashMap::default().into(), imports: vec![].into(), is_module: vec![].into(),
-            of_const: vec![].into(), form: vec![].into(), axioms: FxHashMap::default().into(), adopted: FxHashMap::default().into(), adopted_bits: Vec::new().into(), base_lossy_until: 0, lossy_stand_ins: Default::default(), adopted_exact_ty: Default::default(), state_gen: next_module_id(), graph_gen: next_module_id() };
+            of_const: vec![].into(), form: vec![].into(), axioms: FxHashMap::default().into(), adopted: FxHashMap::default().into(), adopted_bits: Vec::new().into(), base_lossy_until: 0, lossy_stand_ins: Default::default(), converted: Default::default(), adopted_exact_ty: Default::default(), state_gen: next_module_id(), graph_gen: next_module_id() };
         let f = modules.add_module(first, &[], true);
         let m = modules.add_module(middle, &[(f, false, false, false)], true);
         modules.add_module(current, &[(m, true, false, false)], true);
@@ -1056,7 +1061,7 @@ mod tests {
         let c = Const { name: st.names.of("Origin.realized"), lparams: vec![], ty,
             kind: Kind::Def { value: st.nat_lit(0), hints: crate::env::Hints::Abbrev, all: crate::env::Block::Alone, partial: false }, unsafe_: false };
         let mut modules = Modules { current: None, closures: Default::default(), headers: Default::default(), server: Default::default(), by_module: Default::default(), names: vec![].into(), by_name: FxHashMap::default().into(), imports: vec![].into(),
-            is_module: vec![].into(), of_const: vec![].into(), form: vec![].into(), axioms: FxHashMap::default().into(), adopted: FxHashMap::default().into(), adopted_bits: Vec::new().into(), base_lossy_until: 0, lossy_stand_ins: Default::default(), adopted_exact_ty: Default::default(), state_gen: next_module_id(), graph_gen: next_module_id() };
+            is_module: vec![].into(), of_const: vec![].into(), form: vec![].into(), axioms: FxHashMap::default().into(), adopted: FxHashMap::default().into(), adopted_bits: Vec::new().into(), base_lossy_until: 0, lossy_stand_ins: Default::default(), converted: Default::default(), adopted_exact_ty: Default::default(), state_gen: next_module_id(), graph_gen: next_module_id() };
         let origin = modules.add_module(st.names.of("Origin"), &[], true);
         let realizing = modules.add_module(st.names.of("Realizing"), &[], true);
         let public = modules.add_module(st.names.of("Public"), &[(origin, true, false, false)], true);
@@ -1093,7 +1098,7 @@ mod tests {
         let current = meta.st.names.of("Current");
         let mut modules = Modules { current: None, closures: Default::default(), headers: Default::default(), server: Default::default(), by_module: Default::default(), names: vec![].into(),
             by_name: FxHashMap::default().into(), imports: vec![].into(), is_module: vec![].into(), of_const: vec![].into(),
-            form: vec![].into(), axioms: FxHashMap::default().into(), adopted: FxHashMap::default().into(), adopted_bits: Vec::new().into(), base_lossy_until: 0, lossy_stand_ins: Default::default(), adopted_exact_ty: Default::default(), state_gen: next_module_id(), graph_gen: next_module_id() };
+            form: vec![].into(), axioms: FxHashMap::default().into(), adopted: FxHashMap::default().into(), adopted_bits: Vec::new().into(), base_lossy_until: 0, lossy_stand_ins: Default::default(), converted: Default::default(), adopted_exact_ty: Default::default(), state_gen: next_module_id(), graph_gen: next_module_id() };
         modules.add_module(current, &[], true);
         meta.modules = Some(modules);
         meta.enter_module(current);
@@ -1128,7 +1133,7 @@ mod tests {
             form: vec![].into(), axioms: Default::default(), adopted: FxHashMap::default().into(),
             adopted_bits: Vec::new().into(),
             base_lossy_until: 0,
-            lossy_stand_ins: Default::default(), adopted_exact_ty: Default::default(),
+            lossy_stand_ins: Default::default(), converted: Default::default(), adopted_exact_ty: Default::default(),
             state_gen: next_module_id(), graph_gen: next_module_id(),
         };
         let ma = base.add_module(a_mod, &[], true);
@@ -1190,28 +1195,28 @@ mod tests {
         let env = Env::new(Vec::new());
         let mut names = Names::new();
         let cold = Modules::load_cached(&art_dir, &mut names, &env);
-        assert!(!cold.is_lossy(0));
-        assert!(cold.is_lossy(1));
-        assert!(cold.is_lossy(2));
+        assert_eq!(cold.term_origin(0), TermOrigin::Leap);
+        assert_eq!(cold.term_origin(1), TermOrigin::Stripped);
+        assert_eq!(cold.term_origin(2), TermOrigin::Stripped);
         let mut names2 = Names::new();
         let warm = Modules::load_cached(&art_dir, &mut names2, &env);
-        assert!(!warm.is_lossy(0));
-        assert!(warm.is_lossy(1));
-        assert!(warm.is_lossy(2));
+        assert_eq!(warm.term_origin(0), TermOrigin::Leap);
+        assert_eq!(warm.term_origin(1), TermOrigin::Stripped);
+        assert_eq!(warm.term_origin(2), TermOrigin::Stripped);
 
         // 2. Sparse binary reference export omits `export-format` but has non-empty `nodes.bin`: all base modules lossy.
         write_common(&sparse_dir);
         std::fs::write(sparse_dir.join("nodes.bin"), [1u8; 8]).unwrap();
         let mut names3 = Names::new();
         let sparse_cold = Modules::load_cached(&sparse_dir, &mut names3, &env);
-        assert!(sparse_cold.is_lossy(0));
-        assert!(sparse_cold.is_lossy(1));
-        assert!(sparse_cold.is_lossy(2));
+        assert_eq!(sparse_cold.term_origin(0), TermOrigin::Stripped);
+        assert_eq!(sparse_cold.term_origin(1), TermOrigin::Stripped);
+        assert_eq!(sparse_cold.term_origin(2), TermOrigin::Stripped);
         let mut names4 = Names::new();
         let sparse_warm = Modules::load_cached(&sparse_dir, &mut names4, &env);
-        assert!(sparse_warm.is_lossy(0));
-        assert!(sparse_warm.is_lossy(1));
-        assert!(sparse_warm.is_lossy(2));
+        assert_eq!(sparse_warm.term_origin(0), TermOrigin::Stripped);
+        assert_eq!(sparse_warm.term_origin(1), TermOrigin::Stripped);
+        assert_eq!(sparse_warm.term_origin(2), TermOrigin::Stripped);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1746,6 +1751,22 @@ fn clear_adopted_bit(bits: &mut Vec<u64>, i: usize) {
     }
 }
 
+/// Whose build a module's terms are of. Two copies of a constant of the same origin are the same when Lean's `Expr` equality says so, which
+/// counts metadata and `let`'s `nonDep`; copies of two origins when they are equal up to these, since leap doesn't keep all of stock's.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum TermOrigin {
+    Leap,
+    /// Converted from stock's `.olean`.
+    Stock,
+    /// Of a lossy binary reference export of stock's (`LeapExport/Basic.lean`'s `removeMData`), which has neither metadata nor `nonDep`, and
+    /// so compares exactly with none, not even with another such.
+    Stripped,
+}
+
+impl TermOrigin {
+    pub(crate) fn compares_exactly_with(self, other: TermOrigin) -> bool { self == other && self != TermOrigin::Stripped }
+}
+
 /// Per-module constant index: contiguous `[start, end)` ranges for immutable dependency modules plus an
 /// `im::HashMap` overlay for newly built or mutated modules, avoiding per-module heap vectors at startup.
 #[derive(Clone, Default)]
@@ -1912,8 +1933,10 @@ pub struct Modules {
     base_lossy_until: u32,
     /// Stand-in modules loaded from lossy binary references (`driver::stand_in`).
     lossy_stand_ins: crate::shared::Shared<rustc_hash::FxHashSet<u32>>,
-    /// Exact lossless type of an adopted constant when a lossless module adopts a slot owned by a lossy
-    /// binary-reference module (`of_const[i]` is lossy, adopter `m` is lossless). Empty in lossless builds.
+    /// The modules converted from stock's `.olean` files (`driver::from_olean`).
+    converted: crate::shared::Shared<rustc_hash::FxHashSet<u32>>,
+    /// The own type of a constant that a module adopted in a slot of a module of another origin ([`TermOrigin`]), which has the
+    /// slot's type up to metadata; none of a module of a lossy reference. Empty in a build of one origin.
     adopted_exact_ty: crate::shared::Shared<FxHashMap<(u32, u32), crate::expr::Expr>>,
     /// Monotonic generation bumped on every constant/form/adoption mutation, for O(1) `seen_form` cache validation.
     state_gen: u64,
@@ -2161,7 +2184,7 @@ impl Modules {
             form: vec![].into(), axioms: Default::default(), adopted: FxHashMap::default().into(),
             adopted_bits: Vec::new().into(),
             base_lossy_until: 0,
-            lossy_stand_ins: Default::default(), adopted_exact_ty: Default::default(),
+            lossy_stand_ins: Default::default(), converted: Default::default(), adopted_exact_ty: Default::default(),
             state_gen: next_module_id(), graph_gen: next_module_id(),
         }
     }
@@ -2225,13 +2248,14 @@ impl Modules {
                     let by_name = by_name.into();
                     let axioms = Axioms::from_indices(flat.axioms);
                     let base_lossy_until = if Self::is_lossy_snapshot(dir) { flat.names.len() as u32 } else { 0 };
-                    let lossy_stand_ins = Self::read_lossy_modules(dir, &by_name, names).into();
+                    let lossy_stand_ins = Self::read_module_list(dir, crate::build::deps::LOSSY_MODULES, &by_name, names).into();
+        let converted = Self::read_module_list(dir, crate::build::deps::CONVERTED_MODULES, &by_name, names).into();
                     return Modules {
                         current: None, closures: Default::default(), headers: Default::default(), server: Default::default(),
                         names: flat.names.into(), by_name, imports: flat.imports.into(),
                         is_module: flat.is_module.into(), of_const: flat.of_const.into(), by_module: flat.by_module,
                         form: flat.form.into(), axioms, adopted: flat.adopted.into(), adopted_bits: flat.adopted_bits.into(),
-                        base_lossy_until, lossy_stand_ins, adopted_exact_ty: Default::default(),
+                        base_lossy_until, lossy_stand_ins, converted, adopted_exact_ty: Default::default(),
                         state_gen: next_module_id(), graph_gen: next_module_id(),
                     };
                 }
@@ -2326,8 +2350,9 @@ impl Modules {
         assert_eq!(is_module.len(), imports.len(), "visibility.jsonl and imports.txt of different exports");
         let by_module = ModuleConstIndex::from_owners(of_const.iter().copied(), module_names.len());
         let base_lossy_until = if Self::is_lossy_snapshot(dir) { module_names.len() as u32 } else { 0 };
-        let lossy_stand_ins = Self::read_lossy_modules(dir, &by_name, names).into();
-        Modules { current: None, closures: Default::default(), headers: Default::default(), server: Default::default(), names: module_names.into(), by_name: by_name.into(), imports: imports.into(), is_module: is_module.into(), of_const: of_const.into(), by_module, form: form.into(), axioms: Axioms::from_indices(deferred_axioms), adopted_bits: build_adopted_bits(&adopted), adopted: adopted.into(), base_lossy_until, lossy_stand_ins, adopted_exact_ty: Default::default(), state_gen: next_module_id(), graph_gen: next_module_id() }
+        let lossy_stand_ins = Self::read_module_list(dir, crate::build::deps::LOSSY_MODULES, &by_name, names).into();
+        let converted = Self::read_module_list(dir, crate::build::deps::CONVERTED_MODULES, &by_name, names).into();
+        Modules { current: None, closures: Default::default(), headers: Default::default(), server: Default::default(), names: module_names.into(), by_name: by_name.into(), imports: imports.into(), is_module: is_module.into(), of_const: of_const.into(), by_module, form: form.into(), axioms: Axioms::from_indices(deferred_axioms), adopted_bits: build_adopted_bits(&adopted), adopted: adopted.into(), base_lossy_until, lossy_stand_ins, converted, adopted_exact_ty: Default::default(), state_gen: next_module_id(), graph_gen: next_module_id() }
     }
     fn is_lossy_snapshot(dir: &Path) -> bool {
         match crate::env::export_format(dir) {
@@ -2337,8 +2362,9 @@ impl Modules {
             Err(_) => false,
         }
     }
-    fn read_lossy_modules(dir: &Path, by_name: &crate::shared::LayeredCopyMap<Name, u32>, names: &mut Names) -> rustc_hash::FxHashSet<u32> {
-        let Ok(text) = std::fs::read_to_string(dir.join(crate::build::deps::LOSSY_MODULES)) else {
+    /// The modules that the file `file` of a snapshot lists, by name.
+    fn read_module_list(dir: &Path, file: &str, by_name: &crate::shared::LayeredCopyMap<Name, u32>, names: &mut Names) -> rustc_hash::FxHashSet<u32> {
+        let Ok(text) = std::fs::read_to_string(dir.join(file)) else {
             return Default::default();
         };
         let mut out = rustc_hash::FxHashSet::default();
@@ -2360,12 +2386,21 @@ impl Modules {
             self.adopted_exact_ty.retain(|&(_, adopter), _| adopter != m);
         }
     }
-    /// Whether module `m`'s expressions came from a lossy binary reference export (`removeMData` clears
-    /// `let`'s `nonDep` and strips metadata).
-    pub fn is_lossy(&self, m: u32) -> bool {
-        m < self.base_lossy_until || self.lossy_stand_ins.contains(&m)
+    /// Mark module `m` as converted from stock's `.olean`.
+    pub(crate) fn mark_converted(&mut self, m: u32) { self.converted.insert(m); }
+    /// Whose build module `m`'s terms are of.
+    pub(crate) fn term_origin(&self, m: u32) -> TermOrigin {
+        if m < self.base_lossy_until || self.lossy_stand_ins.contains(&m) { TermOrigin::Stripped }
+        else if self.converted.contains(&m) { TermOrigin::Stock }
+        else { TermOrigin::Leap }
     }
-    /// Slot indices with at least one lossless adopter recorded over a lossy owner.
+    /// Whether the type that module `m` has of the constant of slot `i` is recorded when it adopts it: the slot's is the same only up to
+    /// metadata when its module is of another origin.
+    pub(crate) fn keeps_own_type(&self, m: u32, i: usize) -> bool {
+        let origin = self.term_origin(m);
+        origin != TermOrigin::Stripped && origin != self.term_origin(self.of_const[i])
+    }
+    /// Slot indices with at least one adopter's own type recorded.
     pub(crate) fn adopted_exact_slots(&self) -> Vec<usize> {
         if self.adopted_exact_ty.is_empty() {
             return Vec::new();
@@ -2375,15 +2410,15 @@ impl Modules {
         slots.dedup();
         slots
     }
-    /// Exact lossless type recorded when lossless adopter `m` adopted lossy slot `i`.
+    /// The own type recorded of slot `i` when module `m` adopted it from a module of another origin.
     pub(crate) fn adopted_exact_ty(&self, m: u32, i: usize) -> Option<crate::expr::Expr> {
-        if self.adopted_exact_ty.is_empty() || self.is_lossy(m) {
+        if self.adopted_exact_ty.is_empty() {
             return None;
         }
         self.adopted_exact_ty.get(&(i as u32, m)).copied()
     }
-    /// Exact lossless types recorded for loaded lossless adopters of constant slot `i`.
-    pub(crate) fn exact_adopter_tys(&self, loaded: Option<&ModuleSet>, i: usize) -> Vec<crate::expr::Expr> {
+    /// The own types recorded of loaded adopters of constant slot `i` that are of `origin`.
+    pub(crate) fn exact_adopter_tys(&self, loaded: Option<&ModuleSet>, i: usize, origin: TermOrigin) -> Vec<crate::expr::Expr> {
         if self.adopted_exact_ty.is_empty() || !self.has_adopted(i) {
             return Vec::new();
         }
@@ -2392,7 +2427,7 @@ impl Modules {
         };
         adopters
             .iter()
-            .filter(|&&(a, _)| !self.is_lossy(a) && loaded.is_none_or(|l| l.contains(a)))
+            .filter(|&&(a, _)| self.term_origin(a) == origin && loaded.is_none_or(|l| l.contains(a)))
             .filter_map(|&(a, _)| self.adopted_exact_ty.get(&(i as u32, a)).copied())
             .collect()
     }
@@ -2428,7 +2463,7 @@ impl Modules {
             adopted: FxHashMap::default().into(),
             adopted_bits: Vec::new().into(),
             base_lossy_until: 0,
-            lossy_stand_ins: Default::default(), adopted_exact_ty: Default::default(),
+            lossy_stand_ins: Default::default(), converted: Default::default(), adopted_exact_ty: Default::default(),
             state_gen: next_module_id(), graph_gen: next_module_id(),
         }
     }
@@ -2453,7 +2488,7 @@ impl Modules {
             adopted: FxHashMap::default().into(),
             adopted_bits: Vec::new().into(),
             base_lossy_until: 0,
-            lossy_stand_ins: Default::default(), adopted_exact_ty: Default::default(),
+            lossy_stand_ins: Default::default(), converted: Default::default(), adopted_exact_ty: Default::default(),
             state_gen: next_module_id(), graph_gen: next_module_id(),
         };
         for (k, (imps, &is_mod)) in imports.iter().zip(is_module).enumerate() {
@@ -2524,6 +2559,7 @@ impl Modules {
         }
         self.server.remove(&stand_in);
         self.lossy_stand_ins.remove(&stand_in);
+        self.converted.remove(&stand_in);
         if !self.adopted_exact_ty.is_empty() {
             self.adopted_exact_ty.retain(|&(_, adopter), _| adopter != stand_in);
         }
@@ -2553,6 +2589,7 @@ impl Modules {
     pub fn rollback_module_consts(&mut self, m: u32, start: usize) {
         self.by_module.remove(&m);
         self.lossy_stand_ins.remove(&m);
+        self.converted.remove(&m);
         if !self.adopted_exact_ty.is_empty() {
             self.adopted_exact_ty.retain(|&(_, adopter), _| adopter != m);
         }
@@ -2649,7 +2686,7 @@ impl Modules {
                 owners.push((m, export));
             }
             set_adopted_bit(&mut self.adopted_bits, i);
-            if self.is_lossy(self.of_const[i]) && !self.is_lossy(m) {
+            if self.keeps_own_type(m, i) {
                 self.adopted_exact_ty.entry((i as u32, m)).or_insert(c.ty);
             } else if !self.adopted_exact_ty.is_empty() {
                 self.adopted_exact_ty.remove(&(i as u32, m));
@@ -2963,34 +3000,29 @@ impl Modules {
     }
 
     /// Each module in `v` that exposes constant `i` (its owner and any adopters), with the view `v` sees through
-    /// that module, whether that module's copy is lossy, and its type (preserving an adopter's exact lossless type
-    /// when a lossless module adopted a lossy owner's slot).
+    /// that module, the origin of that module's copy, and its type (an adopter's own, when its slot's owner is of another origin).
     pub(crate) fn seen_holders<'a>(
         &'a self,
         v: &ModuleSet,
         i: usize,
         c: &'a Const,
-    ) -> Vec<(u32, &'a Const, bool, crate::expr::Expr)> {
+    ) -> Vec<(u32, &'a Const, TermOrigin, crate::expr::Expr)> {
         let mut out = Vec::new();
         let owner = self.of_const[i];
-        let owner_lossy = self.is_lossy(owner);
+        let owner_origin = self.term_origin(owner);
         if let Some(seen) = self.seen_through(v, owner, || self.form[i], i, c) {
-            out.push((owner, seen, owner_lossy, seen.ty));
+            out.push((owner, seen, owner_origin, seen.ty));
         }
         if self.has_adopted(i) {
             for &(adopter, form) in self.adopted.get(&(i as u32)).into_iter().flatten() {
                 if let Some(seen) = self.seen_through(v, adopter, || form, i, c) {
-                    let adopter_lossy = self.is_lossy(adopter);
-                    let (lossy, ty) = if !owner_lossy {
-                        (adopter_lossy, seen.ty)
-                    } else if !adopter_lossy
-                        && let Some(&exact) = self.adopted_exact_ty.get(&(i as u32, adopter))
-                    {
-                        (false, exact)
-                    } else {
-                        (true, seen.ty)
+                    let origin = self.term_origin(adopter);
+                    let (origin, ty) = match self.adopted_exact_ty.get(&(i as u32, adopter)) {
+                        _ if origin == owner_origin => (origin, seen.ty),
+                        Some(&own) => (origin, own),
+                        None => (TermOrigin::Stripped, seen.ty),
                     };
-                    out.push((adopter, seen, lossy, ty));
+                    out.push((adopter, seen, origin, ty));
                 }
             }
         }

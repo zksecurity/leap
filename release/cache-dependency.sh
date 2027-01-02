@@ -5,7 +5,7 @@
 # version LEAN (listed together in release/tags.txt), into OUT/LEAN/FORMAT/ as cache-package.sh writes its archive: TAG
 # installed into a HOME of its own, a workspace that requires NAME at REV alone, so that NAME's own code alone runs and
 # NAME's own manifest pins the packages it depends on (the packages its archive's key names), every module of `@NAME`
-# built, and NAME's modules packed (`leap cache pack OUT/LEAN NAME`). Fails with exit status 4, NAME's failure, when
+# built, by leap and then by stock Lean (release/cache-stock-build.sh), and NAME's modules packed (`leap cache pack OUT/LEAN NAME`). Fails with exit status 4, NAME's failure, when
 # the workspace resolves a package NAME depends on at another revision than NAME's own manifest pins, or when it does
 # not build or pack or the pack leaves out a module as path-dependent; any other failure exits 1. When the server has
 # the archive already, nothing is built.
@@ -68,6 +68,10 @@ if [ "$(printf '%s\n' "${tag##*-}" 0.14 | sort -V | tail -n 1)" = 0.14 ]; then
   python3 -B "$here/cache-portable.py" "$HOME/.cache/leap" "$name" "${dir%2}" "$dir" >> "$log" 2>&1 ||
     { echo "release/cache-dependency.sh: comparing the two builds of $name failed ($log)" >&2; exit 4; }
 fi
+# Stock's builds beside leap's, as cache-package.sh has them.
+if [ "$(printf '%s\n' "${tag##*-}" 0.20 | sort -V | tail -n 1)" != 0.20 ]; then
+  "$here/cache-stock-build.sh" "$dir" "$name" >> "$log" 2>&1 || echo "release/cache-dependency.sh: stock Lean did not build $name: its archive records less of stock's builds ($log)" >&2
+fi
 mkdir -p "$out/$lean"
 (cd "$dir" && "$leap" cache pack "$out/$lean" "$name") >> "$log" 2>&1 || { echo "release/cache-dependency.sh: packing $name failed ($log)" >&2; exit 4; }
 omitted=$(sed -n 's/.*, \([0-9][0-9]*\) path-dependent omitted.*/\1/p' "$log" | tail -1)
@@ -75,4 +79,5 @@ omitted=$(sed -n 's/.*, \([0-9][0-9]*\) path-dependent omitted.*/\1/p' "$log" | 
 [ "${omitted:-0}" = 0 ] || { echo "release/cache-dependency.sh: $name's cache leaves out $omitted modules ($log):" >&2
   grep -E '^left out as path-dependent|^release/cache-portable.py: .* stays at its path: ' "$log" >&2 || true; exit 4; }
 [ -e "$out/$lean/$published" ] || { echo "release/cache-dependency.sh: the pack wrote no $archive ($log)" >&2; exit 4; }
-echo "release/cache-dependency.sh: $name at $rev for $tag built and packed in $((SECONDS - start)) s: $lean/$archive"
+recorded=$(sed -n "s/^$name: stock's builds of \(.*\) modules recorded$/, stock's builds of \1 modules recorded/p" "$log" | tail -1)
+echo "release/cache-dependency.sh: $name at $rev for $tag built and packed in $((SECONDS - start)) s: $lean/$archive$recorded"

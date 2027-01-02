@@ -27,6 +27,12 @@
 #               (mentioned, its own or a module's leap built over a conversion, or called: one of a hygienic name)
 #               and a matching compiler specialisation convert and run. Modules that mention an auxiliary definition
 #               stock's build has another of (LEAP_TEST_STOCK_AUX_OTHER), are refused
+#   release-build  a dependency with `preferReleaseBuild` (dep/base, from a server of the test's own): its archive is taken, and it is built
+#               from source without one, with one that has a link in it, and with `--no-cache`
+#   recorded    the mixing rule over dep/base from a leap cache of the test's own, whose archive records stock's build of it, with no file of
+#               that build in the workspace: the same conversions, none of a module that calls a function or a helper recorded as different, and
+#               none at all when nothing is recorded, or when the dependency is built with other options, also with `weakLeanArgs`, which Lake's check
+#               does not see
 #   overwritten one .olean's bytes changed in place: refused for its hash, the module built from source
 #   truncated   one .olean cut short: the same
 #   foreign     one .olean's header naming another Lean build, the hashes its build recorded updated to its bytes:
@@ -78,13 +84,18 @@ settle() {
 }
 # remove DIR...: the workspaces and homes gone, and nothing writes there again.
 remove() { settle "$@"; rm -rf "$@"; }
-# A `leap build` in DIR with the HOME of HOME_NAME (by default NAME, a fresh one), its output in OUT/NAME.log; the leap
-# cache out of reach.
+# A `leap build` (or LEAP_COMMAND) in DIR with the HOME of HOME_NAME (by default NAME, a fresh one), its output in OUT/NAME.log; the leap
+# cache at CACHE_URL, by default out of reach.
 build() {
   local name=$1 dir=$2 home=$w/home-${HOME_NAME:-$1}; shift 2
   link_toolchains "$home"
-  (cd "$dir" && HOME="$home" LEAP_CACHE_URL=http://127.0.0.1:9 PATH="$TC:$PATH" \
-    bash -c 'exec -a leap "$0" "$@"' "$BIN" build "$@") > "$out/$name.log" 2>&1
+  (cd "$dir" && HOME="$home" LEAP_CACHE_URL="${CACHE_URL:-http://127.0.0.1:9}" PATH="$TC:$PATH" \
+    bash -c 'exec -a leap "$0" "$@"' "$BIN" "${LEAP_COMMAND:-build}" "$@") > "$out/$name.log" 2>&1
+}
+# serve DIR: the files of DIR over HTTP from a free port of this machine, $port, by the process $server, its requests in DIR.requests.
+serve() {
+  (cd "$1" && exec python3 -B -u -m http.server --bind 127.0.0.1 0) > "$1.port" 2> "$1.requests" & server=$!
+  until port=$(grep -o 'port [0-9]*' "$1.port" | cut -d' ' -f2) && [ -n "$port" ]; do kill -0 "$server" || break; sleep 0.1; done
 }
 # The rows of the build in DIR converted from stock's .olean files, and all its rows.
 converted() { cat "$1"/.lake/leap/*/status.jsonl 2>/dev/null | grep -c '"olean":true'; }
@@ -315,6 +326,78 @@ uses=$(cd "$w/dep-base/top" && "$TC/lake" env "$TC/lean" --run "$w/mix-base/IrUs
   && grep -q "info: Top/Run.lean:.*(8, 4)" "$out/dep.log" \
   && [[ $uses == *"useLenB: #[lenB._redArg,"* ]]
 row dep-set $(( $? == 0 )) "exit $a, $code; Base $([[ $(drow Base) == *'"olean":true'* ]] && echo converted || echo leap-built); Top.Ok $([[ $(drow Top.Ok) == *'"olean":true'* ]] && echo converted || echo built); Top.Red $([[ $(drow Top.Red) == *'"olean":true'* ]] && echo converted || echo "built: $(dwhy Top.Red | sed 's/.*not used: //' | cut -c1-120)"), calling $uses"
+
+# dep/base's build published as its release build: a first build of dep/top takes it in place of one of its own (`taken`), builds Base from
+# source when the release has no archive (`missing`), when the archive has a link in it (`link`, nothing of it left), or when told to
+# download nothing (`--no-cache`), and gives the same value every time.
+release=$w/release; mkdir -p "$release/www/releases/download/v1"; cp -r "$w/dep-base" "$release/dep"
+serve "$release/www"
+sed -i "1a preferReleaseBuild = true\nreleaseRepo = \"http://127.0.0.1:$port\"\nbuildArchive = \"base.tar.gz\"" "$release/dep/base/lakefile.toml"
+rm -rf "$release"/dep/*/.lake
+(cd "$release/dep/top" && "$TC/lake" --no-cache build) > "$out/release-lake.log" 2>&1
+tar -C "$release/dep/base/.lake/build" -czf "$release/base.tar.gz" .
+ln -s /etc "$release/dep/base/.lake/build/link"; tar -C "$release/dep/base/.lake/build" -czf "$release/link.tar.gz" .
+rm -rf "$release"/dep/*/.lake
+(cd "$release/dep/base" && git init -q && git add . && git -c user.name=ci -c user.email=ci@localhost commit -qm base && git tag v1)
+release_detail=; release_ok=1
+for kind in taken missing link no-cache; do
+  served=$release/www/releases/download/v1/base.tar.gz; rm -f "$served"; options=()
+  case $kind in taken) cp "$release/base.tar.gz" "$served" ;; link) cp "$release/link.tar.gz" "$served" ;; no-cache) cp "$release/base.tar.gz" "$served"; options=(--no-cache) ;; esac
+  cp -r "$release/dep" "$w/release-$kind"; : > "$release/www.requests"
+  build "release-$kind" "$w/release-$kind/top" "${options[@]}"; code=$?
+  base=$(cat "$w/release-$kind/top"/.lake/leap/*/status.jsonl | grep -h '"module":"Base"'); asked=$(grep -c 'GET /releases/download/v1/base.tar.gz' "$release/www.requests")
+  grep -q "info: Top/Run.lean:.*(8, 4)" "$out/release-$kind.log" && ran=1 || ran=0
+  warned=$(grep -c 'base is built from source, without its release build' "$out/release-$kind.log"); left=$(ls "$w/release-$kind/base/.lake" 2> /dev/null | tr '\n' ' ')
+  case $kind in
+    taken) [[ $base == *'"olean":true'* && $asked = 1 && $warned = 0 && -e $w/release-$kind/base/.lake/build/lib/lean/Base.olean ]] ;;
+    no-cache) [[ $base != *'"olean":true'* && $asked = 0 && $warned = 0 ]] ;;
+    *) [[ $base != *'"olean":true'* && $asked = 1 && $warned = 1 && ! -e $w/release-$kind/base/.lake/build && ! -e $w/release-$kind/base/.lake/leap-release-build ]] ;;
+  esac && [ "$code" = 0 ] && [ "$ran" = 1 ] || release_ok=0
+  release_detail+="$kind: exit $code, Base $([[ $base == *'"olean":true'* ]] && echo converted || echo built), asked $asked, warned $warned, ran $ran, left ${left:-nothing}; "
+  remove "$w/release-$kind" "$w/home-release-$kind"
+done
+kill "$server"; wait "$server" 2> /dev/null
+row release-build "$release_ok" "$release_detail"
+
+# dep/base as a package that leap's cache has, built by leap and then by stock Lean in one workspace and packed: dep/top over it in a new
+# home, with stock's build of its own modules and none of Base.
+records=$w/records; cp -r "$w/dep-base" "$records"; rm -rf "$records"/{base,top}/.lake "$records"/*/lake-manifest.json
+(cd "$records/base" && git init -q && git add . && git -c user.name=ci -c user.email=ci@localhost commit -qm base)
+sed -i "s|^path = .*|git = \"file://$records/base\"|" "$records/top/lakefile.toml"
+mkdir "$records/cache" "$records/plain"
+(cd "$records/top" && "$TC/lake" update) > "$out/records-lake.log" 2>&1
+HOME_NAME=records-make build records-make "$records/top" @base; make=$?
+HOME_NAME=records-make LEAP_COMMAND=cache build records-plain "$records/top" pack "$records/plain" base; plain=$?
+(cd "$records/top" && "$TC/lake" build) >> "$out/records-lake.log" 2>&1
+HOME_NAME=records-make LEAP_COMMAND=cache build records-pack "$records/top" pack "$records/cache" base; pack=$?
+cp -r "$records/cache" "$records/differs"
+manifest=$(find "$records/differs" -name '*.json.zst')
+zstd -dcq "$manifest" | jq -c '.stock |= map_values(.differs.interfaces += [["lenB", "_redArg"]] | .differs.helpers += [["List", "mapM", "loop", "_at_", "wrapAllB", "spec_0"]])' | zstd -q > "$manifest.new" && mv "$manifest.new" "$manifest"
+rm -rf "$records"/top/.lake/{leap,packages/base/.lake}; echo '-- an edit' >> "$records/top/Top/Run.lean"
+records_ok=1 records_detail="exit $make, $plain, $pack; "
+for kind in recorded differs plain options weak; do
+  cp -r "$records/top" "$w/$kind"; served=$kind
+  case $kind in recorded) served=cache ;; options) served=cache arguments=moreLeanArgs ;; weak) served=cache arguments=weakLeanArgs ;; esac
+  case $kind in options|weak) sed -i "/^name = \"base\"/a $arguments = [\"-DmaxRecDepth=1000\"]" "$w/$kind/.lake/packages/base/lakefile.toml" ;; esac
+  serve "$records/$served"
+  CACHE_URL="http://127.0.0.1:$port" build "$kind" "$w/$kind"; code=$?
+  kill "$server"; wait "$server" 2> /dev/null
+  how=$(python3 - "$w/$kind"/.lake/leap/*/status.jsonl <<'PY'
+import json, sys
+rows = {r["module"]: bool(r.get("olean")) for f in sys.argv[1:] for r in map(json.loads, open(f))}
+print(*(m + ("+" if rows[m] else "-") for m in ("Base", "Top.Ok", "Top.Red", "Top.Spec", "Top.Run") if m in rows))
+PY
+)
+  grep -q "info: Top/Run.lean:.*(8, 4)" "$out/$kind.log" && ran=1 || ran=0
+  case $kind in recorded) wanted="Top.Ok+ Top.Red+ Top.Spec+" ;; differs) wanted="Top.Ok+ Top.Red- Top.Spec-" ;; *) wanted="Top.Ok- Top.Red- Top.Spec-" ;; esac
+  [ "$code" = 0 ] && [ "$ran" = 1 ] && [[ $how == "Base- $wanted Top.Run-" ]] || records_ok=0
+  why=$(grep -h "Top.Ok: its stock .olean is not used" "$w/$kind"/.lake/leap/*.log 2> /dev/null | head -1)
+  [ $kind != weak ] || [[ $why == *"records stock's build of Base beside another build"* ]] || records_ok=0
+  records_detail+="$kind: exit $code, ran $ran, $how ${why#*not used: }; "
+  remove "$w/$kind" "$w/home-$kind"
+done
+row recorded "$records_ok" "$records_detail"
+remove "$records" "$w/home-records-make"
 
 case_refused() {
   local name=$1 want=$2
