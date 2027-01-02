@@ -116,7 +116,7 @@ fn link<H: Host>(
     if let Some(cache) = cache && cache.is_writable() && rt.links_directory_privately() {
         let sig_base = prefix.map_or(0, directory::PrefixRestore::signatures_len);
         let regions = regions.get_or_insert_with(|| directory::Regions::new(im));
-        let scanned = scan::link(rt, im, first, start_mod, sig_base, regions, &mut dup_collisions)?;
+        let scanned = scan::link(rt, im, first, start_mod, sig_base, regions, &mut dup_collisions, cache.no_first_order())?;
         // A primitive that disagrees with its declaration fails the load before its directory is published.
         rt.refuse_signature_errors();
         private = cache.install_private(rt, im, prefix, scanned)?;

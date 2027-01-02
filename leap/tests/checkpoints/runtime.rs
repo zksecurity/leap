@@ -3720,6 +3720,230 @@ fn capi_dynlib_matches_stock_lean() {
     );
 }
 
+/// Standalone `leap lean` and `lean` preserve exit codes and diagnostics on crashes, stack overflow,
+/// out-of-memory failures, and Ctrl-C (`SIGINT`) without spawning extra `leap-elab` execs.
+#[test]
+fn standalone_lean_crash_stack_oom_and_sigint() {
+    use std::fs;
+    use std::os::unix::process::CommandExt;
+    use std::path::Path;
+    use std::process::Stdio;
+
+    let fixture = Project::temporary("standalone-lean-faults");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let lean_shim = root.join("lean");
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_leap-elab"), &lean_shim).unwrap();
+
+    let run = |bin: &Path, args: &[&str]| -> std::process::Output {
+        let mut cmd = Command::new(bin);
+        cmd.args(args)
+            .current_dir(root)
+            .env("HOME", &leap_home)
+            .env("ELAN_HOME", &elan)
+            .env("LEAP_TOOLCHAIN", toolchain_set())
+            .env_remove("LEAN_PATH")
+            .env_remove("LEAP_LEAN_PATH")
+            .env_remove("LEAP_BUILD_CACHE");
+        run_fixture_command(&mut cmd)
+    };
+
+    // 1. Clean check via both `leap lean` and `lean` shim.
+    let ok_file = root.join("Ok.lean");
+    fs::write(&ok_file, "theorem t : 1 + 1 = 2 := by simp\n").unwrap();
+    for (bin, args) in [
+        (&leap, vec!["lean", ok_file.to_str().unwrap()]),
+        (&lean_shim, vec![ok_file.to_str().unwrap()]),
+    ] {
+        let out = run(bin, &args);
+        assert!(
+            out.status.success(),
+            "clean standalone check failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr),
+        );
+    }
+
+    // 2. Crash (`SIGSEGV`) inside the file's own `#eval`.
+    let segv_file = root.join("CrashSegv.lean");
+    fs::write(
+        &segv_file,
+        "#eval show IO Unit from do\n  let pid ← IO.Process.getPID\n  let _ ← IO.Process.output { cmd := \"kill\", args := #[\"-SEGV\", toString pid] }\n",
+    )
+    .unwrap();
+    let segv = run(&leap, &["lean", segv_file.to_str().unwrap()]);
+    let segv_err = String::from_utf8_lossy(&segv.stderr);
+    assert_eq!(segv.status.code(), Some(1), "SIGSEGV exit status: {:?}\nstderr:\n{segv_err}", segv.status);
+    assert!(
+        segv_err.contains("error: ") && segv_err.contains("build worker terminated by signal:") && segv_err.contains("SIGSEGV"),
+        "unexpected SIGSEGV stderr:\n{segv_err}",
+    );
+
+    // 3. Stack overflow inside the file's own `#eval`.
+    let stack_file = root.join("StackOverflow.lean");
+    fs::write(
+        &stack_file,
+        "partial def loop (n : Nat) : IO Nat := do\n  let x ← loop (n + 1)\n  pure (x + 1)\n#eval loop 0\n",
+    )
+    .unwrap();
+    let stack = run(&leap, &["lean", stack_file.to_str().unwrap()]);
+    let stack_err = String::from_utf8_lossy(&stack.stderr);
+    assert_eq!(stack.status.code(), Some(1), "stack overflow exit status: {:?}\nstderr:\n{stack_err}", stack.status);
+    assert!(
+        stack_err.contains("error: ") && stack_err.contains("build worker terminated by signal:"),
+        "unexpected stack overflow stderr:\n{stack_err}",
+    );
+
+    // 4a. External/OOM `SIGKILL` of the worker inside the file's own `#eval`.
+    let kill_file = root.join("OomSigkill.lean");
+    fs::write(
+        &kill_file,
+        "#eval show IO Unit from do\n  let pid ← IO.Process.getPID\n  let _ ← IO.Process.output { cmd := \"kill\", args := #[\"-KILL\", toString pid] }\n",
+    )
+    .unwrap();
+    let killed = run(&leap, &["lean", kill_file.to_str().unwrap()]);
+    let killed_err = String::from_utf8_lossy(&killed.stderr);
+    assert_eq!(killed.status.code(), Some(1), "SIGKILL exit status: {:?}\nstderr:\n{killed_err}", killed.status);
+    assert!(
+        killed_err.contains("SIGKILL") && killed_err.contains("file build worker terminated"),
+        "unexpected SIGKILL stderr:\n{killed_err}",
+    );
+
+    // 4b. Virtual-memory OOM inside the file's own `#eval` (Linux `RLIMIT_AS`, zero physical RAM touched).
+    #[cfg(target_os = "linux")]
+    {
+        let oom_file = root.join("AllocOom.lean");
+        fs::write(
+            &oom_file,
+            "#eval show IO Nat from do\n  let mut bufs : Array ByteArray := #[]\n  for _ in [:24] do\n    bufs := bufs.push (ByteArray.emptyWithCapacity (1 <<< 30))\n  pure bufs.size\n",
+        )
+        .unwrap();
+        let mut cmd = Command::new("bash");
+        cmd.args(["-c", "ulimit -v 12582912 && exec \"$1\" lean \"$2\"", "_", leap.to_str().unwrap(), oom_file.to_str().unwrap()])
+            .current_dir(root)
+            .env("HOME", &leap_home)
+            .env("ELAN_HOME", &elan)
+            .env("LEAP_TOOLCHAIN", toolchain_set())
+            .env_remove("LEAN_PATH")
+            .env_remove("LEAP_LEAN_PATH")
+            .env_remove("LEAP_BUILD_CACHE");
+        let oom = run_fixture_command(&mut cmd);
+        let oom_err = String::from_utf8_lossy(&oom.stderr);
+        assert!(
+            matches!(oom.status.code(), Some(1 | 76)),
+            "RLIMIT_AS OOM exit status: {:?}\nstderr:\n{oom_err}",
+            oom.status,
+        );
+        assert!(oom_err.contains("error: "), "expected error message on RLIMIT_AS OOM:\n{oom_err}");
+    }
+
+    // 5. Ctrl-C (`SIGINT` to the process group) while the file's `#eval` is running.
+    for (label, bin, args_prefix) in [
+        ("leap-lean", &leap, vec!["lean"]),
+        ("lean-shim", &lean_shim, vec![]),
+    ] {
+        let ready = root.join(format!("ready-{label}"));
+        let slow = root.join(format!("Slow-{label}.lean"));
+        fs::write(
+            &slow,
+            format!(
+                "#eval show IO Unit from do\n  IO.FS.writeFile \"{}\" \"ok\"\n  IO.sleep 30000\n",
+                ready.display(),
+            ),
+        )
+        .unwrap();
+        let mut cmd = Command::new(bin);
+        cmd.args(&args_prefix)
+            .arg(&slow)
+            .current_dir(root)
+            .env("HOME", &leap_home)
+            .env("ELAN_HOME", &elan)
+            .env("LEAP_TOOLCHAIN", toolchain_set())
+            .env_remove("LEAN_PATH")
+            .env_remove("LEAP_LEAN_PATH")
+            .env_remove("LEAP_BUILD_CACHE")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .process_group(0);
+        let mut child = cmd.spawn().unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !ready.exists() && child.try_wait().unwrap().is_none() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(ready.exists(), "{label}: slow file did not reach ready marker before deadline");
+        let pgid = child.id() as i32;
+        let sent_at = std::time::Instant::now();
+        let kill_status = Command::new("kill").args(["-INT", "--", &format!("-{pgid}")]).status().unwrap();
+        assert!(kill_status.success(), "{label}: kill -INT -- -{pgid} failed");
+        let out = child.wait_with_output().unwrap();
+        assert!(
+            sent_at.elapsed() < std::time::Duration::from_secs(10),
+            "{label}: did not terminate promptly after SIGINT ({:?})",
+            sent_at.elapsed(),
+        );
+        assert_eq!(
+            out.status.code(),
+            Some(130),
+            "{label}: unexpected exit status after SIGINT: {:?}\nstderr:\n{}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr),
+        );
+    }
+
+    // 6. Ctrl-C (`SIGINT`) during a pre-build phase (Lake workspace plan resolution) must terminate
+    // immediately (< 2.5 s, well under the supervisor's 5 s grace kill) because the forked child
+    // restores `SIGINT`/`SIGTERM` to `SIG_DFL` right after fork.
+    {
+        let ws = root.join("sigint-plan-ws");
+        fs::create_dir_all(&ws).unwrap();
+        fs::write(ws.join("lean-toolchain"), format!("leanprover/lean4:v{}\n", env!("LEAN_VERSION"))).unwrap();
+        let ready = ws.join("plan-ready");
+        fs::write(
+            ws.join("lakefile.lean"),
+            format!(
+                "import Lake\nopen Lake DSL\npackage «sigint_plan_ws»\n#eval show IO Unit from do\n  IO.FS.writeFile \"{}\" \"ok\"\n  IO.sleep 30000\n",
+                ready.display(),
+            ),
+        )
+        .unwrap();
+        let mut cmd = Command::new(&leap);
+        cmd.args(["build", "--offline"])
+            .current_dir(&ws)
+            .env("HOME", &leap_home)
+            .env("ELAN_HOME", &elan)
+            .env("LEAP_TOOLCHAIN", toolchain_set())
+            .env_remove("LEAN_PATH")
+            .env_remove("LEAP_LEAN_PATH")
+            .env_remove("LEAP_BUILD_CACHE")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .process_group(0);
+        let mut child = cmd.spawn().unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !ready.exists() && child.try_wait().unwrap().is_none() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(ready.exists(), "pre-build plan resolution did not reach ready marker before deadline");
+        let pgid = child.id() as i32;
+        let sent_at = std::time::Instant::now();
+        let kill_status = Command::new("kill").args(["-INT", "--", &format!("-{pgid}")]).status().unwrap();
+        assert!(kill_status.success(), "pre-build kill -INT -- -{pgid} failed");
+        let out = child.wait_with_output().unwrap();
+        assert!(
+            sent_at.elapsed() < std::time::Duration::from_secs(3),
+            "pre-build plan resolution did not die immediately on SIGINT (took {:?}, grace is 5 s)",
+            sent_at.elapsed(),
+        );
+        assert_eq!(
+            out.status.code(),
+            Some(130),
+            "pre-build SIGINT unexpected exit status: {:?}\nstderr:\n{}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr),
+        );
+    }
+}
+
 /// On a warm single-file build over `Init`, deferred `Section::Entries` mapping keeps 0 toolchain
 /// `.olean` sections mapped during `load_images` and leaves >90% of toolchain modules unmapped
 /// through elaboration.
@@ -3815,6 +4039,33 @@ fn single_file_defers_unused_olean_mappings() {
         stderr.contains("0 olean mapped, 0 ir mapped)"),
         "expected 0 olean and 0 ir mapped during load_images, got stderr:\n{stderr}",
     );
+    assert!(
+        stderr.lines().any(|l| l.trim().starts_with("meta.load_rt:") && l.contains("(0 ir mapped, 0 artifact opens)")),
+        "expected 0 ir mapped and 0 artifact opens during meta.load_rt, got stderr:\n{stderr}",
+    );
+    let host_fns_ir = stderr
+        .lines()
+        .find_map(|line| {
+            let rest = line.trim().strip_prefix("meta.host_fns_and_resolve_calls:")?;
+            let (_, paren) = rest.split_once('(')?;
+            let count = paren.strip_suffix(" ir mapped)")?;
+            count.parse::<usize>().ok()
+        })
+        .unwrap_or_else(|| panic!("missing meta.host_fns_and_resolve_calls ir count in stderr:\n{stderr}"));
+    // With LEAP_NATIVE=off, evaluating Leap.sourceText and Lean.instInhabitedMetavarContext maps only the
+    // few modules they call (vs 337+ before caching registered bindings and startup names).
+    assert!(
+        host_fns_ir <= 8,
+        "expected <=8 ir mapped before run_inits with LEAP_NATIVE=off, got {host_fns_ir}:\n{stderr}",
+    );
+    let artifact_opens = stderr
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("meta.artifact_opens: ")?.parse::<usize>().ok())
+        .unwrap_or_else(|| panic!("missing meta.artifact_opens in stderr:\n{stderr}"));
+    assert!(
+        artifact_opens <= 1400,
+        "expected bounded artifact file opens on warm tiny check, got {artifact_opens}:\n{stderr}",
+    );
     let parse_pair = |prefix: &str| {
         stderr
             .lines()
@@ -3840,4 +4091,75 @@ fn single_file_defers_unused_olean_mappings() {
         ir_counts.0,
         ir_counts.1,
     );
+
+    // With the bundled native library present (as in CI and releases), a warm check of a tiny file
+    // must map zero IR sections end-to-end and stay under a tight artifact file-open ceiling.
+    let has_native_so = std::path::Path::new(bin).parent().is_some_and(|p| {
+        fs::read_dir(p.join("native"))
+            .is_ok_and(|mut it| it.any(|e| e.ok().is_some_and(|e| e.path().extension().and_then(|s| s.to_str()) == Some("so"))))
+    });
+    if has_native_so {
+        let _ = fs::remove_dir_all(&out_dir);
+        fs::create_dir_all(&out_dir).unwrap();
+        fs::write(&file, "theorem tiny_rfl : 1 + 1 = 2 := rfl\n").unwrap();
+        let native_check = run_fixture_command(
+            Command::new(bin)
+                .args(["build", "--plan"])
+                .arg(&plan)
+                .arg(&tc)
+                .arg(&out_dir)
+                .arg("Tiny")
+                .current_dir(root)
+                .env("HOME", &leap_home)
+                .env("ELAN_HOME", &elan)
+                .env("LEAP_TOOLCHAIN", &tc)
+                .env("LEAP_NO_REGION_PACK", "1")
+                .env("LEAP_LOG_STARTUP", "1")
+                .env_remove("LEAP_NATIVE")
+                .env_remove("LEAN_PATH")
+                .env_remove("LEAP_LEAN_PATH")
+                .env_remove("LEAP_BUILD_CACHE")
+                .env_remove("LEAP_RUN_CACHE_DIR"),
+        );
+        let native_stderr = String::from_utf8_lossy(&native_check.stderr);
+        assert!(
+            native_check.status.success(),
+            "native tiny check failed:\nstdout:\n{}\nstderr:\n{native_stderr}",
+            String::from_utf8_lossy(&native_check.stdout),
+        );
+        assert!(
+            native_stderr.contains("0 olean mapped, 0 ir mapped)"),
+            "expected 0 olean and 0 ir mapped during native load_images, got stderr:\n{native_stderr}",
+        );
+        assert!(
+            native_stderr.lines().any(|l| l.trim().starts_with("meta.load_rt:") && l.contains("(0 ir mapped, 0 artifact opens)")),
+            "expected 0 ir mapped and 0 artifact opens during native meta.load_rt, got stderr:\n{native_stderr}",
+        );
+        assert!(
+            native_stderr.lines().any(|l| l.trim().starts_with("meta.host_fns_and_resolve_calls:") && l.contains("(0 ir mapped)")),
+            "expected 0 ir mapped during native host_fns_and_resolve_calls, got stderr:\n{native_stderr}",
+        );
+        let native_ir = native_stderr
+            .lines()
+            .find_map(|line| {
+                let rest = line.trim().strip_prefix("meta.ir_mapped: ")?;
+                let pair = rest.strip_suffix(" modules")?;
+                let (m, n) = pair.split_once('/')?;
+                Some((m.parse::<usize>().ok()?, n.parse::<usize>().ok()?))
+            })
+            .unwrap_or_else(|| panic!("missing meta.ir_mapped in native stderr:\n{native_stderr}"));
+        assert_eq!(
+            native_ir.0, 0,
+            "expected 0 IR files mapped on warm native tiny check, got {}/{}:\n{native_stderr}",
+            native_ir.0, native_ir.1,
+        );
+        let native_opens = native_stderr
+            .lines()
+            .find_map(|line| line.trim().strip_prefix("meta.artifact_opens: ")?.parse::<usize>().ok())
+            .unwrap_or_else(|| panic!("missing meta.artifact_opens in native stderr:\n{native_stderr}"));
+        assert!(
+            native_opens <= 250,
+            "expected <=250 artifact file opens on warm native tiny check, got {native_opens}:\n{native_stderr}",
+        );
+    }
 }

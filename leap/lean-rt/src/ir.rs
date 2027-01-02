@@ -338,6 +338,43 @@ pub(crate) fn pack_signature(d: Ref<'_, lean::IrDecl>, out: &mut Vec<u8>) {
     }
 }
 
+/// Read-only view over a [`pack_signature`] / [`DeclHead::pack`] record.
+#[derive(Clone, Copy)]
+pub(crate) struct PackedSig<'a>(&'a [u8]);
+
+impl<'a> PackedSig<'a> {
+    #[inline(always)]
+    pub(crate) fn new(record: &'a [u8]) -> Self {
+        Self(record)
+    }
+
+    #[inline(always)]
+    pub(crate) fn ret_ty(self) -> Ty {
+        ty_of_code(self.0[1])
+    }
+
+    #[inline(always)]
+    pub(crate) fn params_len(self) -> usize {
+        u16::from_le_bytes([self.0[2], self.0[3]]) as usize
+    }
+
+    #[inline(always)]
+    pub(crate) fn param(self, index: usize) -> (Ty, bool) {
+        let off = 4 + index * 6;
+        (ty_of_code(self.0[off + 4]), self.0[off + 5] != 0)
+    }
+
+    #[inline(always)]
+    pub(crate) fn params(self) -> impl ExactSizeIterator<Item = (Ty, bool)> + 'a {
+        let n = self.params_len();
+        let record = self.0;
+        (0..n).map(move |i| {
+            let off = 4 + i * 6;
+            (ty_of_code(record[off + 4]), record[off + 5] != 0)
+        })
+    }
+}
+
 /// The `extern` symbols of a [`DeclHead::pack`] signature, in order.
 pub(crate) fn packed_extern_symbols(mut record: &[u8]) -> impl Iterator<Item = &str> {
     let ext = record[0] != 0;
@@ -356,7 +393,7 @@ pub(crate) fn packed_extern_symbols(mut record: &[u8]) -> impl Iterator<Item = &
 const TYS: [Ty; 14] = [Ty::Float, Ty::U8, Ty::U16, Ty::U32, Ty::U64, Ty::USize, Ty::Erased, Ty::Object, Ty::TObject,
     Ty::Float32, Ty::Struct, Ty::Union, Ty::Tagged, Ty::Void];
 
-fn ty_code(t: Ty) -> u8 {
+pub(crate) fn ty_code(t: Ty) -> u8 {
     TYS.iter().position(|&u| u == t).expect("an IR type") as u8
 }
 
@@ -1148,5 +1185,36 @@ mod tests {
         assert_eq!(sorry_dep_raw(dirty.borrow().erase()).as_deref(), Some("Test.hasSorry"));
         let ext = Obj::<lean::IrDecl>::extern_(name, params, ret, Obj::list_of(std::iter::empty()));
         assert_eq!(sorry_dep_raw(ext.borrow().erase()), None);
+    }
+
+    #[test]
+    fn packed_sig_round_trips_pack_signature() {
+        let name = Obj::<lean::Name>::of_str("Test.packedSig");
+        let p0 = Obj::<lean::IrParam>::new(Obj::<Nat>::small(0), false, Obj::<lean::IrType>::object());
+        let p1 = Obj::<lean::IrParam>::new(Obj::<Nat>::small(1), true, Obj::<lean::IrType>::uint64());
+        let p2 = Obj::<lean::IrParam>::new(Obj::<Nat>::small(2), true, Obj::<lean::IrType>::tobject());
+        let p3 = Obj::<lean::IrParam>::new(Obj::<Nat>::small(3), false, Obj::<lean::IrType>::erased());
+        let params: Obj<Array<lean::IrParam>> =
+            Obj::array([p0.erase(), p1.erase(), p2.erase(), p3.erase()].into_iter()).downcast().unwrap();
+        let body = Obj::<lean::IrFnBody>::unreachable();
+        let info = Obj::<lean::IrDeclInfo>::new(Obj::none(), Obj::small(0), Obj::small(0));
+        let fdecl = Obj::<lean::IrDecl>::fdecl(name.clone(), params.clone(), Obj::<lean::IrType>::usize(), body, info);
+        let mut packed = Vec::new();
+        pack_signature(fdecl.borrow(), &mut packed);
+        let sig = PackedSig::new(&packed);
+        assert_eq!(sig.ret_ty(), Ty::USize);
+        assert_eq!(sig.params_len(), 4);
+        let expected = [(Ty::Object, false), (Ty::U64, true), (Ty::TObject, true), (Ty::Erased, false)];
+        for (i, want) in expected.iter().enumerate() {
+            assert_eq!(sig.param(i), *want);
+        }
+        assert_eq!(sig.params().collect::<Vec<_>>(), expected);
+
+        let ext = Obj::<lean::IrDecl>::extern_(name, params, Obj::<lean::IrType>::object(), Obj::list_of(std::iter::empty()));
+        let mut ext_packed = Vec::new();
+        pack_signature(ext.borrow(), &mut ext_packed);
+        let ext_sig = PackedSig::new(&ext_packed);
+        assert_eq!(ext_sig.ret_ty(), Ty::Object);
+        assert_eq!(ext_sig.params().collect::<Vec<_>>(), expected);
     }
 }

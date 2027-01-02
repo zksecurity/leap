@@ -1076,6 +1076,25 @@ pub(super) struct Collectors {
 }
 
 impl Collectors {
+    pub(super) fn preload_names<C: Core>(rt: &mut Rt<H<C>>) {
+        for name in [
+            "Lean.Parser.andthenInfo._lam_1",
+            "Lean.Parser.andthenInfo._lam_0",
+            "Lean.Parser.nodeInfo._lam_0",
+            "Lean.Parser.symbolInfo._lam_0",
+            "Lean.Parser.unicodeSymbolInfo._lam_0",
+            "Lean.Parser.epsilonInfo._lam_0._boxed",
+            "Lean.Parser.Command.commentBody._lam_0._boxed",
+            "Lean.Doc.Parser.documentInfo._lam_1._boxed",
+            "Lean.Parser.epsilonInfo._lam_1._boxed",
+            "Lean.Parser.Command.commentBody._lam_1._boxed",
+            "Lean.Doc.Parser.documentInfo._lam_0",
+            "Lean.Parser.Command.versoCommentBody._lam_0",
+        ] {
+            rt.preload_fn_name(name);
+        }
+    }
+
     pub(super) fn lookup<C: Core>(rt: &Rt<H<C>>) -> Option<Self> {
         Some(Self {
             tokens: rt.find_str("Lean.Parser.andthenInfo._lam_1")?,
