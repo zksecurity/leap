@@ -1940,12 +1940,12 @@ fn tasks_go_on_in_the_scope_they_work_for() {
 #[test]
 fn kernel_queries_compute_past_metavariables() {
     let project = fixture(&[
-        ("CompPoly", include_str!("../fixtures/kernel_query_metavariables.lean")),
+        ("Aeneas", include_str!("../fixtures/kernel_query_metavariables.lean")),
     ]);
     let out = project.0.join("out");
-    let stderr = run_build(&project, &out, "CompPoly", &[]);
-    assert_eq!(statuses(&out, &stderr), ["CompPoly"], "{stderr}");
-    let messages = std::fs::read_to_string(out.join("CompPoly.messages")).unwrap();
+    let stderr = run_build(&project, &out, "Aeneas", &[]);
+    assert_eq!(statuses(&out, &stderr), ["Aeneas"], "{stderr}");
+    let messages = std::fs::read_to_string(out.join("Aeneas.messages")).unwrap();
     assert_eq!(messages, include_str!("../fixtures/kernel_query_metavariables.messages"));
 }
 
